@@ -11,6 +11,7 @@ import { createAuth } from './auth/index.js';
 
 export function createApp(deps = {}) {
   const app = express();
+  app.set('trust proxy', 1); // Railway's proxy: per-IP limits need the client address
   app.get('/health', (req, res) => {
     res.json({ ok: true });
   });
@@ -20,13 +21,13 @@ export function createApp(deps = {}) {
 }
 
 // Sign-in needs ATPROTO_PRIVATE_KEY and MCP_JWT_SECRET. Without them the index still runs.
-function createAuthFromEnv(store) {
+async function createAuthFromEnv(store) {
   if (!process.env.ATPROTO_PRIVATE_KEY || !process.env.MCP_JWT_SECRET) {
     console.error('ATPROTO_PRIVATE_KEY or MCP_JWT_SECRET is not set: starting without sign-in routes.');
     return null;
   }
   try {
-    return createAuth({
+    return await createAuth({
       store,
       publicBaseUrl: PUBLIC_BASE_URL,
       privateKeyB64: process.env.ATPROTO_PRIVATE_KEY,
@@ -41,7 +42,7 @@ function createAuthFromEnv(store) {
 async function main() {
   const store = createStore({ dir: DATA_DIR, key: process.env.SESSION_ENCRYPTION_KEY });
   const profileIndex = createProfileIndex({ store });
-  const auth = createAuthFromEnv(store);
+  const auth = await createAuthFromEnv(store);
   const cursorStore = createCursorStore(store);
   await store.load();
   store.start();

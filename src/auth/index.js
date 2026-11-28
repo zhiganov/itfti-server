@@ -3,14 +3,21 @@ import { Router } from 'express';
 import cookieParser from 'cookie-parser';
 import crypto from 'node:crypto';
 import { JoseKey } from '@atproto/jwk-jose';
+import rateLimit from 'express-rate-limit';
 import { SCOPE } from '../rules/config.js';
+import { guardFetcher } from '../atproto/safeFetch.js';
 import { BudgetedOAuthClient } from './budgetedOAuthClient.js';
-import { createMcpOauth } from './mcpOauth.js';
+import { createMcpOauth, sendPage } from './mcpOauth.js';
+
+export { bearerFrom } from './bearerAuth.js';
 
 export const SESSION_COOKIE = 'itfti_session';
 const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 60 * 60 * 1000;
 const BROWSER_STATE_PREFIX = 'b.';
+const LOGIN_COOKIE = 'itfti_login';
+const LOGIN_COOKIE_MAX_AGE_MS = 10 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 const MIN_JWT_SECRET_LENGTH = 32;
 
 // A return target must stay on this site: one path, starting with a single "/".
@@ -27,20 +34,34 @@ export function safeReturnPath(value) {
   return value;
 }
 
-const encodeReturn = (path) => BROWSER_STATE_PREFIX + Buffer.from(path, 'utf8').toString('base64url');
+// The browser return path and a nonce ride in the ATProto state, which the verified
+// callback hands back. The nonce must match a cookie set in the same browser, so a
+// sign-in started by someone else cannot be completed here (login CSRF).
+const encodeBrowserState = (returnPath, nonce) =>
+  BROWSER_STATE_PREFIX + Buffer.from(JSON.stringify({ r: returnPath, n: nonce }), 'utf8').toString('base64url');
 
-function decodeReturn(state) {
+function decodeBrowserState(state) {
   if (typeof state !== 'string' || !state.startsWith(BROWSER_STATE_PREFIX)) return null;
-  return safeReturnPath(Buffer.from(state.slice(BROWSER_STATE_PREFIX.length), 'base64url').toString('utf8'));
+  try {
+    const { r, n } = JSON.parse(Buffer.from(state.slice(BROWSER_STATE_PREFIX.length), 'base64url').toString('utf8'));
+    const returnPath = safeReturnPath(r);
+    return returnPath && typeof n === 'string' && n ? { returnPath, nonce: n } : null;
+  } catch {
+    return null;
+  }
 }
 
 // Single-process lock: prevents concurrent token refreshes for the same DID.
-function createLock() {
+export function createLock() {
   const locks = new Map();
   return async (key, fn) => {
+    // A waiter only waits for the holder to finish; it must not inherit its failure.
     while (locks.has(key)) await locks.get(key);
     const promise = fn();
-    locks.set(key, promise.finally(() => locks.delete(key)));
+    const tail = promise.then(() => {}, () => {}).then(() => {
+      if (locks.get(key) === tail) locks.delete(key);
+    });
+    locks.set(key, tail);
     return promise;
   };
 }
@@ -85,9 +106,18 @@ button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radiu
  * needs it: the ATProto client is built lazily and sessions are restored only
  * on request paths (avails#117).
  *
- * `atprotoClient` is a test seam that replaces the real OAuth client.
+ * Async because the signing key is imported up front (local only, no network): an
+ * invalid key rejects here, at startup, instead of failing requests later.
+ *
+ * Every outbound fetch the OAuth client makes, including authenticated PDS record
+ * fetches, goes through the same destination guard as identity reads: public https
+ * hosts only, no IP-number hosts, no redirects. The SDK checks redirects itself and
+ * never relies on following them, so refusing them breaks no step.
+ *
+ * `atprotoClient` replaces the real OAuth client; `lookup` replaces DNS; `rateLimits`
+ * overrides per-IP request limits per hour. All are test seams.
  */
-export function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, logger = console, fetch = globalThis.fetch, atprotoClient } = {}) {
+export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, logger = console, fetch = globalThis.fetch, lookup, atprotoClient, rateLimits = {} } = {}) {
   if (!store) throw new Error('createAuth needs a store');
   if (!publicBaseUrl || new URL(publicBaseUrl).origin !== publicBaseUrl) {
     throw new Error('publicBaseUrl must be an origin such as https://mcp.example.org');
@@ -106,66 +136,56 @@ export function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, log
   store.register('browser-sessions', browserSessions, { encrypted: true });
 
   const requestLock = createLock();
-  let clientPromise = null;
+  const client = atprotoClient || new BudgetedOAuthClient({
+    fetch: guardFetcher(fetch, lookup),
+    clientMetadata: {
+      client_id: `${publicBaseUrl}/client-metadata.json`,
+      client_name: 'ItFtI impact profiles',
+      client_uri: publicBaseUrl,
+      redirect_uris: [`${publicBaseUrl}/auth/callback`],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      application_type: 'web',
+      token_endpoint_auth_method: 'private_key_jwt',
+      token_endpoint_auth_signing_alg: 'ES256',
+      dpop_bound_access_tokens: true,
+      scope: SCOPE,
+      jwks_uri: `${publicBaseUrl}/jwks.json`,
+    },
+    keyset: [await parseKey(privateKeyB64)],
+    requestLock,
+    stateStore: {
+      async set(k, value) {
+        const cutoff = Date.now() - OAUTH_STATE_TTL_MS;
+        for (const [existing, entry] of oauthStates) if (entry.at < cutoff) oauthStates.delete(existing);
+        oauthStates.set(k, { at: Date.now(), value });
+        store.markDirty('atproto-states');
+      },
+      async get(k) {
+        const entry = oauthStates.get(k);
+        return entry && entry.at >= Date.now() - OAUTH_STATE_TTL_MS ? entry.value : undefined;
+      },
+      async del(k) {
+        oauthStates.delete(k);
+        store.markDirty('atproto-states');
+      },
+    },
+    sessionStore: {
+      async set(sub, value) {
+        oauthSessions.set(sub, value);
+        store.markDirty('atproto-sessions');
+      },
+      async get(sub) {
+        return oauthSessions.get(sub);
+      },
+      async del(sub) {
+        oauthSessions.delete(sub);
+        store.markDirty('atproto-sessions');
+      },
+    },
+  });
 
-  function getAtprotoClient() {
-    if (atprotoClient) return Promise.resolve(atprotoClient);
-    clientPromise ||= (async () => {
-      const key = await parseKey(privateKeyB64);
-      return new BudgetedOAuthClient({
-        fetch,
-        clientMetadata: {
-          client_id: `${publicBaseUrl}/client-metadata.json`,
-          client_name: 'ItFtI impact profiles',
-          client_uri: publicBaseUrl,
-          redirect_uris: [`${publicBaseUrl}/auth/callback`],
-          grant_types: ['authorization_code', 'refresh_token'],
-          response_types: ['code'],
-          application_type: 'web',
-          token_endpoint_auth_method: 'private_key_jwt',
-          token_endpoint_auth_signing_alg: 'ES256',
-          dpop_bound_access_tokens: true,
-          scope: SCOPE,
-          jwks_uri: `${publicBaseUrl}/jwks.json`,
-        },
-        keyset: [key],
-        requestLock,
-        stateStore: {
-          async set(k, value) {
-            const cutoff = Date.now() - OAUTH_STATE_TTL_MS;
-            for (const [existing, entry] of oauthStates) if (entry.at < cutoff) oauthStates.delete(existing);
-            oauthStates.set(k, { at: Date.now(), value });
-            store.markDirty('atproto-states');
-          },
-          async get(k) {
-            const entry = oauthStates.get(k);
-            return entry && entry.at >= Date.now() - OAUTH_STATE_TTL_MS ? entry.value : undefined;
-          },
-          async del(k) {
-            oauthStates.delete(k);
-            store.markDirty('atproto-states');
-          },
-        },
-        sessionStore: {
-          async set(sub, value) {
-            oauthSessions.set(sub, value);
-            store.markDirty('atproto-sessions');
-          },
-          async get(sub) {
-            return oauthSessions.get(sub);
-          },
-          async del(sub) {
-            oauthSessions.delete(sub);
-            store.markDirty('atproto-sessions');
-          },
-        },
-      });
-    })().catch((err) => {
-      clientPromise = null;
-      throw err;
-    });
-    return clientPromise;
-  }
+  const getAtprotoClient = async () => client;
 
   // Rebuilds the live OAuth session for a DID. Request paths only, never startup.
   async function restoreSession(did) {
@@ -178,7 +198,21 @@ export function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, log
     }
   }
 
-  const mcp = createMcpOauth({ store, publicBaseUrl, jwtSecret, logger, getAtprotoClient });
+  const limit = (max) =>
+    rateLimit({
+      windowMs: HOUR_MS,
+      limit: max,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: (req, res) => res.status(429).json({ error: 'rate_limited' }),
+    });
+  const limiters = {
+    register: limit(rateLimits.register ?? 30),
+    flow: limit(rateLimits.flow ?? 120),
+    login: limit(rateLimits.login ?? 30),
+  };
+
+  const mcp = createMcpOauth({ store, publicBaseUrl, jwtSecret, logger, getAtprotoClient, limiters });
 
   // --- Browser sessions (cookie -> DID) ---
 
@@ -227,32 +261,35 @@ export function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, log
   router.use(cookieParser());
   router.use(mcp.router);
 
-  router.get('/client-metadata.json', async (req, res) => {
+  router.get('/client-metadata.json', (req, res) => {
     try {
-      res.json((await getAtprotoClient()).clientMetadata);
+      res.json(client.clientMetadata);
     } catch {
       res.status(500).json({ error: 'server_error' });
     }
   });
 
-  router.get('/jwks.json', async (req, res) => {
+  router.get('/jwks.json', (req, res) => {
     try {
-      res.json((await getAtprotoClient()).jwks);
+      res.json(client.jwks);
     } catch {
       res.status(500).json({ error: 'server_error' });
     }
   });
 
-  router.get('/auth/login', async (req, res) => {
+  router.get('/auth/login', limiters.login, async (req, res) => {
     const returnPath = req.query.return === undefined ? '/' : safeReturnPath(req.query.return);
     if (!returnPath) return res.status(400).json({ error: 'invalid_return' });
     const { handle } = req.query;
-    if (typeof handle !== 'string' || !handle) return res.type('html').send(loginForm(returnPath));
+    if (typeof handle !== 'string' || !handle) return sendPage(res, loginForm(returnPath));
     try {
-      const client = await getAtprotoClient();
+      const nonce = crypto.randomBytes(16).toString('base64url');
       const ac = new AbortController();
       res.on('close', () => ac.abort());
-      const url = await client.authorize(handle, { signal: ac.signal, scope: SCOPE, state: encodeReturn(returnPath) });
+      const url = await client.authorize(handle, { signal: ac.signal, scope: SCOPE, state: encodeBrowserState(returnPath, nonce) });
+      res.cookie(LOGIN_COOKIE, nonce, {
+        httpOnly: true, secure: true, sameSite: 'lax', maxAge: LOGIN_COOKIE_MAX_AGE_MS, path: '/auth',
+      });
       res.redirect(url.toString());
     } catch (err) {
       logger.warn(`Sign-in could not start (${err.name || 'error'})`);
@@ -264,7 +301,6 @@ export function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, log
   router.get('/auth/callback', async (req, res) => {
     let result;
     try {
-      const client = await getAtprotoClient();
       result = await client.callback(new URLSearchParams(req.url.split('?')[1] || ''));
     } catch (err) {
       logger.warn(`Sign-in callback failed (${err.name || 'error'})`);
@@ -275,8 +311,14 @@ export function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, log
       const mcpRedirect = await mcp.tryMcpCallback(result.state, did);
       if (mcpRedirect) return res.status(302).set('Location', mcpRedirect).end();
 
-      const returnPath = decodeReturn(result.state);
-      if (!returnPath) return res.status(400).json({ error: 'unknown_sign_in' });
+      const browser = decodeBrowserState(result.state);
+      if (!browser) return res.status(400).json({ error: 'unknown_sign_in' });
+      const cookieNonce = req.cookies?.[LOGIN_COOKIE];
+      res.clearCookie(LOGIN_COOKIE, { httpOnly: true, secure: true, sameSite: 'lax', path: '/auth' });
+      if (typeof cookieNonce !== 'string' || cookieNonce !== browser.nonce) {
+        logger.warn('Sign-in callback refused: it was not started in this browser');
+        return res.status(400).json({ error: 'sign_in_not_started_here' });
+      }
       res.cookie(SESSION_COOKIE, createBrowserSession(did), {
         httpOnly: true,
         secure: true,
@@ -284,7 +326,7 @@ export function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, log
         maxAge: SESSION_MAX_AGE_MS,
         path: '/',
       });
-      res.redirect(returnPath);
+      res.redirect(browser.returnPath);
     } catch (err) {
       logger.error(`Sign-in callback error (${err.name || 'error'})`);
       res.status(500).json({ error: 'server_error' });

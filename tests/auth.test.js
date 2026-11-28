@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/index.js';
 import { createStore } from '../src/store.js';
-import { createAuth, safeReturnPath, SESSION_COOKIE } from '../src/auth/index.js';
+import { createAuth, createLock, bearerFrom, safeReturnPath, SESSION_COOKIE } from '../src/auth/index.js';
+import { guardFetcher } from '../src/atproto/safeFetch.js';
 import { signToken, verifyToken } from '../src/auth/jwt.js';
 import { SCOPE } from '../src/rules/config.js';
 import { did, stubLogger } from './helpers.js';
@@ -57,7 +58,7 @@ async function setup(options = {}) {
     registered.push({ name, encrypted: opts?.encrypted === true });
     return register(name, map, opts);
   };
-  const auth = createAuth({
+  const auth = await createAuth({
     store,
     publicBaseUrl: BASE,
     privateKeyB64: throwawayKey(),
@@ -97,22 +98,43 @@ function authorizeUrl(url, params) {
   return `${url}/mcp/authorize?${new URLSearchParams(params)}`;
 }
 
-// Registers, starts authorize with a handle, and returns the internal state the
-// callback would carry. The ATProto sign-in itself is the fake client's.
-async function startMcpFlow(t, fake) {
-  const { body: client } = await register(t.url);
+const form = (params) => ({
+  method: 'POST',
+  redirect: 'manual',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(params),
+});
+
+// Registers (unless a client is given), walks authorize -> consent -> handle, and
+// returns the state the ATProto callback would carry. The sign-in itself is the fake client's.
+async function startMcpFlow(t, fake, { client: existing, state = 'client-state' } = {}) {
+  const client = existing || (await register(t.url)).body;
   const { verifier, challenge } = pkce();
-  const res = await fetch(
-    authorizeUrl(t.url, {
-      response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 'client-state',
-      code_challenge: challenge, code_challenge_method: 'S256', handle: 'someone.example.test',
-    }),
-    { redirect: 'manual' },
-  );
+  const page = await fetch(authorizeUrl(t.url, {
+    response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state,
+    code_challenge: challenge, code_challenge_method: 'S256',
+  }));
+  assert.equal(page.status, 200);
+  const consentId = (await page.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
+  const allowed = await fetch(`${t.url}/mcp/consent`, form({ consent_id: consentId, decision: 'allow' }));
+  assert.equal(allowed.status, 200);
+  const flowId = (await allowed.text()).match(/name="flow_id" value="([0-9a-f]+)"/)[1];
+  const res = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle: 'someone.example.test' }));
   assert.equal(res.status, 302);
   const sent = fake.calls.authorize.at(-1);
-  return { client, verifier, challenge, internalState: sent.state, sent };
+  return { client, verifier, challenge, internalState: sent.state, sent, consentId, flowId };
 }
+
+// Starts a browser sign-in and scripts the callback result for it.
+async function startBrowserLogin(t, fake, returnPath = '/confirm') {
+  const start = await fetch(`${t.url}/auth/login?${new URLSearchParams({ return: returnPath, handle: 'someone.example.test' })}`, { redirect: 'manual' });
+  assert.equal(start.status, 302);
+  const loginCookie = start.headers.get('set-cookie').split(';')[0];
+  fake.callbackResult = { session: { did: USER }, state: fake.calls.authorize.at(-1).state };
+  return { start, loginCookie };
+}
+
+const sessionCookie = (res) => res.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`));
 
 async function exchange(url, client, verifier, code, extra = {}) {
   return fetch(`${url}/mcp/token`, {
@@ -194,11 +216,22 @@ test('dynamic registration issues a client id and rejects bad redirect URIs', as
     assert.equal(res.status, 201);
     assert.match(body.client_id, /^[0-9a-f-]{36}$/);
     assert.deepEqual(body.redirect_uris, [REDIRECT]);
-    for (const bad of [[], ['not a url'], [5], ['https://x.test/#frag']]) {
+    const long = `https://x.test/${'a'.repeat(2000)}`;
+    const bads = [[], ['not a url'], [5], ['https://x.test/#frag'], ['javascript:alert(1)'], ['data:text/html,hi'],
+      ['file:///etc/passwd'], ['http://evil.example.test/cb'], ['myapp:/cb'], ['https://u:p@x.test/'], [long],
+      Array.from({ length: 6 }, (_, i) => `https://x.test/${i}`)];
+    for (const bad of bads) {
       const r = await fetch(`${t.url}/mcp/register`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: bad }),
       });
-      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.equal(r.status, 400, JSON.stringify(bad).slice(0, 80));
+    }
+    for (const good of [['https://x.test/cb'], ['http://localhost:3000/cb'], ['http://[::1]:3000/cb'], ['com.example.app:/cb'],
+      Array.from({ length: 5 }, (_, i) => `https://x.test/${i}`)]) {
+      const r = await fetch(`${t.url}/mcp/register`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: good }),
+      });
+      assert.equal(r.status, 201, JSON.stringify(good).slice(0, 80));
     }
   } finally {
     await t.cleanup();
@@ -206,7 +239,8 @@ test('dynamic registration issues a client id and rejects bad redirect URIs', as
 });
 
 test('/mcp/authorize rejects an unknown client, a mismatched redirect_uri and a missing code_challenge', async () => {
-  const t = await setup({ atprotoClient: fakeAtprotoClient() });
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
   try {
     const { body: client } = await register(t.url);
     const { challenge } = pkce();
@@ -219,10 +253,12 @@ test('/mcp/authorize rejects an unknown client, a mismatched redirect_uri and a 
     const { code_challenge, ...noPkce } = base;
     assert.equal((await get(noPkce)).status, 400);
     assert.equal((await get({ ...base, code_challenge_method: 'plain' })).status, 400);
-    // Valid parameters without a handle get the handle form, not a redirect.
-    const form = await get(base);
-    assert.equal(form.status, 200);
-    assert.match(await form.text(), /Sign in to ItFtI/);
+    // Valid parameters get the consent page, never the ATProto client.
+    const page = await get(base);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Test client/);
+    assert.equal(page.headers.get('x-frame-options'), 'DENY');
+    assert.equal(fake.calls.authorize.length, 0);
   } finally {
     await t.cleanup();
   }
@@ -358,8 +394,9 @@ test('a token for a different DID than the one bound to the client is rejected w
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
   try {
-    const { client, internalState } = await startMcpFlow(t, fake);
-    await t.auth.tryMcpCallback(internalState, USER);
+    const { client, verifier, internalState } = await startMcpFlow(t, fake);
+    const code = new URL(await t.auth.tryMcpCallback(internalState, USER)).searchParams.get('code');
+    assert.equal((await exchange(t.url, client, verifier, code)).status, 200);
     const other = did('b');
     const token = signToken(SECRET, { sub: other, iss: BASE, aud: BASE, client_id: client.client_id, mcp_client_id: client.client_id });
     assert.equal(t.auth.verifyMcpToken(token), null);
@@ -412,13 +449,11 @@ test('browser sign-in sets a hardened cookie and getBrowserSession reads it', as
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
   try {
-    const start = await fetch(`${t.url}/auth/login?return=/confirm&handle=someone.example.test`, { redirect: 'manual' });
-    assert.equal(start.status, 302);
-    fake.callbackResult = { session: { did: USER }, state: fake.calls.authorize.at(-1).state };
-    const cb = await fetch(`${t.url}/auth/callback?code=x&state=y&iss=z`, { redirect: 'manual' });
+    const { loginCookie } = await startBrowserLogin(t, fake);
+    const cb = await fetch(`${t.url}/auth/callback?code=x&state=y&iss=z`, { redirect: 'manual', headers: { cookie: loginCookie } });
     assert.equal(cb.status, 302);
     assert.equal(cb.headers.get('location'), '/confirm');
-    const setCookie = cb.headers.get('set-cookie');
+    const setCookie = sessionCookie(cb);
     assert.match(setCookie, new RegExp(`^${SESSION_COOKIE}=`));
     assert.match(setCookie, /HttpOnly/i);
     assert.match(setCookie, /Secure/i);
@@ -445,10 +480,10 @@ test('a browser session older than 30 days is not accepted', async () => {
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
   try {
-    await fetch(`${t.url}/auth/login?return=/confirm&handle=someone.example.test`, { redirect: 'manual' });
-    fake.callbackResult = { session: { did: USER }, state: fake.calls.authorize.at(-1).state };
-    const cb = await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual' });
-    const value = cb.headers.get('set-cookie').split(';')[0];
+    const { loginCookie } = await startBrowserLogin(t, fake);
+    const cb = await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual', headers: { cookie: loginCookie } });
+    const value = sessionCookie(cb).split(';')[0];
+    assert.deepEqual(t.auth.getBrowserSession({ headers: { cookie: value } }), { did: USER });
     const realNow = Date.now;
     Date.now = () => realNow() + 31 * 24 * 60 * 60 * 1000;
     try {
@@ -499,14 +534,15 @@ test('restoreSession returns the live session, or null (logging only the DID) wh
   }
 });
 
-test('createAuth refuses a missing key, a short secret and a bad origin', async () => {
+test('createAuth refuses a missing key, an invalid key, a short secret and a bad origin', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'itfti-auth-'));
   try {
     const store = createStore({ dir, key: crypto.randomBytes(32).toString('base64'), logger: stubLogger() });
     const ok = { store, publicBaseUrl: BASE, privateKeyB64: throwawayKey(), jwtSecret: SECRET };
-    assert.throws(() => createAuth({ ...ok, privateKeyB64: undefined }), /ATPROTO_PRIVATE_KEY/);
-    assert.throws(() => createAuth({ ...ok, jwtSecret: 'short' }), /MCP_JWT_SECRET/);
-    assert.throws(() => createAuth({ ...ok, publicBaseUrl: `${BASE}/path` }), /origin/);
+    await assert.rejects(createAuth({ ...ok, privateKeyB64: undefined }), /ATPROTO_PRIVATE_KEY/);
+    await assert.rejects(createAuth({ ...ok, privateKeyB64: Buffer.from('{"kty":"nope"}').toString('base64') }));
+    await assert.rejects(createAuth({ ...ok, jwtSecret: 'short' }), /MCP_JWT_SECRET/);
+    await assert.rejects(createAuth({ ...ok, publicBaseUrl: `${BASE}/path` }), /origin/);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -527,4 +563,249 @@ test('a log of a full MCP flow never contains tokens, codes or verifiers', async
   } finally {
     await t.cleanup();
   }
+});
+
+test('a client already bound to one DID cannot be rebound by a second sign-in, and refresh stays with the first DID', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const first = await startMcpFlow(t, fake);
+    const code1 = new URL(await t.auth.tryMcpCallback(first.internalState, USER)).searchParams.get('code');
+    const tokens = await (await exchange(t.url, first.client, first.verifier, code1)).json();
+
+    // Someone who knows the client_id signs in as a different account.
+    const attacker = did('b');
+    const second = await startMcpFlow(t, fake, { client: first.client });
+    const code2 = new URL(await t.auth.tryMcpCallback(second.internalState, attacker)).searchParams.get('code');
+    const refused = await exchange(t.url, first.client, second.verifier, code2);
+    assert.equal(refused.status, 400);
+    assert.equal((await refused.json()).error, 'invalid_grant');
+    assert.ok(t.logger.logs.warn.some((l) => l.includes(USER) && l.includes(attacker) && /refused a code/.test(l)));
+    assert.equal(t.auth.verifyMcpToken(tokens.access_token)?.did, USER, 'the original binding is untouched');
+
+    const refreshed = await (await fetch(`${t.url}/mcp/token`, form({
+      grant_type: 'refresh_token', client_id: first.client.client_id, refresh_token: tokens.refresh_token,
+    }))).json();
+    assert.equal(t.auth.verifyMcpToken(refreshed.access_token)?.did, USER, 'refresh still mints for the first DID');
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('the callback alone binds nothing: the DID is bound when the code is exchanged', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const flow = await startMcpFlow(t, fake);
+    await t.auth.tryMcpCallback(flow.internalState, USER);
+    const token = signToken(SECRET, { sub: USER, iss: BASE, aud: BASE, client_id: flow.client.client_id, mcp_client_id: flow.client.client_id });
+    assert.equal(t.auth.verifyMcpToken(token), null);
+    assert.ok(t.logger.logs.warn.some((l) => /bound to no DID/.test(l)));
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('authorize alone never reaches the ATProto client, and consent ids are single-use and expire', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    const params = {
+      response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 'st', code_challenge: pkce().challenge,
+    };
+    const idFrom = async () => (await (await fetch(authorizeUrl(t.url, params))).text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
+
+    // A handle in the authorize query is ignored: still only the consent page.
+    const withHandle = await fetch(authorizeUrl(t.url, { ...params, handle: 'x.example.test' }), { redirect: 'manual' });
+    assert.equal(withHandle.status, 200);
+    assert.equal(fake.calls.authorize.length, 0);
+
+    // Deny redirects with access_denied and the client's state; nothing reaches the PDS.
+    const denied = await fetch(`${t.url}/mcp/consent`, form({ consent_id: await idFrom(), decision: 'deny' }));
+    assert.equal(denied.status, 302);
+    const target = new URL(denied.headers.get('location'));
+    assert.equal(target.origin + target.pathname, REDIRECT);
+    assert.equal(target.searchParams.get('error'), 'access_denied');
+    assert.equal(target.searchParams.get('state'), 'st');
+    assert.equal(fake.calls.authorize.length, 0);
+
+    // A consent id works once.
+    const id = await idFrom();
+    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: id, decision: 'allow' }))).status, 200);
+    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: id, decision: 'allow' }))).status, 400);
+
+    // An expired one is refused.
+    const stale = await idFrom();
+    const realNow = Date.now;
+    Date.now = () => realNow() + 11 * 60 * 1000;
+    try {
+      assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: stale, decision: 'allow' }))).status, 400);
+    } finally {
+      Date.now = realNow;
+    }
+
+    // Forged or missing ids, and skipping consent to the handle step, are refused.
+    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: 'f'.repeat(32), decision: 'allow' }))).status, 400);
+    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ decision: 'allow' }))).status, 400);
+    const skip = await fetch(`${t.url}/mcp/handle`, form({ flow_id: await idFrom(), handle: 'x.example.test' }));
+    assert.equal(skip.status, 400, 'a consent id is not a handle-step id');
+    assert.equal(fake.calls.authorize.length, 0);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('the consent page escapes the client name and shows the redirect host', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const reg = await fetch(`${t.url}/mcp/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: ['https://app.example.test/cb'], client_name: '<script>alert(1)</script>' }),
+    });
+    const client = await reg.json();
+    const html = await (await fetch(authorizeUrl(t.url, {
+      response_type: 'code', client_id: client.client_id, redirect_uri: 'https://app.example.test/cb', state: 's', code_challenge: pkce().challenge,
+    }))).text();
+    assert.doesNotMatch(html, /<script>alert/);
+    assert.match(html, /&lt;script&gt;/);
+    assert.match(html, /app\.example\.test/);
+    assert.match(html, /value="allow"/);
+    assert.match(html, /value="deny"/);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('a browser callback without the matching pre-login cookie is refused', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { loginCookie } = await startBrowserLogin(t, fake);
+    assert.match(loginCookie, /^itfti_login=/);
+    for (const headers of [{}, { cookie: 'itfti_login=wrong' }]) {
+      const cb = await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual', headers });
+      assert.equal(cb.status, 400);
+      assert.equal((cb.headers.get('set-cookie') || '').includes(`${SESSION_COOKIE}=`), false);
+    }
+    const ok = await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual', headers: { cookie: loginCookie } });
+    assert.equal(ok.status, 302);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('the pre-login cookie is HttpOnly, Secure, SameSite=Lax and short-lived', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { start } = await startBrowserLogin(t, fake);
+    const c = start.headers.get('set-cookie');
+    assert.match(c, /HttpOnly/i);
+    assert.match(c, /Secure/i);
+    assert.match(c, /SameSite=Lax/i);
+    assert.match(c, /Max-Age=600/i);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('the OAuth client refuses private destinations: IP-number entryways, hosts resolving to loopback, and Request inputs', async () => {
+  let reached = 0;
+  const lookup = async (host) => (host === 'sneaky.example.test' ? [{ address: '127.0.0.1', family: 4 }] : [{ address: '93.184.216.34', family: 4 }]);
+  const t = await setup({ fetch: () => { reached++; throw new Error('must not be reached'); }, lookup });
+  try {
+    for (const entryway of ['https://10.0.0.1', 'https://sneaky.example.test']) {
+      const res = await fetch(`${t.url}/auth/login?${new URLSearchParams({ return: '/x', handle: entryway })}`, { redirect: 'manual' });
+      assert.equal(res.status, 400, entryway);
+    }
+    assert.equal(reached, 0, 'no request left the guard');
+  } finally {
+    await t.cleanup();
+  }
+
+  const guarded = guardFetcher(async () => new Response('ok'), lookup);
+  await assert.rejects(guarded(new Request('https://sneaky.example.test/x')), /not a public server/);
+  await assert.rejects(guarded(new Request('https://10.0.0.1/x')), /IP number/);
+  await assert.rejects(guarded(new Request('http://example.test/x')), /https/);
+  assert.equal(await (await guarded(new Request('https://example.test/x'))).text(), 'ok');
+});
+
+test('per-IP rate limits apply to registration, the authorize flow and browser login', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake, rateLimits: { register: 2, flow: 2, login: 2 } });
+  try {
+    const statuses = [];
+    for (let i = 0; i < 3; i++) statuses.push((await register(t.url)).res.status);
+    assert.deepEqual(statuses, [201, 201, 429]);
+    const flow = [];
+    for (let i = 0; i < 3; i++) flow.push((await fetch(`${t.url}/mcp/authorize`)).status);
+    assert.deepEqual(flow, [400, 400, 429]);
+    const login = [];
+    for (let i = 0; i < 3; i++) login.push((await fetch(`${t.url}/auth/login`)).status);
+    assert.deepEqual(login, [200, 200, 429]);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('clients that never signed in are evicted after 24 hours, and bound clients once their refresh token lapses', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  const realNow = Date.now;
+  try {
+    const { body: stale } = await register(t.url);
+    const bound = await startMcpFlow(t, fake);
+    const code = new URL(await t.auth.tryMcpCallback(bound.internalState, USER)).searchParams.get('code');
+    assert.equal((await exchange(t.url, bound.client, bound.verifier, code)).status, 200);
+    const probe = (client) => fetch(authorizeUrl(t.url, {
+      response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 's', code_challenge: pkce().challenge,
+    })).then((r) => r.status);
+
+    Date.now = () => realNow() + 23 * 60 * 60 * 1000;
+    await register(t.url);
+    assert.equal(await probe(stale), 200, 'not yet 24 hours');
+
+    Date.now = () => realNow() + 25 * 60 * 60 * 1000;
+    await register(t.url);
+    assert.equal(await probe(stale), 404, 'unbound for over 24 hours');
+    assert.equal(await probe(bound.client), 200, 'a bound client with a live refresh token stays');
+
+    Date.now = () => realNow() + 91 * 24 * 60 * 60 * 1000;
+    await register(t.url);
+    assert.equal(await probe(bound.client), 404, 'its refresh token has expired');
+  } finally {
+    Date.now = realNow;
+    await t.cleanup();
+  }
+});
+
+test('a waiter on the lock does not inherit the holder rejection', async () => {
+  const lock = createLock();
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const holder = lock('k', async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      throw new Error('holder failed');
+    });
+    const waiter = lock('k', async () => 'waiter ran');
+    await assert.rejects(holder, /holder failed/);
+    assert.equal(await waiter, 'waiter ran');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(unhandled, []);
+    assert.equal(await lock('k', async () => 'again'), 'again');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('bearerFrom reads only the Authorization header', () => {
+  assert.equal(bearerFrom({ headers: { authorization: 'Bearer abc' } }), 'abc');
+  assert.equal(bearerFrom({ headers: { authorization: 'bearer abc' } }), null);
+  assert.equal(bearerFrom({ headers: { authorization: 'Bearer ' } }), null);
+  assert.equal(bearerFrom({ headers: {}, query: { access_token: 'abc' } }), null);
+  assert.equal(bearerFrom(undefined), null);
 });

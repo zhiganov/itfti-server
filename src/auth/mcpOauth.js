@@ -1,6 +1,7 @@
 // Ported from Citizen-Infra/avails server/src/mcp/oauth.js (AGPL-3.0), with the
 // token-extraction half of server/src/mcp/handler.js (extractAuthContext).
 // Dropped: the handle-resolution fetch, the service credential and the issuer grace list.
+// Added: a consent step before sign-in, DID binding at token exchange only.
 import { Router } from 'express';
 import express from 'express';
 import crypto from 'node:crypto';
@@ -12,17 +13,26 @@ const PENDING_TTL_MS = 10 * 60 * 1000;
 const CODE_TTL_MS = 5 * 60 * 1000;
 const ACCESS_TTL_S = 24 * 60 * 60;
 const REFRESH_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
-const MAX_REDIRECT_URIS = 10;
+const MAX_REDIRECT_URIS = 5;
+const MAX_REDIRECT_URI_LENGTH = 2000;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
 const isString = (v) => typeof v === 'string' && v.length > 0;
 
+// https, http on a loopback host, or a private-use scheme with a dot (RFC 8252,
+// e.g. com.example.app:). Never javascript:, data: or file:.
 function validRedirectUri(value) {
-  if (typeof value !== 'string' || value.length > 2048) return false;
+  if (typeof value !== 'string' || value.length > MAX_REDIRECT_URI_LENGTH) return false;
+  let url;
   try {
-    return !new URL(value).hash;
+    url = new URL(value);
   } catch {
     return false;
   }
+  if (url.hash || url.username || url.password) return false;
+  if (url.protocol === 'https:') return true;
+  if (url.protocol === 'http:') return LOOPBACK_HOSTS.has(url.hostname);
+  return /^[a-z][a-z0-9+-]*(\.[a-z0-9+-]+)+:$/.test(url.protocol);
 }
 
 function sweep(map, ttl) {
@@ -31,24 +41,53 @@ function sweep(map, ttl) {
 }
 
 const escapeHtml = (s) =>
-  s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-function buildHandleForm(params) {
-  const hidden = Object.entries(params)
-    .map(([k, v]) => `  <input type="hidden" name="${k}" value="${escapeHtml(v)}">`)
-    .join('\n');
-  return `<!DOCTYPE html>
+const PAGE_HEAD = `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to ItFtI</title>
 <style>body{font-family:system-ui;max-width:400px;margin:100px auto;padding:20px}
 input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box;border:1px solid #d6d3d1;border-radius:4px}
-button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;width:100%}</style>
+button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;width:100%;margin:4px 0}
+button.deny{background:white;color:#1c1917;border:1px solid #d6d3d1}</style>
 </head>
-<body>
+<body>`;
+
+// Sign-in pages are never framed, cached or leaked through Referer.
+export function sendPage(res, html) {
+  res.set({
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "frame-ancestors 'none'",
+  });
+  return res.type('html').send(html);
+}
+
+const redirectTarget = (redirectUri) => {
+  const url = new URL(redirectUri);
+  return url.host || url.protocol;
+};
+
+function consentPage({ clientName, redirectUri, consentId }) {
+  return `${PAGE_HEAD}
+<h2>Connect an app to your ItFtI profile</h2>
+<p><strong>${escapeHtml(clientName)}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
+<form method="POST" action="/mcp/consent">
+  <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
+  <button type="submit" name="decision" value="allow">Allow</button>
+  <button type="submit" name="decision" value="deny" class="deny">Deny</button>
+</form>
+</body>
+</html>`;
+}
+
+function handlePage(flowId) {
+  return `${PAGE_HEAD}
 <h2>Sign in to ItFtI</h2>
 <p>Enter your Bluesky handle to continue</p>
-<form method="GET" action="/mcp/authorize">
-${hidden}
+<form method="POST" action="/mcp/handle">
+  <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">
   <input type="text" name="handle" placeholder="yourname.bsky.social" required autofocus>
   <button type="submit">Sign in with Bluesky</button>
 </form>
@@ -56,12 +95,19 @@ ${hidden}
 </html>`;
 }
 
-export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = console, getAtprotoClient }) {
+export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = console, getAtprotoClient, limiters = {} }) {
+  const pass = (req, res, next) => next();
+  const limitRegister = limiters.register || pass;
+  const limitFlow = limiters.flow || pass;
+
   const clients = createClientRegistry({ map: new Map(), store });
-  // state -> { mcpClientId, redirectUri, codeChallenge, clientState, createdAt }
+  // id -> { kind, mcpClientId, redirectUri, codeChallenge, clientState, createdAt }
+  // kind 'consent': shown to the person; 'allowed': consent given, waiting for a handle;
+  // 'atproto': the key is the state sent to the PDS, completed by the callback.
   const pendingAuths = new Map();
   store.register('mcp-pending-auths', pendingAuths, { encrypted: true });
-  // code -> { mcpClientId, did, codeChallenge, redirectUri, createdAt }
+  // code -> { mcpClientId, did, codeChallenge, redirectUri, createdAt }. The DID rides on the
+  // code and is bound to the client only when the code is exchanged.
   const authCodes = new Map();
   store.register('mcp-auth-codes', authCodes, { encrypted: true });
   const refreshing = new Set();
@@ -78,8 +124,10 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const refreshToken = crypto.randomBytes(32).toString('base64url');
     const previousHash = client.refreshTokenHash;
     const previousExpiry = client.refreshTokenExpiresAt;
+    const previousDid = client.refreshDid;
     client.refreshTokenHash = refreshHash(refreshToken);
     client.refreshTokenExpiresAt = Date.now() + REFRESH_LIFETIME_MS;
+    client.refreshDid = did; // refreshed tokens are minted for this DID only
     clients.markDirty();
     try {
       // Never send a refresh token unless its verifier survives a restart.
@@ -87,6 +135,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     } catch (error) {
       client.refreshTokenHash = previousHash;
       client.refreshTokenExpiresAt = previousExpiry;
+      client.refreshDid = previousDid;
       clients.markDirty();
       throw error;
     }
@@ -125,31 +174,53 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     }
   }
 
-  // If `state` belongs to an MCP flow, binds the DID, issues a one-time code and
-  // returns the redirect URL for the MCP client. Otherwise returns null.
+  function addPending(record) {
+    sweep(pendingAuths, PENDING_TTL_MS);
+    const id = crypto.randomBytes(16).toString('hex');
+    pendingAuths.set(id, { ...record, createdAt: Date.now() });
+    store.markDirty('mcp-pending-auths');
+    return id;
+  }
+
+  function dropPending(id) {
+    if (pendingAuths.delete(id)) store.markDirty('mcp-pending-auths');
+  }
+
+  // Looks up a pending record of one kind; expired records are removed.
+  function peekPending(id, kind) {
+    const pending = isString(id) ? pendingAuths.get(id) : undefined;
+    if (!pending || pending.kind !== kind) return null;
+    if (pending.createdAt < Date.now() - PENDING_TTL_MS) {
+      dropPending(id);
+      return null;
+    }
+    return pending;
+  }
+
+  const clientRedirect = (pending, params) => {
+    const url = new URL(pending.redirectUri);
+    url.searchParams.set('state', pending.clientState);
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    return url.toString();
+  };
+
+  // If `state` belongs to an MCP flow, issues a one-time code carrying the DID and
+  // returns the redirect URL for the MCP client. Otherwise returns null. The DID is
+  // NOT bound to the client here: anyone who knows a client_id can start a flow, so
+  // binding happens at token exchange and never changes afterwards.
   async function tryMcpCallback(state, did) {
     if (!isString(state)) return null;
     const pending = pendingAuths.get(state);
-    if (!pending) return null;
-    pendingAuths.delete(state);
-    store.markDirty('mcp-pending-auths');
+    if (!pending || pending.kind !== 'atproto') return null;
+    dropPending(state);
 
-    const redirectUrl = new URL(pending.redirectUri);
-    redirectUrl.searchParams.set('state', pending.clientState);
     if (pending.createdAt < Date.now() - PENDING_TTL_MS) {
-      redirectUrl.searchParams.set('error', 'access_denied');
-      return redirectUrl.toString();
+      return clientRedirect(pending, { error: 'access_denied' });
     }
     if (!clients.get(pending.mcpClientId)) {
       logger.warn(`MCP callback: client ${pending.mcpClientId} is no longer registered`);
-      redirectUrl.searchParams.set('error', 'access_denied');
-      return redirectUrl.toString();
+      return clientRedirect(pending, { error: 'access_denied' });
     }
-    clients.bindDid(pending.mcpClientId, did);
-    // A bind lost to a restart before the next flush would leave every later
-    // request from this client unauthenticated with nothing in the logs.
-    await store.saveNow();
-
     const code = crypto.randomBytes(32).toString('hex');
     sweep(authCodes, CODE_TTL_MS);
     authCodes.set(code, {
@@ -160,8 +231,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       createdAt: Date.now(),
     });
     store.markDirty('mcp-auth-codes');
-    redirectUrl.searchParams.set('code', code);
-    return redirectUrl.toString();
+    return clientRedirect(pending, { code });
   }
 
   const router = Router();
@@ -188,7 +258,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     });
   });
 
-  router.post('/mcp/register', express.json({ limit: '16kb' }), (req, res) => {
+  router.post('/mcp/register', limitRegister, express.json({ limit: '16kb' }), (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const { redirect_uris, client_name } = body;
     if (
@@ -217,54 +287,60 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     });
   });
 
-  router.get('/mcp/authorize', async (req, res) => {
+  // Step 1: validate, then ask the person whether to let this client sign in.
+  router.get('/mcp/authorize', limitFlow, (req, res) => {
+    const { response_type, client_id, redirect_uri, state, code_challenge, code_challenge_method } = req.query;
+    if (![response_type, client_id, redirect_uri, state, code_challenge].every(isString)) {
+      return res.status(400).json({ error: 'Missing required OAuth parameters (response_type, client_id, redirect_uri, state, code_challenge)' });
+    }
+    if (response_type !== 'code') {
+      return res.status(400).json({ error: 'Only response_type=code is supported' });
+    }
+    if (code_challenge_method !== undefined && code_challenge_method !== 'S256') {
+      return res.status(400).json({ error: 'Only code_challenge_method=S256 is supported' });
+    }
+    const mcpClient = clients.get(client_id);
+    if (!mcpClient) {
+      return res.status(404).json({ error: 'Client not found. Register first via POST /mcp/register.' });
+    }
+    if (!mcpClient.redirect_uris.includes(redirect_uri)) {
+      return res.status(400).json({ error: 'redirect_uri does not match registered URIs' });
+    }
+    const consentId = addPending({
+      kind: 'consent', mcpClientId: client_id, redirectUri: redirect_uri, codeChallenge: code_challenge, clientState: state,
+    });
+    return sendPage(res, consentPage({ clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId }));
+  });
+
+  // Step 2: Allow or Deny. The consent id is a single-use secret from the page above,
+  // so a cross-site form cannot forge it.
+  router.post('/mcp/consent', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
+    const { consent_id, decision } = req.body || {};
+    const pending = peekPending(consent_id, 'consent');
+    if (!pending) return res.status(400).json({ error: 'invalid_consent' });
+    dropPending(consent_id); // single use, whatever the decision
+    if (decision !== 'allow') return res.redirect(clientRedirect(pending, { error: 'access_denied' }));
+    const flowId = addPending({ ...pending, kind: 'allowed' });
+    return sendPage(res, handlePage(flowId));
+  });
+
+  // Step 3: only after Allow, start the ATProto sign-in for the handle given.
+  router.post('/mcp/handle', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
+    const { flow_id, handle } = req.body || {};
+    const allowed = peekPending(flow_id, 'allowed');
+    if (!allowed || !isString(handle)) return res.status(400).json({ error: 'invalid_request' });
     try {
-      const { response_type, client_id, redirect_uri, state, code_challenge, code_challenge_method, scope, resource, handle } = req.query;
-      if (![response_type, client_id, redirect_uri, state, code_challenge].every(isString)) {
-        return res.status(400).json({ error: 'Missing required OAuth parameters (response_type, client_id, redirect_uri, state, code_challenge)' });
-      }
-      if (response_type !== 'code') {
-        return res.status(400).json({ error: 'Only response_type=code is supported' });
-      }
-      if (code_challenge_method !== undefined && code_challenge_method !== 'S256') {
-        return res.status(400).json({ error: 'Only code_challenge_method=S256 is supported' });
-      }
-      const mcpClient = clients.get(client_id);
-      if (!mcpClient) {
-        return res.status(404).json({ error: 'Client not found. Register first via POST /mcp/register.' });
-      }
-      if (!mcpClient.redirect_uris.includes(redirect_uri)) {
-        return res.status(400).json({ error: 'redirect_uri does not match registered URIs' });
-      }
-
-      if (!isString(handle)) {
-        return res.type('html').send(buildHandleForm({
-          response_type, client_id, redirect_uri, state, code_challenge,
-          code_challenge_method: 'S256',
-          scope: typeof scope === 'string' ? scope : '',
-          resource: typeof resource === 'string' ? resource : '',
-        }));
-      }
-
       const oauthClient = await getAtprotoClient();
-      const internalState = crypto.randomBytes(16).toString('hex');
-      sweep(pendingAuths, PENDING_TTL_MS);
-      pendingAuths.set(internalState, {
-        mcpClientId: client_id,
-        redirectUri: redirect_uri,
-        codeChallenge: code_challenge,
-        clientState: state,
-        createdAt: Date.now(),
-      });
-      store.markDirty('mcp-pending-auths');
+      const internalState = addPending({ ...allowed, kind: 'atproto' });
       let authUrl;
       try {
         authUrl = await oauthClient.authorize(handle, { state: internalState, scope: SCOPE });
       } catch (err) {
-        pendingAuths.delete(internalState);
+        dropPending(internalState);
         logger.warn(`MCP authorize: sign-in could not start (${err.name || 'error'})`);
         return res.status(400).json({ error: 'sign_in_failed' });
       }
+      dropPending(flow_id);
       res.redirect(authUrl.toString());
     } catch (err) {
       logger.error(`MCP authorize error: ${err.name || 'error'}`);
@@ -278,9 +354,9 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
 
       if (grant_type === 'refresh_token') {
         const client = clients.get(client_id);
-        if (!client || !client.did || !isString(refresh_token) || !client.refreshTokenHash ||
-          !Number.isFinite(client.refreshTokenExpiresAt) || client.refreshTokenExpiresAt <= Date.now() ||
-          refreshing.has(client_id)) {
+        if (!client || !client.did || client.refreshDid !== client.did || !isString(refresh_token) ||
+          !client.refreshTokenHash || !Number.isFinite(client.refreshTokenExpiresAt) ||
+          client.refreshTokenExpiresAt <= Date.now() || refreshing.has(client_id)) {
           return res.status(400).json({ error: 'invalid_grant' });
         }
         const presented = Buffer.from(refreshHash(refresh_token), 'hex');
@@ -290,7 +366,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
         }
         refreshing.add(client_id);
         try {
-          return res.json(await issueTokens(client, { did: client.did }));
+          return res.json(await issueTokens(client, { did: client.refreshDid }));
         } finally {
           refreshing.delete(client_id);
         }
@@ -323,10 +399,21 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
         return res.status(400).json({ error: 'invalid_grant', error_description: 'PKCE verification failed' });
       }
       const client = clients.get(client_id);
-      if (!client || client.did !== authCode.did) {
+      if (!client) return res.status(400).json({ error: 'invalid_grant' });
+      // Bind on the first exchange; never rebind to a different DID.
+      const previousDid = client.did;
+      if (previousDid && previousDid !== authCode.did) {
+        logger.warn(`MCP token: client ${client_id} is bound to ${previousDid}; refused a code for ${authCode.did}`);
         return res.status(400).json({ error: 'invalid_grant' });
       }
-      return res.json(await issueTokens(client, { did: authCode.did }));
+      if (!previousDid) clients.bindDid(client_id, authCode.did);
+      try {
+        return res.json(await issueTokens(client, { did: authCode.did }));
+      } catch (error) {
+        client.did = previousDid;
+        clients.markDirty();
+        throw error;
+      }
     } catch (err) {
       logger.error(`MCP token error: ${err.name || 'error'}`);
       res.status(500).json({ error: 'server_error' });
