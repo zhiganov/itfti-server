@@ -11,6 +11,7 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@atproto/lexicon": "0.7.19",
     "express": "^4.21.2"
   }
 }

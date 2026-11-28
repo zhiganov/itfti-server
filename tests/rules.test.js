@@ -1,0 +1,44 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { validateRecord, makeRecord } from '../src/rules/profile.js';
+import { parseProfileDraft, applyProfileDraft } from '../src/rules/draft.js';
+import { fieldsFrom } from '../src/rules/fields.js';
+
+const root = new URL('../', import.meta.url);
+const source = JSON.parse(readFileSync(new URL('src/rules/SOURCE.json', root), 'utf8'));
+
+test('vendored files match the SHA-256 recorded in SOURCE.json', () => {
+  assert.match(source.commit, /^[0-9a-f]{40}$/);
+  assert.equal(source.files.length, 5);
+  for (const f of source.files) {
+    const hash = createHash('sha256').update(readFileSync(fileURLToPath(new URL(f.local, root)))).digest('hex');
+    assert.equal(hash, f.sha256, f.local);
+  }
+});
+
+test('the fictional draft example becomes a valid record', () => {
+  const text = readFileSync(new URL('tests/fixtures/profile-draft-fictional.json', root), 'utf8');
+  const changes = parseProfileDraft(text);
+  const fields = applyProfileDraft(fieldsFrom(null), changes);
+  const record = makeRecord(fields); // validateRecord throws on invalid input
+  assert.equal(validateRecord(record), record);
+});
+
+test('fieldsFrom round-trips a made record', () => {
+  const fields = {
+    summary: 'Facilitation and civic tech.',
+    areas: 'governance\ncommons',
+    supportProfile: '',
+    badge: '',
+    reports: [],
+  };
+  const back = fieldsFrom(makeRecord(fields));
+  assert.equal(back.summary, fields.summary);
+  assert.equal(back.areas, fields.areas);
+  assert.equal(back.supportProfile, fields.supportProfile);
+  assert.equal(back.badge, fields.badge);
+  assert.deepEqual(back.reports, fields.reports);
+});
