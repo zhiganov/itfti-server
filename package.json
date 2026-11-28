@@ -1,0 +1,16 @@
+{
+  "name": "itfti-server",
+  "version": "0.1.0",
+  "description": "Hosted ItF profile MCP and public profile index for mcp.itfti.org",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
