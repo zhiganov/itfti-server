@@ -891,3 +891,64 @@ test('the consent page names a private-use scheme in full and an unnamed client 
     await t.cleanup();
   }
 });
+
+test('Origin: null is accepted only with same-origin fetch metadata, and the pages send Referrer-Policy same-origin', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    const params = {
+      response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 's', code_challenge: pkce().challenge,
+    };
+    const open = async () => {
+      const res = await fetch(authorizeUrl(t.url, params));
+      return { res, cookie: flowCookie(res), id: (await res.clone().text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1] };
+    };
+    const first = await open();
+    assert.equal(first.res.headers.get('referrer-policy'), 'same-origin');
+    const send = (id, cookie, site) => {
+      const init = form({ consent_id: id, decision: 'allow' }, { cookie, origin: 'null' });
+      if (site) init.headers['sec-fetch-site'] = site;
+      return fetch(`${t.url}/mcp/consent`, init);
+    };
+    assert.equal((await send(first.id, first.cookie, 'cross-site')).status, 403);
+    assert.equal((await send(first.id, first.cookie, 'same-site')).status, 403);
+    assert.equal((await send(first.id, first.cookie, undefined)).status, 403);
+    const ok = await send(first.id, first.cookie, 'same-origin');
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('referrer-policy'), 'same-origin');
+    const flowId = (await ok.text()).match(/name="flow_id" value="([0-9a-f]+)"/)[1];
+    const handle = form({ flow_id: flowId, handle: 'me.example.test' }, { cookie: first.cookie, origin: 'null' });
+    handle.headers['sec-fetch-site'] = 'same-origin';
+    assert.equal((await fetch(`${t.url}/mcp/handle`, handle)).status, 302);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('two concurrent flows in one browser both complete consent', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    const params = (state) => ({
+      response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state, code_challenge: pkce().challenge,
+    });
+    const first = await fetch(authorizeUrl(t.url, params('one')));
+    const jar = flowCookie(first);
+    const idOne = (await first.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
+    // The second authorize arrives with the same browser's cookie.
+    const second = await fetch(authorizeUrl(t.url, params('two')), { headers: { cookie: jar } });
+    assert.equal(flowCookie(second), jar, 'the cookie value is reused, not replaced');
+    const idTwo = (await second.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
+    for (const id of [idTwo, idOne]) {
+      const res = await fetch(`${t.url}/mcp/consent`, form({ consent_id: id, decision: 'allow' }, { cookie: jar }));
+      assert.equal(res.status, 200);
+    }
+    // A cookie that is not ours in format is replaced, not adopted.
+    const odd = await fetch(authorizeUrl(t.url, params('three')), { headers: { cookie: 'itfti_mcp_flow=short' } });
+    assert.notEqual(flowCookie(odd), 'itfti_mcp_flow=short');
+  } finally {
+    await t.cleanup();
+  }
+});

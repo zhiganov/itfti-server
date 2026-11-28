@@ -55,11 +55,11 @@ button.deny{background:white;color:#1c1917;border:1px solid #d6d3d1}</style>
 </head>
 <body>`;
 
-// Sign-in pages are never framed, cached or leaked through Referer.
+// Sign-in pages are never framed or cached, and send no Referer off-site.
 export function sendPage(res, html) {
   res.set({
     'Cache-Control': 'no-store',
-    'Referrer-Policy': 'no-referrer',
+    'Referrer-Policy': 'same-origin', // no-referrer would make browsers send Origin: null on form POSTs
     'X-Frame-Options': 'DENY',
     'Content-Security-Policy': "frame-ancestors 'none'",
   });
@@ -208,7 +208,8 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   // cross-site form could replay a flow id the attacker obtained server-side.
   function sameOrigin(req) {
     const origin = req.get('origin');
-    if (origin !== undefined) return origin === publicBaseUrl;
+    // Origin: null is what some browsers send from privacy-restricted pages: treat it as absent.
+    if (origin !== undefined && origin !== 'null') return origin === publicBaseUrl;
     return req.get('sec-fetch-site') === 'same-origin';
   }
 
@@ -343,7 +344,11 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     if (!mcpClient.redirect_uris.includes(redirect_uri)) {
       return res.status(400).json({ error: 'redirect_uri does not match registered URIs' });
     }
-    const nonce = crypto.randomBytes(16).toString('base64url');
+    // One nonce per browser: reuse a valid cookie so concurrent flows in one browser coexist.
+    const existing = req.cookies?.[FLOW_COOKIE];
+    const nonce = typeof existing === 'string' && /^[A-Za-z0-9_-]{22}$/.test(existing)
+      ? existing
+      : crypto.randomBytes(16).toString('base64url');
     const consentId = addPending({
       kind: 'consent', mcpClientId: client_id, redirectUri: redirect_uri, codeChallenge: code_challenge, clientState: state, nonce,
     });
