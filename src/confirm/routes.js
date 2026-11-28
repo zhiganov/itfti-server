@@ -42,12 +42,21 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
       return note(res, 502, 'Could not check your profile', 'Your current profile could not be read. Nothing was changed. Try opening this link again.');
     }
     if ((current?.cid ?? null) !== action.expectedCid) return note(res, 409, 'Profile changed', STALE_MESSAGE);
+    let source = current?.source ?? null;
+    if (!source) {
+      // No record yet: still name the server that would receive the write.
+      try {
+        source = (await identity.readTarget?.(session.did))?.source ?? null;
+      } catch {
+        return note(res, 502, 'Could not check your account', 'Your account server could not be reached. Nothing was changed. Try opening this link again.');
+      }
+    }
     return page(res, 200, confirmPage({
       id,
       action: action.action,
       handle: current?.handle ?? session.did,
       did: session.did,
-      pds: current?.source ? originOf(current.source) : null,
+      pds: source ? originOf(source) : null,
       currentCid: current?.cid ?? null,
       candidate: action.candidate,
       current: current?.record ?? null,
@@ -93,10 +102,19 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
       return note(res, 401, 'Sign in again', 'Your connection to your account has expired, so nothing was written. Sign in through your agent again, then prepare the update again.');
     }
 
+    if (oauthSession.sub !== did) {
+      outcome(did, action.action, 'refused: session is for another account');
+      return note(res, 403, 'Nothing was changed', 'The stored connection does not belong to this account, so nothing was written. Sign in through your agent again.');
+    }
+
     try {
       if (action.action === 'publish') await api.publish(oauthSession, action.candidate, action.expectedCid);
       else await api.unpublish(oauthSession, action.expectedCid);
     } catch (err) {
+      if (err instanceof ProfileError && err.message.startsWith('This profile changed elsewhere')) {
+        outcome(did, action.action, 'write refused: profile changed');
+        return note(res, 409, 'Profile changed', STALE_MESSAGE);
+      }
       if (err instanceof ProfileError && err.mustReload) {
         outcome(did, action.action, 'write failed or uncertain');
         return note(res, 502, 'Check your profile before trying again', `${err.message} Check your profile before trying again.`);

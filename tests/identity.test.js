@@ -122,3 +122,11 @@ test('isBlockedAddress covers every private range', () => {
     assert.equal(isBlockedAddress(a), false, a);
   }
 });
+
+test('readTarget names the account server even when there is no record', async () => {
+  const id = ident({ fetcher: fakeFetcher({}) });
+  const t = await id.readTarget(ALICE);
+  assert.equal(t.record, null);
+  assert.equal(t.cid, null);
+  assert.equal(new URL(t.source).origin, PDS);
+});

@@ -117,6 +117,9 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   const authCodes = new Map();
   store.register('mcp-auth-codes', authCodes, { encrypted: true });
   const refreshing = new Set();
+  // did -> time (ms) of the person's last sign-out. Access tokens issued at or before it are void.
+  const signedOutAt = new Map();
+  store.register('mcp-signed-out', signedOutAt, { encrypted: true });
 
   const refreshHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
@@ -160,6 +163,11 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     if (!isString(token)) return null;
     try {
       const claims = verifyToken(jwtSecret, token, { issuer: publicBaseUrl, audience: publicBaseUrl });
+      const outAt = signedOutAt.get(claims.sub);
+      if (outAt !== undefined && !(claims.iat > Math.floor(outAt / 1000))) {
+        logger.warn('MCP auth: token rejected: issued before the person signed out');
+        return null;
+      }
       const clientId = claims.mcp_client_id || claims.client_id;
       const client = clients.get(clientId);
       if (!client) {
@@ -178,6 +186,22 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       logger.warn(`MCP auth: token rejected: ${err.message}`);
       return null;
     }
+  }
+
+  // Sign-out: no refresh token for this DID works any more, and access tokens issued
+  // up to now are rejected. A new sign-in issues tokens that pass.
+  async function revokeDid(did) {
+    signedOutAt.set(did, Date.now());
+    store.markDirty('mcp-signed-out');
+    for (const client of clients.list()) {
+      if (client.refreshDid === did) {
+        delete client.refreshTokenHash;
+        delete client.refreshTokenExpiresAt;
+        delete client.refreshDid;
+      }
+    }
+    clients.markDirty();
+    await store.saveNow();
   }
 
   function addPending(record) {
@@ -463,5 +487,5 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     }
   });
 
-  return { router, tryMcpCallback, verifyMcpToken };
+  return { router, tryMcpCallback, verifyMcpToken, revokeDid };
 }

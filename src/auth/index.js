@@ -216,6 +216,7 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     let browserChanged = false;
     for (const [id, b] of browserSessions) if (b.did === did) browserChanged = browserSessions.delete(id) || browserChanged;
     if (browserChanged) store.markDirty('browser-sessions');
+    await mcp.revokeDid(did);
     return { remoteRevoked };
   }
 

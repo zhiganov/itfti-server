@@ -22,5 +22,12 @@ export function createIdentity({ fetcher, lookup } = {}) {
     return { did, handle, record, cid, source };
   }
 
-  return { resolveActor, readProfile };
+  // Like readProfile, but also answers for a person with no record yet: { record: null, cid: null, source }.
+  // Its source names the account server that would receive a write.
+  async function readTarget(did) {
+    const { record, cid, source } = await api.readRecord(did);
+    return { record, cid, source };
+  }
+
+  return { resolveActor, readProfile, readTarget };
 }

@@ -11,7 +11,7 @@ const PDS = 'https://pds.example.test';
 const REASON = 'Your profile changed since this was prepared. Ask your agent to prepare the update again.';
 
 // A fake PDS-backed world: one repo per DID, a recording session, no network.
-function world({ record = null, failWrite = false, mangleWrite = false } = {}) {
+function world({ record = null, failWrite = false, mangleWrite = false, swapError = false, wrongSub = false } = {}) {
   const repo = new Map();
   if (record) repo.set(alice, { record, cid: 'cid-1' });
   let n = 1;
@@ -26,6 +26,7 @@ function world({ record = null, failWrite = false, mangleWrite = false } = {}) {
       return r ? { did: d, handle: `${d === alice ? 'alice' : 'bob'}.example.test`, record: r.record, cid: r.cid, source: `${PDS}/xrpc/com.atproto.repo.getRecord?repo=${d}` } : null;
     },
   };
+  identity.readTarget = async (d) => ({ record: null, cid: null, source: `${PDS}/xrpc/com.atproto.repo.getRecord?repo=${d}` });
   const profileIndex = {
     search: () => ({ profiles: [] }),
     get: (d) => index.get(d) ?? null,
@@ -42,11 +43,12 @@ function world({ record = null, failWrite = false, mangleWrite = false } = {}) {
     },
     async restoreSession(d) {
       return {
-        sub: d,
+        sub: wrongSub ? bob : d,
         async fetchHandler(path, init) {
           const body = JSON.parse(init.body);
           writes.push({ path, body });
           if (failWrite) throw new Error('timeout');
+          if (swapError) return new Response(JSON.stringify({ error: 'InvalidSwap' }), { status: 409 });
           if (path.endsWith('putRecord')) {
             repo.set(d, { record: mangleWrite ? { ...body.record, summary: 'tampered' } : body.record, cid: `cid-${++n}` });
             return new Response(JSON.stringify({ uri: `at://${d}/org.itfti.profile/self`, cid: `cid-${n}` }), { status: 200 });
@@ -383,5 +385,35 @@ test('logs carry no confirm id or token', async () => {
     const all = Object.values(w.logger.logs).flat().join('\n');
     assert.ok(!all.includes(id));
     assert.ok(!all.includes('tok-alice'));
+  });
+});
+
+test('a first-publish confirm page names the account server', async () => {
+  const w = world();
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const html = await (await get(base, id, { 'x-browser-did': alice })).text();
+    assert.ok(html.includes(PDS));
+    assert.doesNotMatch(html, /Not known/);
+  });
+});
+
+test('an InvalidSwap at write time shows the prepare-again message and is not retried', async () => {
+  const w = world({ record: existing, swapError: true });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const html = await (await post(base, id)).text();
+    assert.ok(html.includes(REASON));
+    assert.equal(w.writes.length, 1);
+  });
+});
+
+test('a restored session for another account is refused with no write', async () => {
+  const w = world({ record: existing, wrongSub: true });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await post(base, id);
+    assert.equal(r.status, 403);
+    assert.equal(w.writes.length, 0);
   });
 });

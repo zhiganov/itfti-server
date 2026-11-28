@@ -57,5 +57,7 @@ export function createClientRegistry({ map, store, name = 'mcp-clients' }) {
     store.markDirty(name);
   }
 
-  return { register, get, bindDid, evict, markDirty: () => store.markDirty(name) };
+  const list = () => [...map.values()];
+
+  return { register, get, list, bindDid, evict, markDirty: () => store.markDirty(name) };
 }

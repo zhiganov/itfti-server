@@ -172,7 +172,7 @@ test('every map goes through the store as encrypted', async () => {
   try {
     const names = t.registered.map((r) => r.name).sort();
     assert.deepEqual(names, [
-      'atproto-sessions', 'atproto-states', 'browser-sessions', 'mcp-auth-codes', 'mcp-clients', 'mcp-pending-auths',
+      'atproto-sessions', 'atproto-states', 'browser-sessions', 'mcp-auth-codes', 'mcp-clients', 'mcp-pending-auths', 'mcp-signed-out',
     ]);
     assert.ok(t.registered.every((r) => r.encrypted));
   } finally {
@@ -554,6 +554,32 @@ test('signOut revokes remotely and deletes the stored session; a failed revoke s
     assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: false });
     fake.restoreResult = null;
     assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: false });
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('signOut ends the MCP client: refresh fails, old access tokens are rejected, a new sign-in works', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { client, verifier, internalState } = await startMcpFlow(t, fake);
+    const code = new URL(await t.auth.tryMcpCallback(internalState, USER)).searchParams.get('code');
+    const tokens = await (await exchange(t.url, client, verifier, code)).json();
+    assert.ok(t.auth.verifyMcpToken(tokens.access_token));
+    await t.auth.signOut(USER);
+    assert.equal(t.auth.verifyMcpToken(tokens.access_token), null);
+    const refresh = await fetch(`${t.url}/mcp/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', client_id: client.client_id, refresh_token: tokens.refresh_token }),
+    });
+    assert.equal(refresh.status, 400);
+    await new Promise((r) => setTimeout(r, 1100));
+    const again = await startMcpFlow(t, fake, { client });
+    const code2 = new URL(await t.auth.tryMcpCallback(again.internalState, USER)).searchParams.get('code');
+    const fresh = await (await exchange(t.url, client, again.verifier, code2)).json();
+    assert.deepEqual(t.auth.verifyMcpToken(fresh.access_token), { did: USER, clientId: client.client_id });
   } finally {
     await t.cleanup();
   }
