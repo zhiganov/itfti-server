@@ -111,8 +111,9 @@ button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radiu
  *
  * Every outbound fetch the OAuth client makes, including authenticated PDS record
  * fetches, goes through the same destination guard as identity reads: public https
- * hosts only, no IP-number hosts, no redirects. The SDK checks redirects itself and
- * never relies on following them, so refusing them breaks no step.
+ * hosts only, no IP-number hosts, no redirects. The SDK does not itself reject 3xx
+ * on PAR, token or resource requests; the guard's redirect refusal does, which is
+ * intended, and no step of the sign-in relies on following one.
  *
  * `atprotoClient` replaces the real OAuth client; `lookup` replaces DNS; `rateLimits`
  * overrides per-IP request limits per hour. All are test seams.

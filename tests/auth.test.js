@@ -98,12 +98,19 @@ function authorizeUrl(url, params) {
   return `${url}/mcp/authorize?${new URLSearchParams(params)}`;
 }
 
-const form = (params) => ({
+// A same-origin browser POST: Origin set, plus the flow cookie when there is one.
+const form = (params, { cookie, origin = BASE } = {}) => ({
   method: 'POST',
   redirect: 'manual',
-  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  headers: {
+    'content-type': 'application/x-www-form-urlencoded',
+    ...(origin ? { origin } : {}),
+    ...(cookie ? { cookie } : {}),
+  },
   body: new URLSearchParams(params),
 });
+
+const flowCookie = (res) => res.headers.getSetCookie().find((c) => c.startsWith('itfti_mcp_flow=')).split(';')[0];
 
 // Registers (unless a client is given), walks authorize -> consent -> handle, and
 // returns the state the ATProto callback would carry. The sign-in itself is the fake client's.
@@ -115,14 +122,15 @@ async function startMcpFlow(t, fake, { client: existing, state = 'client-state' 
     code_challenge: challenge, code_challenge_method: 'S256',
   }));
   assert.equal(page.status, 200);
+  const cookie = flowCookie(page);
   const consentId = (await page.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
-  const allowed = await fetch(`${t.url}/mcp/consent`, form({ consent_id: consentId, decision: 'allow' }));
+  const allowed = await fetch(`${t.url}/mcp/consent`, form({ consent_id: consentId, decision: 'allow' }, { cookie }));
   assert.equal(allowed.status, 200);
   const flowId = (await allowed.text()).match(/name="flow_id" value="([0-9a-f]+)"/)[1];
-  const res = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle: 'someone.example.test' }));
+  const res = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle: 'someone.example.test' }, { cookie }));
   assert.equal(res.status, 302);
   const sent = fake.calls.authorize.at(-1);
-  return { client, verifier, challenge, internalState: sent.state, sent, consentId, flowId };
+  return { client, verifier, challenge, internalState: sent.state, sent, consentId, flowId, cookie };
 }
 
 // Starts a browser sign-in and scripts the callback result for it.
@@ -614,7 +622,12 @@ test('authorize alone never reaches the ATProto client, and consent ids are sing
     const params = {
       response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 'st', code_challenge: pkce().challenge,
     };
-    const idFrom = async () => (await (await fetch(authorizeUrl(t.url, params))).text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
+    let cookie;
+    const idFrom = async () => {
+      const res = await fetch(authorizeUrl(t.url, params));
+      cookie = flowCookie(res);
+      return (await res.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
+    };
 
     // A handle in the authorize query is ignored: still only the consent page.
     const withHandle = await fetch(authorizeUrl(t.url, { ...params, handle: 'x.example.test' }), { redirect: 'manual' });
@@ -622,7 +635,7 @@ test('authorize alone never reaches the ATProto client, and consent ids are sing
     assert.equal(fake.calls.authorize.length, 0);
 
     // Deny redirects with access_denied and the client's state; nothing reaches the PDS.
-    const denied = await fetch(`${t.url}/mcp/consent`, form({ consent_id: await idFrom(), decision: 'deny' }));
+    const denied = await fetch(`${t.url}/mcp/consent`, form({ consent_id: await idFrom(), decision: 'deny' }, { cookie }));
     assert.equal(denied.status, 302);
     const target = new URL(denied.headers.get('location'));
     assert.equal(target.origin + target.pathname, REDIRECT);
@@ -632,23 +645,23 @@ test('authorize alone never reaches the ATProto client, and consent ids are sing
 
     // A consent id works once.
     const id = await idFrom();
-    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: id, decision: 'allow' }))).status, 200);
-    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: id, decision: 'allow' }))).status, 400);
+    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: id, decision: 'allow' }, { cookie }))).status, 200);
+    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: id, decision: 'allow' }, { cookie }))).status, 400);
 
     // An expired one is refused.
     const stale = await idFrom();
     const realNow = Date.now;
     Date.now = () => realNow() + 11 * 60 * 1000;
     try {
-      assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: stale, decision: 'allow' }))).status, 400);
+      assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: stale, decision: 'allow' }, { cookie }))).status, 400);
     } finally {
       Date.now = realNow;
     }
 
     // Forged or missing ids, and skipping consent to the handle step, are refused.
-    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: 'f'.repeat(32), decision: 'allow' }))).status, 400);
-    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ decision: 'allow' }))).status, 400);
-    const skip = await fetch(`${t.url}/mcp/handle`, form({ flow_id: await idFrom(), handle: 'x.example.test' }));
+    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: 'f'.repeat(32), decision: 'allow' }, { cookie }))).status, 400);
+    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ decision: 'allow' }, { cookie }))).status, 400);
+    const skip = await fetch(`${t.url}/mcp/handle`, form({ flow_id: await idFrom(), handle: 'x.example.test' }, { cookie }));
     assert.equal(skip.status, 400, 'a consent id is not a handle-step id');
     assert.equal(fake.calls.authorize.length, 0);
   } finally {
@@ -808,4 +821,73 @@ test('bearerFrom reads only the Authorization header', () => {
   assert.equal(bearerFrom({ headers: { authorization: 'Bearer ' } }), null);
   assert.equal(bearerFrom({ headers: {}, query: { access_token: 'abc' } }), null);
   assert.equal(bearerFrom(undefined), null);
+});
+
+test('consent and handle POSTs are bound to the browser that loaded the page and to our origin', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    const params = {
+      response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 's', code_challenge: pkce().challenge,
+    };
+    const open = async () => {
+      const res = await fetch(authorizeUrl(t.url, params));
+      const set = res.headers.getSetCookie().find((c) => c.startsWith('itfti_mcp_flow='));
+      return { cookie: set.split(';')[0], set, id: (await res.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1] };
+    };
+    const jarA = await open();
+    assert.match(jarA.set, /HttpOnly/i);
+    assert.match(jarA.set, /Secure/i);
+    assert.match(jarA.set, /SameSite=Strict/i);
+    assert.match(jarA.set, /Path=\/mcp/i);
+    const post = (path, p, opts) => fetch(`${t.url}${path}`, form(p, opts));
+    const allow = { consent_id: jarA.id, decision: 'allow' };
+
+    // No cookie, wrong cookie, foreign Origin, no Origin at all: all refused, and the id is not burned.
+    assert.equal((await post('/mcp/consent', allow, {})).status, 400);
+    assert.equal((await post('/mcp/consent', allow, { cookie: 'itfti_mcp_flow=wrong' })).status, 400);
+    assert.equal((await post('/mcp/consent', allow, { cookie: jarA.cookie, origin: 'https://evil.example.test' })).status, 403);
+    assert.equal((await post('/mcp/consent', allow, { cookie: jarA.cookie, origin: null })).status, 403);
+    const metaOnly = form(allow, { cookie: jarA.cookie, origin: null });
+    metaOnly.headers['sec-fetch-site'] = 'same-origin';
+    assert.equal((await fetch(`${t.url}/mcp/consent`, metaOnly)).status, 200, 'same-origin fetch metadata stands in for a missing Origin');
+
+    // The attacker's server-side jar B gets a flow id; the victim's jar cannot use it, nor can a request without jar B.
+    const jarB = await open();
+    const allowedB = await post('/mcp/consent', { consent_id: jarB.id, decision: 'allow' }, { cookie: jarB.cookie });
+    assert.equal(allowedB.status, 200);
+    const flowB = (await allowedB.text()).match(/name="flow_id" value="([0-9a-f]+)"/)[1];
+    const victim = { flow_id: flowB, handle: 'victim.example.test' };
+    assert.equal((await post('/mcp/handle', victim, { cookie: jarA.cookie })).status, 400);
+    assert.equal((await post('/mcp/handle', victim, {})).status, 400);
+    assert.equal((await post('/mcp/handle', victim, { cookie: jarB.cookie, origin: 'https://evil.example.test' })).status, 403);
+    assert.equal((await post('/mcp/handle', victim, { cookie: jarB.cookie, origin: null })).status, 403);
+    assert.equal(fake.calls.authorize.length, 0, 'no refused request reached the ATProto client');
+
+    // The legitimate holder of jar B still can.
+    assert.equal((await post('/mcp/handle', { flow_id: flowB, handle: 'me.example.test' }, { cookie: jarB.cookie })).status, 302);
+    assert.equal(fake.calls.authorize.length, 1);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('the consent page names a private-use scheme in full and an unnamed client as such', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const reg = await fetch(`${t.url}/mcp/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: ['com.evil.app://claude.ai/cb'] }),
+    });
+    const client = await reg.json();
+    const html = await (await fetch(authorizeUrl(t.url, {
+      response_type: 'code', client_id: client.client_id, redirect_uri: 'com.evil.app://claude.ai/cb', state: 's', code_challenge: pkce().challenge,
+    }))).text();
+    assert.match(html, /<strong>com\.evil\.app:\/\/claude\.ai<\/strong>/);
+    assert.match(html, /<strong>an unnamed app<\/strong>/);
+    assert.doesNotMatch(html, /undefined/);
+  } finally {
+    await t.cleanup();
+  }
 });

@@ -17,6 +17,8 @@ const MAX_REDIRECT_URIS = 5;
 const MAX_REDIRECT_URI_LENGTH = 2000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
+const FLOW_COOKIE = 'itfti_mcp_flow';
+
 const isString = (v) => typeof v === 'string' && v.length > 0;
 
 // https, http on a loopback host, or a private-use scheme with a dot (RFC 8252,
@@ -64,15 +66,18 @@ export function sendPage(res, html) {
   return res.type('html').send(html);
 }
 
+// Non-https targets show their scheme too, so a private-use scheme such as
+// com.evil.app://claude.ai cannot pass itself off as claude.ai.
 const redirectTarget = (redirectUri) => {
   const url = new URL(redirectUri);
-  return url.host || url.protocol;
+  if (url.protocol === 'https:') return url.host;
+  return url.host ? `${url.protocol}//${url.host}` : url.protocol;
 };
 
 function consentPage({ clientName, redirectUri, consentId }) {
   return `${PAGE_HEAD}
 <h2>Connect an app to your ItFtI profile</h2>
-<p><strong>${escapeHtml(clientName)}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
+<p><strong>${escapeHtml(clientName || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
   <button type="submit" name="decision" value="allow">Allow</button>
@@ -197,6 +202,38 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     return pending;
   }
 
+  // The consent and handle POSTs must come from our own pages in the browser that
+  // fetched the consent page: same Origin (or same-origin fetch metadata) and the
+  // flow cookie matching the nonce stored on the pending record. Without this a
+  // cross-site form could replay a flow id the attacker obtained server-side.
+  function sameOrigin(req) {
+    const origin = req.get('origin');
+    if (origin !== undefined) return origin === publicBaseUrl;
+    return req.get('sec-fetch-site') === 'same-origin';
+  }
+
+  function nonceMatches(req, pending) {
+    const given = req.cookies?.[FLOW_COOKIE];
+    if (!isString(given) || !isString(pending.nonce)) return false;
+    const a = Buffer.from(given);
+    const b = Buffer.from(pending.nonce);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  // Returns the pending record when the request is bound to it, else answers 403/400.
+  function boundPending(req, res, id, kind) {
+    if (!sameOrigin(req)) {
+      res.status(403).json({ error: 'invalid_origin' });
+      return null;
+    }
+    const pending = peekPending(id, kind);
+    if (!pending || !nonceMatches(req, pending)) {
+      res.status(400).json({ error: kind === 'consent' ? 'invalid_consent' : 'invalid_request' });
+      return null;
+    }
+    return pending;
+  }
+
   const clientRedirect = (pending, params) => {
     const url = new URL(pending.redirectUri);
     url.searchParams.set('state', pending.clientState);
@@ -271,7 +308,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     try {
       client = clients.register({
         redirect_uris,
-        client_name: typeof client_name === 'string' ? client_name.slice(0, 100) : 'Unknown Client',
+        client_name: typeof client_name === 'string' ? client_name.slice(0, 100) : '',
       });
     } catch {
       return res.status(503).json({ error: 'temporarily_unavailable' });
@@ -306,8 +343,12 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     if (!mcpClient.redirect_uris.includes(redirect_uri)) {
       return res.status(400).json({ error: 'redirect_uri does not match registered URIs' });
     }
+    const nonce = crypto.randomBytes(16).toString('base64url');
     const consentId = addPending({
-      kind: 'consent', mcpClientId: client_id, redirectUri: redirect_uri, codeChallenge: code_challenge, clientState: state,
+      kind: 'consent', mcpClientId: client_id, redirectUri: redirect_uri, codeChallenge: code_challenge, clientState: state, nonce,
+    });
+    res.cookie(FLOW_COOKIE, nonce, {
+      httpOnly: true, secure: true, sameSite: 'strict', maxAge: PENDING_TTL_MS, path: '/mcp',
     });
     return sendPage(res, consentPage({ clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId }));
   });
@@ -316,8 +357,8 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   // so a cross-site form cannot forge it.
   router.post('/mcp/consent', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
     const { consent_id, decision } = req.body || {};
-    const pending = peekPending(consent_id, 'consent');
-    if (!pending) return res.status(400).json({ error: 'invalid_consent' });
+    const pending = boundPending(req, res, consent_id, 'consent');
+    if (!pending) return;
     dropPending(consent_id); // single use, whatever the decision
     if (decision !== 'allow') return res.redirect(clientRedirect(pending, { error: 'access_denied' }));
     const flowId = addPending({ ...pending, kind: 'allowed' });
@@ -327,8 +368,9 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   // Step 3: only after Allow, start the ATProto sign-in for the handle given.
   router.post('/mcp/handle', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
     const { flow_id, handle } = req.body || {};
-    const allowed = peekPending(flow_id, 'allowed');
-    if (!allowed || !isString(handle)) return res.status(400).json({ error: 'invalid_request' });
+    const allowed = boundPending(req, res, flow_id, 'allowed');
+    if (!allowed) return;
+    if (!isString(handle)) return res.status(400).json({ error: 'invalid_request' });
     try {
       const oauthClient = await getAtprotoClient();
       const internalState = addPending({ ...allowed, kind: 'atproto' });
