@@ -38,7 +38,9 @@ export function createBackfill({
       if (!response.ok) throw new Error(`the relay answered ${response.status}`);
       const data = await response.json();
       for (const repo of data.repos || []) if (typeof repo?.did === 'string') dids.push(repo.did);
-      if (!data.cursor || !(data.repos || []).length) return { dids, complete: true };
+      const repos = data.repos || [];
+      if (!repos.length && data.cursor) throw new Error('the relay returned an empty page that still has a cursor');
+      if (!data.cursor || !repos.length) return { dids, complete: true };
       cursor = data.cursor;
     }
     return { dids, complete: false };
@@ -49,8 +51,11 @@ export function createBackfill({
       profileIndex.remove(did);
       return;
     }
+    const before = profileIndex.version(did);
     try {
       const found = await readProfile(did);
+      // Jetstream may have changed this DID while we were reading: its result is newer.
+      if (profileIndex.version(did) !== before) return;
       if (found) profileIndex.upsert(found);
       else profileIndex.remove(did);
     } catch (err) {
@@ -62,6 +67,7 @@ export function createBackfill({
     if (running) return;
     running = true;
     try {
+      const startSeq = profileIndex.seq();
       let listing;
       try {
         listing = await listDids();
@@ -80,7 +86,16 @@ export function createBackfill({
       );
       if (listing.complete) {
         const listed = new Set(listing.dids);
-        for (const did of profileIndex.dids()) if (!listed.has(did)) profileIndex.remove(did);
+        const indexed = profileIndex.dids();
+        // Skip DIDs changed since the run began: the listing is older than they are.
+        const stale = indexed.filter((did) => !listed.has(did) && profileIndex.version(did) <= startSeq);
+        if (indexed.length && (!listed.size || stale.length > indexed.length / 2)) {
+          logger.error(
+            `Backfill refused to remove ${stale.length} of ${indexed.length} indexed profiles (relay listed ${listed.size}). Nothing was removed.`,
+          );
+        } else {
+          for (const did of stale) profileIndex.remove(did);
+        }
       }
     } finally {
       running = false;

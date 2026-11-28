@@ -212,3 +212,50 @@ test('event handler never indexes a suppressed DID', async () => {
   assert.equal(index.get(did('b')), null);
   assert.deepEqual(index.dids(), []);
 });
+
+test('event handler checks suppression before any network read', async () => {
+  const index = createProfileIndex({ store: fakeStore(), suppressed: new Set([did('b')]) });
+  let reads = 0;
+  const handle = createProfileEventHandler({
+    profileIndex: index,
+    readProfile: async () => { reads++; return entry('b'); },
+    suppressed: new Set([did('b')]),
+    logger: stubLogger(),
+  });
+  await handle({ did: did('b'), operation: 'create' });
+  assert.equal(reads, 0);
+});
+
+test('a synchronous WebSocket constructor failure schedules a reconnect', () => {
+  const timers = fakeTimers();
+  const logger = stubLogger();
+  let attempts = 0;
+  class Throwing {
+    constructor() { attempts++; if (attempts === 1) throw new Error('bad url'); }
+    addEventListener() {}
+    close() {}
+  }
+  const js = createJetstream({
+    url: URL_BASE, cursorStore: createCursorStore(fakeStore()), onEvent: async () => {},
+    WebSocketImpl: Throwing, timers, logger,
+  });
+  js.start();
+  assert.equal(logger.logs.error.length, 1);
+  assert.equal(timers.delays.length, 1);
+  timers.fire();
+  assert.equal(attempts, 2);
+});
+
+test('a rejection in message handling cannot stall later messages', async () => {
+  const { js, cursorStore, logger } = setup();
+  js.start();
+  const ws = FakeSocket.instances[0];
+  const original = cursorStore.set;
+  let first = true;
+  cursorStore.set = (v) => { if (first) { first = false; throw new Error('store broke'); } original(v); };
+  ws.send(commit('a', 'create', 1));
+  ws.send(commit('a', 'create', 2));
+  await settle();
+  assert.equal(logger.logs.error.length, 1);
+  assert.equal(cursorStore.get(), 2);
+});

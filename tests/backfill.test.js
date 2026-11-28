@@ -165,3 +165,79 @@ test('overlapping runs are skipped', async () => {
   await first;
   assert.equal(runs, 1);
 });
+
+// Holds a read open so a Jetstream-style change can land while the backfill waits.
+function raceSetup(listing) {
+  const index = createProfileIndex({ store: fakeStore(), suppressed: new Set() });
+  const logger = stubLogger();
+  let release;
+  let markStarted;
+  const gate = new Promise((r) => { release = r; });
+  const started = new Promise((r) => { markStarted = r; });
+  const backfill = createBackfill({
+    profileIndex: index,
+    readProfile: async () => { markStarted(); await gate; return entry('a', { summary: 'Stale snapshot' }); },
+    fetcher: async () => json({ repos: listing.map((l) => ({ did: did(l) })) }),
+    relayUrl: RELAY,
+    logger,
+  });
+  return { index, logger, backfill, release, started };
+}
+
+test('a delete that lands during a read is not undone by the backfill', async () => {
+  const { index, backfill, release, started } = raceSetup(['a']);
+  index.upsert(entry('a', { summary: 'Before' }));
+  const run = backfill.run();
+  await started;
+  index.remove(did('a')); // Jetstream delete
+  release();
+  await run;
+  assert.equal(index.get(did('a')), null);
+});
+
+test('a newer update that lands during a read wins over the backfill snapshot', async () => {
+  const { index, backfill, release, started } = raceSetup(['a']);
+  const run = backfill.run();
+  await started;
+  index.upsert(entry('a', { summary: 'Fresh from Jetstream' }));
+  release();
+  await run;
+  assert.equal(index.get(did('a')).record.summary, 'Fresh from Jetstream');
+});
+
+test('a profile added by Jetstream after the listing is not removed as stale', async () => {
+  const { index, backfill, release, started } = raceSetup(['a']);
+  const run = backfill.run();
+  await started;
+  index.upsert(entry('n', { summary: 'New since listing' }));
+  release();
+  await run;
+  assert.ok(index.get(did('n')));
+});
+
+test('an empty page that still has a cursor is an error and removes nothing', async () => {
+  const { index, backfill, logger } = setup({ pages: () => ({ repos: [], cursor: 5 }) });
+  index.upsert(entry('z'));
+  await backfill.run();
+  assert.ok(index.get(did('z')));
+  assert.match(logger.logs.error.join('\n'), /empty page/);
+});
+
+test('an empty complete listing does not wipe a non-empty index', async () => {
+  const { index, backfill, logger } = setup({ pages: () => ({ repos: [] }) });
+  index.upsert(entry('z'));
+  await backfill.run();
+  assert.ok(index.get(did('z')));
+  assert.match(logger.logs.error.join('\n'), /refused to remove/);
+});
+
+test('a listing that would remove more than half the index removes nothing', async () => {
+  const { index, backfill, logger } = setup({
+    pages: () => ({ repos: ['a'] }),
+    profiles: { a: 'Alpha work' },
+  });
+  for (const l of ['b', 'c', 'd']) index.upsert(entry(l));
+  await backfill.run();
+  assert.deepEqual(index.dids().sort(), [did('a'), did('b'), did('c'), did('d')]);
+  assert.match(logger.logs.error.join('\n'), /refused to remove 3 of 4/);
+});

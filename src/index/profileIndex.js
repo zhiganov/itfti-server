@@ -27,8 +27,14 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
   const profiles = new Map(); // did -> { did, handle, record, cid, indexedAt }
   store?.register('profiles', profiles);
   const dirty = () => store?.markDirty('profiles');
+  // Every mutation (even removing an absent DID) stamps the DID with a rising
+  // number, so slow readers can tell whether a DID changed while they worked.
+  const touched = new Map(); // did -> stamp
+  let stamp = 0;
+  const touch = (did) => touched.set(did, ++stamp);
 
   function upsert({ did, handle, record, cid }) {
+    touch(did);
     if (suppressed.has(did)) {
       remove(did);
       return false;
@@ -39,6 +45,7 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
   }
 
   function remove(did) {
+    touch(did);
     const had = profiles.delete(did);
     if (had) dirty();
     return had;
@@ -74,5 +81,9 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
   // Every indexed DID, suppressed or not, so a backfill can drop stale entries.
   const dids = () => [...profiles.keys()];
 
-  return { upsert, remove, get, search, dids };
+  // Last stamp for a DID (0 if never changed in this process) and the current stamp.
+  const version = (did) => touched.get(did) || 0;
+  const seq = () => stamp;
+
+  return { upsert, remove, get, search, dids, version, seq };
 }

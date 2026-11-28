@@ -1,4 +1,5 @@
 import { COLLECTION, RECORD_KEY } from '../rules/config.js';
+import { suppressedDids } from '../rules/moderation.js';
 
 const MIN_DELAY_MS = 1000;
 const MAX_DELAY_MS = 60_000;
@@ -18,13 +19,17 @@ export function createCursorStore(store) {
 
 // Turns a profile event into an index change. The event body is never trusted:
 // create and update re-read the record from the account's own server.
-export function createProfileEventHandler({ profileIndex, readProfile, logger = console }) {
+export function createProfileEventHandler({ profileIndex, readProfile, suppressed = suppressedDids, logger = console }) {
   return async function handle({ did, operation }) {
     if (operation === 'delete') {
       profileIndex.remove(did);
       return;
     }
     if (operation !== 'create' && operation !== 'update') return;
+    if (suppressed.has(did)) {
+      profileIndex.remove(did);
+      return;
+    }
     try {
       const found = await readProfile(did);
       if (found) profileIndex.upsert(found);
@@ -87,12 +92,21 @@ export function createJetstream({
 
   function connect() {
     if (stopped) return;
-    const socket = new WebSocketImpl(connectUrl());
+    let socket;
+    try {
+      socket = new WebSocketImpl(connectUrl());
+    } catch (err) {
+      logger.error(`Could not open Jetstream: ${err.message}`);
+      scheduleReconnect();
+      return;
+    }
     ws = socket;
     socket.addEventListener('message', (event) => {
       if (socket !== ws) return;
       delay = MIN_DELAY_MS;
-      queue = queue.then(() => handleMessage(typeof event.data === 'string' ? event.data : String(event.data)));
+      queue = queue
+        .then(() => handleMessage(typeof event.data === 'string' ? event.data : String(event.data)))
+        .catch((err) => logger.error(`Jetstream message handling failed: ${err.message}`));
     });
     socket.addEventListener('error', () => {
       logger.warn('Jetstream connection error');
