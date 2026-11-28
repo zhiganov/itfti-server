@@ -23,6 +23,16 @@
       "sha256": "dfd5731f099abf239c2e83cd781ac257f3cfd4804c5b4e36c7ae5c9452372294"
     },
     {
+      "upstream": "app/src/api.js",
+      "local": "src/rules/api.js",
+      "sha256": "0bf7a3571ff9af85dee86234f174b426a2ad50bfaf155160a80b8c42b5813326"
+    },
+    {
+      "upstream": "app/src/transport.js",
+      "local": "src/rules/transport.js",
+      "sha256": "9fd9c61f50e477cbf963dfe5622352a218febd16cbec26fee6a9b93de5b739d5"
+    },
+    {
       "upstream": "app/lexicons/org.itfti.profile.json",
       "local": "src/lexicons/org.itfti.profile.json",
       "sha256": "2d776fa14d0b41ce2afe6eec42b6de231ccf1bfa393ce96d8f3954e996b43751"

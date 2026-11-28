@@ -11,6 +11,8 @@ const FILES = [
   ['app/src/config.js', 'src/rules/config.js'],
   ['app/src/draft.js', 'src/rules/draft.js'],
   ['app/src/moderation.js', 'src/rules/moderation.js'],
+  ['app/src/api.js', 'src/rules/api.js'],
+  ['app/src/transport.js', 'src/rules/transport.js'],
   ['app/lexicons/org.itfti.profile.json', 'src/lexicons/org.itfti.profile.json'],
 ];
 

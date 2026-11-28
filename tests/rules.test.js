@@ -12,7 +12,7 @@ const source = JSON.parse(readFileSync(new URL('src/rules/SOURCE.json', root), '
 
 test('vendored files match the SHA-256 recorded in SOURCE.json', () => {
   assert.match(source.commit, /^[0-9a-f]{40}$/);
-  assert.equal(source.files.length, 5);
+  assert.equal(source.files.length, 7);
   for (const f of source.files) {
     const hash = createHash('sha256').update(readFileSync(fileURLToPath(new URL(f.local, root)))).digest('hex');
     assert.equal(hash, f.sha256, f.local);
