@@ -8,6 +8,7 @@ import { createCursorStore, createJetstream, createProfileEventHandler } from '.
 import { createBackfill } from './index/backfill.js';
 import { createIndexRoutes } from './index/routes.js';
 import { createAuth } from './auth/index.js';
+import { createMcpRouter } from './mcp/handler.js';
 
 export function createApp(deps = {}) {
   const app = express();
@@ -17,6 +18,18 @@ export function createApp(deps = {}) {
   });
   if (deps.auth) app.use(deps.auth.router);
   if (deps.profileIndex) app.use(createIndexRoutes({ profileIndex: deps.profileIndex }));
+  if (deps.identity && deps.profileIndex) {
+    app.use(
+      createMcpRouter({
+        auth: deps.auth,
+        identity: deps.identity,
+        profileIndex: deps.profileIndex,
+        publicBaseUrl: deps.publicBaseUrl || PUBLIC_BASE_URL,
+        logger: deps.logger || console,
+        tools: deps.tools,
+      }),
+    );
+  }
   return app;
 }
 
@@ -47,7 +60,8 @@ async function main() {
   await store.load();
   store.start();
 
-  const { readProfile } = createIdentity();
+  const identity = createIdentity();
+  const { readProfile } = identity;
   const jetstream = createJetstream({
     url: JETSTREAM_URL,
     cursorStore,
@@ -57,7 +71,7 @@ async function main() {
   jetstream.start();
   backfill.start();
 
-  createApp({ profileIndex, auth }).listen(PORT, () => {
+  createApp({ profileIndex, auth, identity }).listen(PORT, () => {
     console.log(`itfti-server listening on ${PORT}`);
   });
 }
