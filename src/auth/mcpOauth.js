@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { SCOPE } from '../rules/config.js';
 import { createClientRegistry } from './clients.js';
 import { signToken, verifyToken } from './jwt.js';
+import { isSameOrigin } from './sameOrigin.js';
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const CODE_TTL_MS = 5 * 60 * 1000;
@@ -56,12 +57,12 @@ button.deny{background:white;color:#1c1917;border:1px solid #d6d3d1}</style>
 <body>`;
 
 // Sign-in pages are never framed or cached, and send no Referer off-site.
-export function sendPage(res, html) {
+export function sendPage(res, html, { csp = "frame-ancestors 'none'" } = {}) {
   res.set({
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'same-origin', // no-referrer would make browsers send Origin: null on form POSTs
     'X-Frame-Options': 'DENY',
-    'Content-Security-Policy': "frame-ancestors 'none'",
+    'Content-Security-Policy': csp,
   });
   return res.type('html').send(html);
 }
@@ -206,12 +207,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   // fetched the consent page: same Origin (or same-origin fetch metadata) and the
   // flow cookie matching the nonce stored on the pending record. Without this a
   // cross-site form could replay a flow id the attacker obtained server-side.
-  function sameOrigin(req) {
-    const origin = req.get('origin');
-    // Origin: null is what some browsers send from privacy-restricted pages: treat it as absent.
-    if (origin !== undefined && origin !== 'null') return origin === publicBaseUrl;
-    return req.get('sec-fetch-site') === 'same-origin';
-  }
+  const sameOrigin = (req) => isSameOrigin(req, publicBaseUrl);
 
   function nonceMatches(req, pending) {
     const given = req.cookies?.[FLOW_COOKIE];

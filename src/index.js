@@ -9,6 +9,9 @@ import { createBackfill } from './index/backfill.js';
 import { createIndexRoutes } from './index/routes.js';
 import { createAuth } from './auth/index.js';
 import { createMcpRouter } from './mcp/handler.js';
+import { buildReadTools, buildAccountTools } from './mcp/tools.js';
+import { createPending } from './confirm/pending.js';
+import { createConfirmRoutes } from './confirm/routes.js';
 
 export function createApp(deps = {}) {
   const app = express();
@@ -19,16 +22,19 @@ export function createApp(deps = {}) {
   if (deps.auth) app.use(deps.auth.router);
   if (deps.profileIndex) app.use(createIndexRoutes({ profileIndex: deps.profileIndex }));
   if (deps.identity && deps.profileIndex) {
-    app.use(
-      createMcpRouter({
-        auth: deps.auth,
-        identity: deps.identity,
-        profileIndex: deps.profileIndex,
-        publicBaseUrl: deps.publicBaseUrl || PUBLIC_BASE_URL,
-        logger: deps.logger || console,
-        tools: deps.tools,
-      }),
-    );
+    const publicBaseUrl = deps.publicBaseUrl || PUBLIC_BASE_URL;
+    const logger = deps.logger || console;
+    let tools = deps.tools;
+    // The account tools and the confirmation page exist only where sign-in does.
+    if (deps.auth) {
+      const pending = deps.pending || createPending({ store: deps.store });
+      app.use(createConfirmRoutes({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, pending, publicBaseUrl, logger }));
+      tools ||= [
+        ...buildReadTools({ identity: deps.identity, profileIndex: deps.profileIndex }),
+        ...buildAccountTools({ identity: deps.identity, auth: deps.auth, pending, publicBaseUrl, logger }),
+      ];
+    }
+    app.use(createMcpRouter({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, publicBaseUrl, logger, tools }));
   }
   return app;
 }
@@ -55,6 +61,7 @@ async function createAuthFromEnv(store) {
 async function main() {
   const store = createStore({ dir: DATA_DIR, key: process.env.SESSION_ENCRYPTION_KEY });
   const profileIndex = createProfileIndex({ store });
+  const pending = createPending({ store });
   const auth = await createAuthFromEnv(store);
   const cursorStore = createCursorStore(store);
   await store.load();
@@ -71,7 +78,7 @@ async function main() {
   jetstream.start();
   backfill.start();
 
-  createApp({ profileIndex, auth, identity }).listen(PORT, () => {
+  createApp({ profileIndex, auth, identity, pending }).listen(PORT, () => {
     console.log(`itfti-server listening on ${PORT}`);
   });
 }

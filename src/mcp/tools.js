@@ -1,6 +1,11 @@
 // The tool registry. Each tool is { name, description, inputSchema, annotations,
 // requiresAuth, handler(args, ctx) }. Later tasks add tools to this array.
 
+import { DRAFT_FORMAT, parseProfileDraft, applyProfileDraft } from '../rules/draft.js';
+import { makeRecord, validateRecord } from '../rules/profile.js';
+import { fieldsFrom } from '../rules/fields.js';
+import { diffRecords } from '../confirm/diff.js';
+
 export class ToolError extends Error {}
 
 const MAX_ACTOR = 253;
@@ -81,6 +86,112 @@ export function buildReadTools({ identity, profileIndex }) {
             updatedAt: p.record?.updatedAt ?? p.record?.createdAt,
           })),
         };
+      },
+    },
+  ];
+}
+
+const PREPARE_NOTE = 'Nothing is written until the person opens the confirmation link and clicks Confirm in their browser.';
+
+const recordProblem = (err) => new ToolError(err instanceof Error && err.message ? err.message : 'That input was not accepted.');
+
+export function buildAccountTools({ identity, auth, pending, publicBaseUrl, logger = console }) {
+  const confirmUrl = (id) => `${publicBaseUrl}/confirm/${id}`;
+  const checkCid = (value) => {
+    if (value !== null && (typeof value !== 'string' || !value || value.length > 200)) {
+      throw new ToolError('expectedCid must be the value from profile_prepare_update, or null.');
+    }
+    return value;
+  };
+
+  return [
+    {
+      name: 'profile_prepare_update',
+      description: `Prepare a change to the signed-in person's ItFtI profile. Returns the candidate record, a field-level diff and expectedCid. ${PREPARE_NOTE}`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          changes: { type: 'object', description: 'Fields to change: summary, areas (array of strings), supportProfile, badge, reports (array). Fields left out stay as they are.' },
+        },
+        required: ['changes'],
+      },
+      annotations: { readOnlyHint: true },
+      requiresAuth: true,
+      async handler({ changes }, ctx) {
+        let current;
+        try {
+          current = await identity.readProfile(ctx.did);
+        } catch {
+          throw new ToolError('Could not read your current profile. Try again.');
+        }
+        let candidate;
+        try {
+          const parsed = parseProfileDraft(JSON.stringify({ format: DRAFT_FORMAT, changes }));
+          const fields = applyProfileDraft(fieldsFrom(current?.record ?? null), parsed);
+          candidate = makeRecord(fields, current?.record ?? null);
+        } catch (err) {
+          throw recordProblem(err);
+        }
+        return { candidate, diff: diffRecords(current?.record ?? null, candidate), expectedCid: current?.cid ?? null };
+      },
+    },
+    {
+      name: 'profile_publish',
+      description: 'Ask to publish a prepared profile. Returns a confirmUrl the person must open and approve in their browser. This tool never writes to their account.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          candidate: { type: 'object', description: 'The candidate record from profile_prepare_update.' },
+          expectedCid: { type: ['string', 'null'], description: 'The expectedCid from profile_prepare_update (null if no profile exists yet).' },
+        },
+        required: ['candidate', 'expectedCid'],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      requiresAuth: true,
+      async handler({ candidate, expectedCid }, ctx) {
+        const cid = checkCid(expectedCid);
+        let record;
+        try {
+          record = validateRecord(structuredClone(candidate));
+        } catch (err) {
+          throw recordProblem(err);
+        }
+        const { id, expiresAt } = pending.create({ did: ctx.did, action: 'publish', candidate: record, expectedCid: cid });
+        logger.info(`Pending publish created for ${ctx.did}`);
+        return { confirmUrl: confirmUrl(id), expiresAt };
+      },
+    },
+    {
+      name: 'profile_unpublish',
+      description: 'Ask to remove the published profile. Returns a confirmUrl the person must open and approve in their browser. This tool never writes to their account.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          expectedCid: { type: 'string', minLength: 1, maxLength: 200, description: 'The cid of the profile to remove, from profile_get or profile_prepare_update.' },
+        },
+        required: ['expectedCid'],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      requiresAuth: true,
+      async handler({ expectedCid }, ctx) {
+        const { id, expiresAt } = pending.create({ did: ctx.did, action: 'unpublish', candidate: null, expectedCid: checkCid(expectedCid) });
+        logger.info(`Pending unpublish created for ${ctx.did}`);
+        return { confirmUrl: confirmUrl(id), expiresAt };
+      },
+    },
+    {
+      name: 'profile_sign_out',
+      description: "Sign the person out: revoke this server's access to their account and delete the stored session.",
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { readOnlyHint: false },
+      requiresAuth: true,
+      async handler(args, ctx) {
+        pending.removeAll(ctx.did);
+        const { remoteRevoked } = await auth.signOut(ctx.did);
+        logger.info(`Signed out ${ctx.did} (remote revoke ${remoteRevoked ? 'done' : 'not done'})`);
+        const result = { signedOut: true, remoteRevoked };
+        if (!remoteRevoked) result.note = 'The stored session was deleted here, but the access could not be revoked at your account server. You can remove it in your Bluesky settings.';
+        return result;
       },
     },
   ];

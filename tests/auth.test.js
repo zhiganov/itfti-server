@@ -542,6 +542,23 @@ test('restoreSession returns the live session, or null (logging only the DID) wh
   }
 });
 
+test('signOut revokes remotely and deletes the stored session; a failed revoke still deletes locally', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    let revoked = 0;
+    fake.restoreResult = { did: USER, signOut: async () => { revoked++; } };
+    assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: true });
+    assert.equal(revoked, 1);
+    fake.restoreResult = { did: USER, signOut: async () => { throw new Error('offline'); } };
+    assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: false });
+    fake.restoreResult = null;
+    assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: false });
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('createAuth refuses a missing key, an invalid key, a short secret and a bad origin', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'itfti-auth-'));
   try {

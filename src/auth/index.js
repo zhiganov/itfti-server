@@ -199,6 +199,26 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     }
   }
 
+  // Revokes the person's ATProto session where the SDK allows it, then removes every
+  // local trace: the OAuth session and each browser session for the DID.
+  async function signOut(did) {
+    let remoteRevoked = false;
+    const session = await restoreSession(did);
+    if (session && typeof session.signOut === 'function') {
+      try {
+        await session.signOut();
+        remoteRevoked = true;
+      } catch (err) {
+        logger.warn(`Could not revoke the ATProto session for ${did} (${err.name || 'error'})`);
+      }
+    }
+    if (oauthSessions.delete(did)) store.markDirty('atproto-sessions');
+    let browserChanged = false;
+    for (const [id, b] of browserSessions) if (b.did === did) browserChanged = browserSessions.delete(id) || browserChanged;
+    if (browserChanged) store.markDirty('browser-sessions');
+    return { remoteRevoked };
+  }
+
   const limit = (max) =>
     rateLimit({
       windowMs: HOUR_MS,
@@ -345,6 +365,7 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     router,
     getAtprotoClient,
     restoreSession,
+    signOut,
     verifyMcpToken: mcp.verifyMcpToken,
     getBrowserSession,
     // Completes an MCP authorization once ATProto sign-in has finished: (state, did) -> redirect URL | null.
