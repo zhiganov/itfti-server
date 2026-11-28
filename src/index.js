@@ -1,25 +1,47 @@
 import express from 'express';
 import { pathToFileURL } from 'node:url';
-import { PORT, DATA_DIR, JETSTREAM_URL, RELAY_URL } from './config.js';
+import { PORT, DATA_DIR, JETSTREAM_URL, RELAY_URL, PUBLIC_BASE_URL } from './config.js';
 import { createStore } from './store.js';
 import { createIdentity } from './atproto/identity.js';
 import { createProfileIndex } from './index/profileIndex.js';
 import { createCursorStore, createJetstream, createProfileEventHandler } from './index/jetstream.js';
 import { createBackfill } from './index/backfill.js';
 import { createIndexRoutes } from './index/routes.js';
+import { createAuth } from './auth/index.js';
 
 export function createApp(deps = {}) {
   const app = express();
   app.get('/health', (req, res) => {
     res.json({ ok: true });
   });
+  if (deps.auth) app.use(deps.auth.router);
   if (deps.profileIndex) app.use(createIndexRoutes({ profileIndex: deps.profileIndex }));
   return app;
+}
+
+// Sign-in needs ATPROTO_PRIVATE_KEY and MCP_JWT_SECRET. Without them the index still runs.
+function createAuthFromEnv(store) {
+  if (!process.env.ATPROTO_PRIVATE_KEY || !process.env.MCP_JWT_SECRET) {
+    console.error('ATPROTO_PRIVATE_KEY or MCP_JWT_SECRET is not set: starting without sign-in routes.');
+    return null;
+  }
+  try {
+    return createAuth({
+      store,
+      publicBaseUrl: PUBLIC_BASE_URL,
+      privateKeyB64: process.env.ATPROTO_PRIVATE_KEY,
+      jwtSecret: process.env.MCP_JWT_SECRET,
+    });
+  } catch (err) {
+    console.error(`Sign-in is disabled: ${err.message}`);
+    return null;
+  }
 }
 
 async function main() {
   const store = createStore({ dir: DATA_DIR, key: process.env.SESSION_ENCRYPTION_KEY });
   const profileIndex = createProfileIndex({ store });
+  const auth = createAuthFromEnv(store);
   const cursorStore = createCursorStore(store);
   await store.load();
   store.start();
@@ -34,7 +56,7 @@ async function main() {
   jetstream.start();
   backfill.start();
 
-  createApp({ profileIndex }).listen(PORT, () => {
+  createApp({ profileIndex, auth }).listen(PORT, () => {
     console.log(`itfti-server listening on ${PORT}`);
   });
 }
