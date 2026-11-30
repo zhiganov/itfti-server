@@ -15,6 +15,8 @@ import { did, stubLogger } from './helpers.js';
 const BASE = 'https://mcp.example.test';
 const SECRET = 'a-throwaway-secret-that-is-long-enough-for-tests';
 const REDIRECT = 'http://127.0.0.1:9999/callback';
+const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
 const USER = did('a');
 
 function throwawayKey() {
@@ -486,19 +488,15 @@ test('browser sign-in sets a hardened cookie and getBrowserSession reads it', as
 
 test('a browser session older than 30 days is not accepted', async () => {
   const fake = fakeAtprotoClient();
-  const t = await setup({ atprotoClient: fake });
+  const clock = { t: Date.parse('2026-12-01T00:00:00Z') };
+  const t = await setup({ atprotoClient: fake, now: () => clock.t });
   try {
     const { loginCookie } = await startBrowserLogin(t, fake);
     const cb = await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual', headers: { cookie: loginCookie } });
     const value = sessionCookie(cb).split(';')[0];
     assert.deepEqual(t.auth.getBrowserSession({ headers: { cookie: value } }), { did: USER });
-    const realNow = Date.now;
-    Date.now = () => realNow() + 31 * 24 * 60 * 60 * 1000;
-    try {
-      assert.equal(t.auth.getBrowserSession({ headers: { cookie: value } }), null);
-    } finally {
-      Date.now = realNow;
-    }
+    clock.t += 31 * DAY;
+    assert.equal(t.auth.getBrowserSession({ headers: { cookie: value } }), null);
   } finally {
     await t.cleanup();
   }
@@ -659,7 +657,8 @@ test('the callback alone binds nothing: the DID is bound when the code is exchan
 
 test('authorize alone never reaches the ATProto client, and consent ids are single-use and expire', async () => {
   const fake = fakeAtprotoClient();
-  const t = await setup({ atprotoClient: fake });
+  const clock = { t: Date.parse('2026-12-01T00:00:00Z') };
+  const t = await setup({ atprotoClient: fake, now: () => clock.t });
   try {
     const { body: client } = await register(t.url);
     const params = {
@@ -693,13 +692,9 @@ test('authorize alone never reaches the ATProto client, and consent ids are sing
 
     // An expired one is refused.
     const stale = await idFrom();
-    const realNow = Date.now;
-    Date.now = () => realNow() + 11 * 60 * 1000;
-    try {
-      assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: stale, decision: 'allow' }, { cookie }))).status, 400);
-    } finally {
-      Date.now = realNow;
-    }
+    clock.t += 11 * MINUTE;
+    assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: stale, decision: 'allow' }, { cookie }))).status, 400);
+    clock.t -= 11 * MINUTE;
 
     // Forged or missing ids, and skipping consent to the handle step, are refused.
     assert.equal((await fetch(`${t.url}/mcp/consent`, form({ consent_id: 'f'.repeat(32), decision: 'allow' }, { cookie }))).status, 400);
@@ -808,8 +803,9 @@ test('per-IP rate limits apply to registration, the authorize flow and browser l
 
 test('clients that never signed in are evicted after 24 hours, and bound clients once their refresh token lapses', async () => {
   const fake = fakeAtprotoClient();
-  const t = await setup({ atprotoClient: fake });
-  const realNow = Date.now;
+  const clock = { t: Date.parse('2026-12-01T00:00:00Z') };
+  const t = await setup({ atprotoClient: fake, now: () => clock.t });
+  const start = clock.t;
   try {
     const { body: stale } = await register(t.url);
     const bound = await startMcpFlow(t, fake);
@@ -819,20 +815,19 @@ test('clients that never signed in are evicted after 24 hours, and bound clients
       response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 's', code_challenge: pkce().challenge,
     })).then((r) => r.status);
 
-    Date.now = () => realNow() + 23 * 60 * 60 * 1000;
+    clock.t = start + 23 * 60 * MINUTE;
     await register(t.url);
     assert.equal(await probe(stale), 200, 'not yet 24 hours');
 
-    Date.now = () => realNow() + 25 * 60 * 60 * 1000;
+    clock.t = start + 25 * 60 * MINUTE;
     await register(t.url);
     assert.equal(await probe(stale), 404, 'unbound for over 24 hours');
     assert.equal(await probe(bound.client), 200, 'a bound client with a live refresh token stays');
 
-    Date.now = () => realNow() + 91 * 24 * 60 * 60 * 1000;
+    clock.t = start + 91 * DAY;
     await register(t.url);
     assert.equal(await probe(bound.client), 404, 'its refresh token has expired');
   } finally {
-    Date.now = realNow;
     await t.cleanup();
   }
 });
@@ -991,6 +986,182 @@ test('two concurrent flows in one browser both complete consent', async () => {
     // A cookie that is not ours in format is replaced, not adopted.
     const odd = await fetch(authorizeUrl(t.url, params('three')), { headers: { cookie: 'itfti_mcp_flow=short' } });
     assert.notEqual(flowCookie(odd), 'itfti_mcp_flow=short');
+  } finally {
+    await t.cleanup();
+  }
+});
+
+// Walks a full sign-in for `account` on `client` and returns the response.
+async function signIn(t, fake, client, account, state) {
+  const flow = await startMcpFlow(t, fake, { client, state });
+  const code = new URL(await t.auth.tryMcpCallback(flow.internalState, account)).searchParams.get('code');
+  const res = await exchange(t.url, client, flow.verifier, code);
+  return { res, flow, code };
+}
+
+const refreshWith = (t, client, refreshToken) =>
+  fetch(`${t.url}/mcp/token`, form({ grant_type: 'refresh_token', client_id: client.client_id, refresh_token: refreshToken }));
+
+const forgedToken = (client, sub = USER) =>
+  signToken(SECRET, { sub, iss: BASE, aud: BASE, client_id: client.client_id, mcp_client_id: client.client_id });
+
+test('after sign-out a different account can sign in on the same client; the first account tokens stay dead', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    const other = did('b');
+    const first = await (await signIn(t, fake, client, USER, 'one')).res.json();
+    assert.equal(t.auth.verifyMcpToken(first.access_token)?.did, USER);
+
+    await t.auth.signOut(USER);
+    assert.equal(t.auth.verifyMcpToken(first.access_token), null);
+    assert.equal((await refreshWith(t, client, first.refresh_token)).status, 400);
+
+    const second = await signIn(t, fake, client, other, 'two');
+    assert.equal(second.res.status, 200);
+    const tokens = await second.res.json();
+    assert.deepEqual(t.auth.verifyMcpToken(tokens.access_token), { did: other, clientId: client.client_id });
+    assert.equal(t.auth.verifyMcpToken(first.access_token), null, 'the old token does not come back');
+    const refreshed = await (await refreshWith(t, client, tokens.refresh_token)).json();
+    assert.equal(t.auth.verifyMcpToken(refreshed.access_token)?.did, other);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('without a sign-out a different account is still refused on a bound client', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    await signIn(t, fake, client, USER, 'one');
+    const refused = await signIn(t, fake, client, did('b'), 'two');
+    assert.equal(refused.res.status, 400);
+    assert.equal((await refused.res.json()).error, 'invalid_grant');
+    // Signing out some other account changes nothing for this client.
+    await t.auth.signOut(did('c'));
+    assert.equal((await signIn(t, fake, client, did('b'), 'three')).res.status, 400);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('a code issued before a sign-out cannot be exchanged after it', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    await signIn(t, fake, client, USER, 'one');
+    // One code for the same account and one for another account, both issued, neither exchanged.
+    const sameFlow = await startMcpFlow(t, fake, { client, state: 'two' });
+    const sameCode = new URL(await t.auth.tryMcpCallback(sameFlow.internalState, USER)).searchParams.get('code');
+    const otherFlow = await startMcpFlow(t, fake, { client, state: 'three' });
+    const otherCode = new URL(await t.auth.tryMcpCallback(otherFlow.internalState, did('b'))).searchParams.get('code');
+    // A flow that has not reached the callback yet.
+    const lateFlow = await startMcpFlow(t, fake, { client, state: 'four' });
+
+    await t.auth.signOut(USER);
+
+    for (const [code, verifier] of [[sameCode, sameFlow.verifier], [otherCode, otherFlow.verifier]]) {
+      const res = await exchange(t.url, client, verifier, code);
+      assert.equal(res.status, 400);
+      assert.equal((await res.json()).error, 'invalid_grant');
+    }
+    assert.equal(await t.auth.tryMcpCallback(lateFlow.internalState, USER), null, 'a pending flow of the signed-out client is gone');
+    assert.equal(t.auth.verifyMcpToken(forgedToken(client)), null);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+// Holds the next store.saveNow() until released; later calls pass through.
+function gateNextSave(store) {
+  const real = store.saveNow.bind(store);
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let entered;
+  const reached = new Promise((r) => { entered = r; });
+  let first = true;
+  store.saveNow = async () => {
+    if (first) {
+      first = false;
+      entered();
+      await gate;
+    }
+    return real();
+  };
+  return { reached, release };
+}
+
+test('a refresh in flight during a sign-out yields no usable token', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    const first = await (await signIn(t, fake, client, USER, 'one')).res.json();
+    const held = gateNextSave(t.store);
+    const pending = refreshWith(t, client, first.refresh_token);
+    await held.reached; // the new refresh token is set and waiting to be saved
+    await t.auth.signOut(USER);
+    held.release();
+    const res = await pending;
+    const body = await res.json();
+    assert.equal(res.status, 400);
+    assert.equal(body.error, 'invalid_grant');
+    assert.equal(body.access_token, undefined);
+    assert.equal(body.refresh_token, undefined);
+    assert.equal((await refreshWith(t, client, first.refresh_token)).status, 400);
+    assert.equal(t.auth.verifyMcpToken(first.access_token), null);
+    assert.equal(t.auth.verifyMcpToken(forgedToken(client)), null);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('a code exchange in flight during a sign-out yields no usable token and does not rebind the client', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    await signIn(t, fake, client, USER, 'one');
+    const flow = await startMcpFlow(t, fake, { client, state: 'two' });
+    const code = new URL(await t.auth.tryMcpCallback(flow.internalState, USER)).searchParams.get('code');
+    const held = gateNextSave(t.store);
+    const pending = exchange(t.url, client, flow.verifier, code);
+    await held.reached;
+    await t.auth.signOut(USER);
+    held.release();
+    const res = await pending;
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).refresh_token, undefined);
+    // The client is unbound: another account may now sign in on it.
+    assert.equal((await signIn(t, fake, client, did('b'), 'three')).res.status, 200);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('a client unbound by sign-out is evicted 24 hours after the sign-out, not at once', async () => {
+  const fake = fakeAtprotoClient();
+  const clock = { t: Date.parse('2026-12-01T00:00:00Z') };
+  const t = await setup({ atprotoClient: fake, now: () => clock.t });
+  try {
+    const { body: client } = await register(t.url);
+    await signIn(t, fake, client, USER, 'one');
+    clock.t += 30 * DAY;
+    await t.auth.signOut(USER);
+    const probe = () => fetch(authorizeUrl(t.url, {
+      response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 's', code_challenge: pkce().challenge,
+    })).then((r) => r.status);
+    await register(t.url);
+    assert.equal(await probe(), 200, 'registered a month ago, but only just unbound');
+    clock.t += 23 * 60 * MINUTE;
+    await register(t.url);
+    assert.equal(await probe(), 200, 'not yet 24 hours after the sign-out');
+    clock.t += 2 * 60 * MINUTE;
+    await register(t.url);
+    assert.equal(await probe(), 404, 'unbound for over 24 hours');
   } finally {
     await t.cleanup();
   }

@@ -38,8 +38,8 @@ function validRedirectUri(value) {
   return /^[a-z][a-z0-9+-]*(\.[a-z0-9+-]+)+:$/.test(url.protocol);
 }
 
-function sweep(map, ttl) {
-  const cutoff = Date.now() - ttl;
+function sweep(map, ttl, now) {
+  const cutoff = now() - ttl;
   for (const [key, val] of map) if (!val?.createdAt || val.createdAt < cutoff) map.delete(key);
 }
 
@@ -101,12 +101,15 @@ function handlePage(flowId) {
 </html>`;
 }
 
-export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = console, getAtprotoClient, limiters = {} }) {
+// A grant that was in flight when the person signed out. It answers invalid_grant and mints nothing.
+class GrantRevoked extends Error {}
+
+export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = console, getAtprotoClient, limiters = {}, now = Date.now }) {
   const pass = (req, res, next) => next();
   const limitRegister = limiters.register || pass;
   const limitFlow = limiters.flow || pass;
 
-  const clients = createClientRegistry({ map: new Map(), store });
+  const clients = createClientRegistry({ map: new Map(), store, now });
   // id -> { kind, mcpClientId, redirectUri, codeChallenge, clientState, createdAt }
   // kind 'consent': shown to the person; 'allowed': consent given, waiting for a handle;
   // 'atproto': the key is the state sent to the PDS, completed by the callback.
@@ -117,29 +120,37 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   const authCodes = new Map();
   store.register('mcp-auth-codes', authCodes, { encrypted: true });
   const refreshing = new Set();
-  // did -> time (ms) of the person's last sign-out. Access tokens issued at or before it are void.
+  // did -> stamp of the person's last sign-out (ms, always rising per DID). An access token carries
+  // the stamp that was current when it was minted (claim "so") and is void once the stamp moves on.
   const signedOutAt = new Map();
   store.register('mcp-signed-out', signedOutAt, { encrypted: true });
+  // did -> number of sign-outs since this process started; lets a grant in flight notice one.
+  const signOutCount = new Map();
 
   const refreshHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
   function mintAccessToken({ did, clientId }) {
     return signToken(jwtSecret, {
       sub: did, iss: publicBaseUrl, aud: publicBaseUrl, client_id: clientId, mcp_client_id: clientId,
+      so: signedOutAt.get(did) ?? 0,
     }, ACCESS_TTL_S);
   }
 
   async function issueTokens(client, { did }) {
     const refreshToken = crypto.randomBytes(32).toString('base64url');
+    const signOutsBefore = signOutCount.get(did) ?? 0;
     const previousHash = client.refreshTokenHash;
     const previousExpiry = client.refreshTokenExpiresAt;
     const previousDid = client.refreshDid;
-    client.refreshTokenHash = refreshHash(refreshToken);
-    client.refreshTokenExpiresAt = Date.now() + REFRESH_LIFETIME_MS;
+    const newHash = refreshHash(refreshToken);
+    client.refreshTokenHash = newHash;
+    client.refreshTokenExpiresAt = now() + REFRESH_LIFETIME_MS;
     client.refreshDid = did; // refreshed tokens are minted for this DID only
     clients.markDirty();
     try {
-      // Never send a refresh token unless its verifier survives a restart.
+      // saveNow does not reject: a failed write is logged and retried by the periodic save,
+      // so a restart before that can lose this refresh token and the person signs in again.
+      // The catch below is for a store that does reject.
       await store.saveNow();
     } catch (error) {
       client.refreshTokenHash = previousHash;
@@ -147,6 +158,11 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       client.refreshDid = previousDid;
       clients.markDirty();
       throw error;
+    }
+    // A sign-out can land while the save above is waiting. It clears the refresh state, so
+    // if this grant's state is gone, or a sign-out was counted, mint nothing.
+    if (client.refreshTokenHash !== newHash || client.did !== did || (signOutCount.get(did) ?? 0) !== signOutsBefore) {
+      throw new GrantRevoked();
     }
     return {
       access_token: mintAccessToken({ did, clientId: client.client_id }),
@@ -163,8 +179,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     if (!isString(token)) return null;
     try {
       const claims = verifyToken(jwtSecret, token, { issuer: publicBaseUrl, audience: publicBaseUrl });
-      const outAt = signedOutAt.get(claims.sub);
-      if (outAt !== undefined && !(claims.iat > Math.floor(outAt / 1000))) {
+      if ((claims.so ?? 0) !== (signedOutAt.get(claims.sub) ?? 0)) {
         logger.warn('MCP auth: token rejected: issued before the person signed out');
         return null;
       }
@@ -188,26 +203,42 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     }
   }
 
-  // Sign-out: no refresh token for this DID works any more, and access tokens issued
-  // up to now are rejected. A new sign-in issues tokens that pass.
+  // Sign-out: no refresh token for this DID works any more, access tokens issued up to now
+  // are rejected, every client bound to the DID is unbound (so the person can sign in with
+  // another account there), and the codes and pending flows that could re-bind them are
+  // dropped. A client still bound, with no sign-out, keeps refusing a different DID.
   async function revokeDid(did) {
-    signedOutAt.set(did, Date.now());
+    signedOutAt.set(did, Math.max(now(), (signedOutAt.get(did) ?? 0) + 1));
+    signOutCount.set(did, (signOutCount.get(did) ?? 0) + 1);
     store.markDirty('mcp-signed-out');
+    const unbound = new Set();
     for (const client of clients.list()) {
-      if (client.refreshDid === did) {
+      if (client.did === did || client.refreshDid === did) {
         delete client.refreshTokenHash;
         delete client.refreshTokenExpiresAt;
         delete client.refreshDid;
+        if (client.did === did) {
+          clients.unbind(client.client_id);
+          unbound.add(client.client_id);
+        }
       }
     }
+    for (const [code, entry] of authCodes) {
+      if (entry.did === did || unbound.has(entry.mcpClientId)) authCodes.delete(code);
+    }
+    for (const [id, entry] of pendingAuths) {
+      if (unbound.has(entry.mcpClientId)) pendingAuths.delete(id);
+    }
+    store.markDirty('mcp-auth-codes');
+    store.markDirty('mcp-pending-auths');
     clients.markDirty();
     await store.saveNow();
   }
 
   function addPending(record) {
-    sweep(pendingAuths, PENDING_TTL_MS);
+    sweep(pendingAuths, PENDING_TTL_MS, now);
     const id = crypto.randomBytes(16).toString('hex');
-    pendingAuths.set(id, { ...record, createdAt: Date.now() });
+    pendingAuths.set(id, { ...record, createdAt: now() });
     store.markDirty('mcp-pending-auths');
     return id;
   }
@@ -220,7 +251,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   function peekPending(id, kind) {
     const pending = isString(id) ? pendingAuths.get(id) : undefined;
     if (!pending || pending.kind !== kind) return null;
-    if (pending.createdAt < Date.now() - PENDING_TTL_MS) {
+    if (pending.createdAt < now() - PENDING_TTL_MS) {
       dropPending(id);
       return null;
     }
@@ -272,7 +303,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     if (!pending || pending.kind !== 'atproto') return null;
     dropPending(state);
 
-    if (pending.createdAt < Date.now() - PENDING_TTL_MS) {
+    if (pending.createdAt < now() - PENDING_TTL_MS) {
       return clientRedirect(pending, { error: 'access_denied' });
     }
     if (!clients.get(pending.mcpClientId)) {
@@ -280,13 +311,13 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       return clientRedirect(pending, { error: 'access_denied' });
     }
     const code = crypto.randomBytes(32).toString('hex');
-    sweep(authCodes, CODE_TTL_MS);
+    sweep(authCodes, CODE_TTL_MS, now);
     authCodes.set(code, {
       mcpClientId: pending.mcpClientId,
       did,
       codeChallenge: pending.codeChallenge,
       redirectUri: pending.redirectUri,
-      createdAt: Date.now(),
+      createdAt: now(),
     });
     store.markDirty('mcp-auth-codes');
     return clientRedirect(pending, { code });
@@ -423,7 +454,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
         const client = clients.get(client_id);
         if (!client || !client.did || client.refreshDid !== client.did || !isString(refresh_token) ||
           !client.refreshTokenHash || !Number.isFinite(client.refreshTokenExpiresAt) ||
-          client.refreshTokenExpiresAt <= Date.now() || refreshing.has(client_id)) {
+          client.refreshTokenExpiresAt <= now() || refreshing.has(client_id)) {
           return res.status(400).json({ error: 'invalid_grant' });
         }
         const presented = Buffer.from(refreshHash(refresh_token), 'hex');
@@ -447,7 +478,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       }
 
       const authCode = authCodes.get(code);
-      if (!authCode || authCode.createdAt < Date.now() - CODE_TTL_MS) {
+      if (!authCode || authCode.createdAt < now() - CODE_TTL_MS) {
         authCodes.delete(code);
         store.markDirty('mcp-auth-codes');
         return res.status(400).json({ error: 'invalid_grant', error_description: 'Invalid or expired authorization code' });
@@ -477,11 +508,13 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       try {
         return res.json(await issueTokens(client, { did: authCode.did }));
       } catch (error) {
+        if (error instanceof GrantRevoked) throw error; // a sign-out unbound the client: leave it so
         client.did = previousDid;
         clients.markDirty();
         throw error;
       }
     } catch (err) {
+      if (err instanceof GrantRevoked) return res.status(400).json({ error: 'invalid_grant' });
       logger.error(`MCP token error: ${err.name || 'error'}`);
       res.status(500).json({ error: 'server_error' });
     }

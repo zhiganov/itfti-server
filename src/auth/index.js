@@ -116,9 +116,9 @@ button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radiu
  * intended, and no step of the sign-in relies on following one.
  *
  * `atprotoClient` replaces the real OAuth client; `lookup` replaces DNS; `rateLimits`
- * overrides per-IP request limits per hour. All are test seams.
+ * overrides per-IP request limits per hour; `now` is the clock for expiries. All are test seams.
  */
-export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, logger = console, fetch = globalThis.fetch, lookup, atprotoClient, rateLimits = {} } = {}) {
+export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, logger = console, fetch = globalThis.fetch, lookup, atprotoClient, rateLimits = {}, now = Date.now } = {}) {
   if (!store) throw new Error('createAuth needs a store');
   if (!publicBaseUrl || new URL(publicBaseUrl).origin !== publicBaseUrl) {
     throw new Error('publicBaseUrl must be an origin such as https://mcp.example.org');
@@ -157,14 +157,14 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     requestLock,
     stateStore: {
       async set(k, value) {
-        const cutoff = Date.now() - OAUTH_STATE_TTL_MS;
+        const cutoff = now() - OAUTH_STATE_TTL_MS;
         for (const [existing, entry] of oauthStates) if (entry.at < cutoff) oauthStates.delete(existing);
-        oauthStates.set(k, { at: Date.now(), value });
+        oauthStates.set(k, { at: now(), value });
         store.markDirty('atproto-states');
       },
       async get(k) {
         const entry = oauthStates.get(k);
-        return entry && entry.at >= Date.now() - OAUTH_STATE_TTL_MS ? entry.value : undefined;
+        return entry && entry.at >= now() - OAUTH_STATE_TTL_MS ? entry.value : undefined;
       },
       async del(k) {
         oauthStates.delete(k);
@@ -234,15 +234,15 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     login: limit(rateLimits.login ?? 30),
   };
 
-  const mcp = createMcpOauth({ store, publicBaseUrl, jwtSecret, logger, getAtprotoClient, limiters });
+  const mcp = createMcpOauth({ store, publicBaseUrl, jwtSecret, logger, getAtprotoClient, limiters, now });
 
   // --- Browser sessions (cookie -> DID) ---
 
   function createBrowserSession(did) {
-    const cutoff = Date.now() - SESSION_MAX_AGE_MS;
+    const cutoff = now() - SESSION_MAX_AGE_MS;
     for (const [id, s] of browserSessions) if (s.createdAt < cutoff) browserSessions.delete(id);
     const id = crypto.randomBytes(32).toString('hex');
-    browserSessions.set(id, { did, createdAt: Date.now() });
+    browserSessions.set(id, { did, createdAt: now() });
     store.markDirty('browser-sessions');
     return id;
   }
@@ -269,7 +269,7 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     if (typeof id !== 'string' || !id) return null;
     const session = browserSessions.get(id);
     if (!session) return null;
-    if (session.createdAt < Date.now() - SESSION_MAX_AGE_MS) {
+    if (session.createdAt < now() - SESSION_MAX_AGE_MS) {
       browserSessions.delete(id);
       store.markDirty('browser-sessions');
       return null;

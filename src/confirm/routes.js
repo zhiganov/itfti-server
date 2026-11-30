@@ -6,7 +6,7 @@ import { sendPage } from '../auth/mcpOauth.js';
 import { isSameOrigin } from '../auth/sameOrigin.js';
 import { validPendingId } from './pending.js';
 import { diffRecords } from './diff.js';
-import { CONFIRM_CSP, DIFFERENT_ACCOUNT_MESSAGE, GONE_MESSAGE, STALE_MESSAGE, confirmPage, loginLinkPage, messagePage } from './page.js';
+import { CONFIRM_CSP, GONE_MESSAGE, STALE_MESSAGE, confirmPage, differentAccountPage, loginLinkPage, messagePage } from './page.js';
 
 const page = (res, status, html) => sendPage(res.status(status), html, { csp: CONFIRM_CSP });
 const note = (res, status, title, message) => page(res, status, messagePage(title, message));
@@ -33,7 +33,7 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
     if (!session) return res.redirect(`/auth/login?return=/confirm/${id}`);
     const action = pending.peek(id);
     if (!action) return note(res, 404, 'Link not found', GONE_MESSAGE);
-    if (action.did !== session.did) return note(res, 403, 'Different account', DIFFERENT_ACCOUNT_MESSAGE);
+    if (action.did !== session.did) return page(res, 403, differentAccountPage(id));
 
     let current;
     try {
@@ -74,7 +74,7 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
     if (decision !== 'confirm' && decision !== 'cancel') return note(res, 400, 'Refused', 'Choose Confirm or Cancel. Nothing was changed.');
     const waiting = pending.peek(id);
     if (!waiting) return note(res, 404, 'Link not found', GONE_MESSAGE);
-    if (waiting.did !== session.did) return note(res, 403, 'Different account', DIFFERENT_ACCOUNT_MESSAGE);
+    if (waiting.did !== session.did) return page(res, 403, differentAccountPage(id));
 
     // Single use: consume before anything is written, so no retry or replay can follow.
     const action = pending.take(id);

@@ -31,6 +31,13 @@ export function messagePage(title, message) {
   return shell(title, `<h2>${escapeHtml(title)}</h2>\n<p>${escapeHtml(message)}</p>`);
 }
 
+// Shown when the signed-in account is not the one the change was prepared for. No write form,
+// only a way to sign in with the other account and come back to this link.
+export function differentAccountPage(id) {
+  const href = escapeHtml(`/auth/login?return=/confirm/${id}`);
+  return shell('Different account', `<h2>Different account</h2>\n<p>${escapeHtml(DIFFERENT_ACCOUNT_MESSAGE)}</p>\n<p><a href="${href}">Sign in with a different account</a></p>`);
+}
+
 export function loginLinkPage(returnPath) {
   return shell('Sign in', `<h2>Sign in</h2>\n<p>Sign in with the account this change is for, then open the confirmation link again.</p>\n<p><a href="${escapeHtml(`/auth/login?return=${returnPath}`)}">Sign in</a></p>`);
 }

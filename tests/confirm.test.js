@@ -182,6 +182,7 @@ test('GET confirm for a different account shows no form', async () => {
     const html = await r.text();
     assert.match(html, /signed in as a different account/i);
     assert.doesNotMatch(html, /<form/i);
+    assert.match(html, new RegExp(`<a href="/auth/login\\?return=/confirm/${id}">Sign in with a different account</a>`));
   });
 });
 
@@ -225,6 +226,9 @@ test('POST from a different account is refused and does not consume the id', asy
     assert.equal(r.status, 403);
     assert.equal(w.writes.length, 0);
     assert.ok(w.pending.peek(id));
+    const html = await r.text();
+    assert.doesNotMatch(html, /<form/i);
+    assert.match(html, new RegExp(`<a href="/auth/login\\?return=/confirm/${id}">Sign in with a different account</a>`));
   });
 });
 
