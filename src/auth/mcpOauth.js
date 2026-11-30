@@ -1,0 +1,528 @@
+// Ported from Citizen-Infra/avails server/src/mcp/oauth.js (AGPL-3.0), with the
+// token-extraction half of server/src/mcp/handler.js (extractAuthContext).
+// Dropped: the handle-resolution fetch, the service credential and the issuer grace list.
+// Added: a consent step before sign-in, DID binding at token exchange only.
+import { Router } from 'express';
+import express from 'express';
+import crypto from 'node:crypto';
+import { SCOPE } from '../rules/config.js';
+import { createClientRegistry } from './clients.js';
+import { signToken, verifyToken } from './jwt.js';
+import { isSameOrigin } from './sameOrigin.js';
+import { cleanHandle, escapeHtml, SOURCE_FOOTER } from '../html.js';
+
+const PENDING_TTL_MS = 10 * 60 * 1000;
+const CODE_TTL_MS = 5 * 60 * 1000;
+const ACCESS_TTL_S = 24 * 60 * 60;
+const REFRESH_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
+const MAX_REDIRECT_URIS = 5;
+const MAX_REDIRECT_URI_LENGTH = 2000;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
+
+const FLOW_COOKIE = 'itfti_mcp_flow';
+
+const isString = (v) => typeof v === 'string' && v.length > 0;
+
+// https, http on a loopback host, or a private-use scheme with a dot (RFC 8252,
+// e.g. com.example.app:). Never javascript:, data: or file:.
+function validRedirectUri(value) {
+  if (typeof value !== 'string' || value.length > MAX_REDIRECT_URI_LENGTH) return false;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.hash || url.username || url.password) return false;
+  if (url.protocol === 'https:') return true;
+  if (url.protocol === 'http:') return LOOPBACK_HOSTS.has(url.hostname);
+  return /^[a-z][a-z0-9+-]*(\.[a-z0-9+-]+)+:$/.test(url.protocol);
+}
+
+function sweep(map, ttl, now) {
+  const cutoff = now() - ttl;
+  for (const [key, val] of map) if (!val?.createdAt || val.createdAt < cutoff) map.delete(key);
+}
+
+const PAGE_HEAD = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to ItFtI</title>
+<style>body{font-family:system-ui;max-width:400px;margin:100px auto;padding:20px}
+input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box;border:1px solid #d6d3d1;border-radius:4px}
+button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;width:100%;margin:4px 0}
+button.deny{background:white;color:#1c1917;border:1px solid #d6d3d1}</style>
+</head>
+<body>`;
+
+// Sign-in pages are never framed or cached, and send no Referer off-site.
+export function sendPage(res, html, { csp = "frame-ancestors 'none'" } = {}) {
+  res.set({
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'same-origin', // no-referrer would make browsers send Origin: null on form POSTs
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': csp,
+  });
+  return res.type('html').send(html);
+}
+
+// Non-https targets show their scheme too, so a private-use scheme such as
+// com.evil.app://claude.ai cannot pass itself off as claude.ai.
+const redirectTarget = (redirectUri) => {
+  const url = new URL(redirectUri);
+  if (url.protocol === 'https:') return url.host;
+  return url.host ? `${url.protocol}//${url.host}` : url.protocol;
+};
+
+function consentPage({ clientName, redirectUri, consentId }) {
+  return `${PAGE_HEAD}
+<h2>Connect an app to your ItFtI profile</h2>
+<p><strong>${escapeHtml(clientName || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
+<form method="POST" action="/mcp/consent">
+  <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
+  <button type="submit" name="decision" value="allow">Allow</button>
+  <button type="submit" name="decision" value="deny" class="deny">Deny</button>
+</form>
+${SOURCE_FOOTER}
+</body>
+</html>`;
+}
+
+function handlePage(flowId) {
+  return `${PAGE_HEAD}
+<h2>Sign in to ItFtI</h2>
+<p>Enter your Bluesky handle to continue</p>
+<form method="POST" action="/mcp/handle">
+  <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">
+  <input type="text" name="handle" placeholder="yourname.bsky.social" required autofocus>
+  <button type="submit">Sign in with Bluesky</button>
+</form>
+${SOURCE_FOOTER}
+</body>
+</html>`;
+}
+
+// A grant that was in flight when the person signed out. It answers invalid_grant and mints nothing.
+class GrantRevoked extends Error {}
+
+export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = console, getAtprotoClient, limiters = {}, now = Date.now }) {
+  const pass = (req, res, next) => next();
+  const limitRegister = limiters.register || pass;
+  const limitFlow = limiters.flow || pass;
+
+  const clients = createClientRegistry({ map: new Map(), store, now });
+  // id -> { kind, mcpClientId, redirectUri, codeChallenge, clientState, createdAt }
+  // kind 'consent': shown to the person; 'allowed': consent given, waiting for a handle;
+  // 'atproto': the key is the state sent to the PDS, completed by the callback.
+  const pendingAuths = new Map();
+  store.register('mcp-pending-auths', pendingAuths, { encrypted: true });
+  // code -> { mcpClientId, did, codeChallenge, redirectUri, createdAt }. The DID rides on the
+  // code and is bound to the client only when the code is exchanged.
+  const authCodes = new Map();
+  store.register('mcp-auth-codes', authCodes, { encrypted: true });
+  const refreshing = new Set();
+  // did -> stamp of the person's last sign-out (ms, always rising per DID). An access token carries
+  // the stamp that was current when it was minted (claim "so") and is void once the stamp moves on.
+  const signedOutAt = new Map();
+  store.register('mcp-signed-out', signedOutAt, { encrypted: true });
+  // did -> number of sign-outs since this process started; lets a grant in flight notice one.
+  const signOutCount = new Map();
+
+  const refreshHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
+
+  function mintAccessToken({ did, clientId }) {
+    return signToken(jwtSecret, {
+      sub: did, iss: publicBaseUrl, aud: publicBaseUrl, client_id: clientId, mcp_client_id: clientId,
+      so: signedOutAt.get(did) ?? 0,
+    }, ACCESS_TTL_S);
+  }
+
+  async function issueTokens(client, { did }) {
+    const refreshToken = crypto.randomBytes(32).toString('base64url');
+    const signOutsBefore = signOutCount.get(did) ?? 0;
+    const previousHash = client.refreshTokenHash;
+    const previousExpiry = client.refreshTokenExpiresAt;
+    const previousDid = client.refreshDid;
+    const newHash = refreshHash(refreshToken);
+    client.refreshTokenHash = newHash;
+    client.refreshTokenExpiresAt = now() + REFRESH_LIFETIME_MS;
+    client.refreshDid = did; // refreshed tokens are minted for this DID only
+    clients.markDirty();
+    try {
+      // saveNow does not reject: a failed write is logged and retried by the periodic save,
+      // so a restart before that can lose this refresh token and the person signs in again.
+      // The catch below is for a store that does reject.
+      await store.saveNow();
+    } catch (error) {
+      client.refreshTokenHash = previousHash;
+      client.refreshTokenExpiresAt = previousExpiry;
+      client.refreshDid = previousDid;
+      clients.markDirty();
+      throw error;
+    }
+    // A sign-out can land while the save above is waiting. It clears the refresh state, so
+    // if this grant's state is gone, or a sign-out was counted, mint nothing.
+    if (client.refreshTokenHash !== newHash || client.did !== did || (signOutCount.get(did) ?? 0) !== signOutsBefore) {
+      throw new GrantRevoked();
+    }
+    return {
+      access_token: mintAccessToken({ did, clientId: client.client_id }),
+      token_type: 'Bearer',
+      expires_in: ACCESS_TTL_S,
+      refresh_token: refreshToken,
+    };
+  }
+
+  // Returns { did, clientId } for a token this service minted for itself and
+  // whose client registration and DID binding still exist, else null. Both
+  // lookups used to fail silently in Avails; say which one it was, unless `quiet`.
+  function verifyMcpToken(token, { quiet = false } = {}) {
+    if (!isString(token)) return null;
+    const warn = (message) => {
+      if (!quiet) logger.warn(message);
+    };
+    try {
+      const claims = verifyToken(jwtSecret, token, { issuer: publicBaseUrl, audience: publicBaseUrl });
+      if ((claims.so ?? 0) !== (signedOutAt.get(claims.sub) ?? 0)) {
+        warn('MCP auth: token rejected: issued before the person signed out');
+        return null;
+      }
+      const clientId = claims.mcp_client_id || claims.client_id;
+      const client = clients.get(clientId);
+      if (!client) {
+        warn(`MCP auth: no client registered for ${clientId} (token is valid): registration lost?`);
+        return null;
+      }
+      if (!client.did || client.did !== claims.sub) {
+        warn(
+          `MCP auth: client ${clientId} is bound to ${client.did === null ? 'no DID' : client.did}` +
+            `, token claims ${claims.sub}: DID binding lost or mismatched`,
+        );
+        return null;
+      }
+      return { did: claims.sub, clientId };
+    } catch (err) {
+      warn(`MCP auth: token rejected: ${err.message}`);
+      return null;
+    }
+  }
+
+  // Sign-out: no refresh token for this DID works any more, access tokens issued up to now
+  // are rejected, every client bound to the DID is unbound (so the person can sign in with
+  // another account there), and the codes and pending flows that could re-bind them are
+  // dropped. A client still bound, with no sign-out, keeps refusing a different DID.
+  async function revokeDid(did) {
+    signedOutAt.set(did, Math.max(now(), (signedOutAt.get(did) ?? 0) + 1));
+    signOutCount.set(did, (signOutCount.get(did) ?? 0) + 1);
+    store.markDirty('mcp-signed-out');
+    const unbound = new Set();
+    for (const client of clients.list()) {
+      if (client.did === did || client.refreshDid === did) {
+        delete client.refreshTokenHash;
+        delete client.refreshTokenExpiresAt;
+        delete client.refreshDid;
+        if (client.did === did) {
+          clients.unbind(client.client_id);
+          unbound.add(client.client_id);
+        }
+      }
+    }
+    for (const [code, entry] of authCodes) {
+      if (entry.did === did || unbound.has(entry.mcpClientId)) authCodes.delete(code);
+    }
+    for (const [id, entry] of pendingAuths) {
+      if (unbound.has(entry.mcpClientId)) pendingAuths.delete(id);
+    }
+    store.markDirty('mcp-auth-codes');
+    store.markDirty('mcp-pending-auths');
+    clients.markDirty();
+    await store.saveNow();
+  }
+
+  function addPending(record) {
+    sweep(pendingAuths, PENDING_TTL_MS, now);
+    const id = crypto.randomBytes(16).toString('hex');
+    pendingAuths.set(id, { ...record, createdAt: now() });
+    store.markDirty('mcp-pending-auths');
+    return id;
+  }
+
+  function dropPending(id) {
+    if (pendingAuths.delete(id)) store.markDirty('mcp-pending-auths');
+  }
+
+  // Looks up a pending record of one kind; expired records are removed.
+  function peekPending(id, kind) {
+    const pending = isString(id) ? pendingAuths.get(id) : undefined;
+    if (!pending || pending.kind !== kind) return null;
+    if (pending.createdAt < now() - PENDING_TTL_MS) {
+      dropPending(id);
+      return null;
+    }
+    return pending;
+  }
+
+  // The consent and handle POSTs must come from our own pages in the browser that
+  // fetched the consent page: same Origin (or same-origin fetch metadata) and the
+  // flow cookie matching the nonce stored on the pending record. Without this a
+  // cross-site form could replay a flow id the attacker obtained server-side.
+  const sameOrigin = (req) => isSameOrigin(req, publicBaseUrl);
+
+  function nonceMatches(req, pending) {
+    const given = req.cookies?.[FLOW_COOKIE];
+    if (!isString(given) || !isString(pending.nonce)) return false;
+    const a = Buffer.from(given);
+    const b = Buffer.from(pending.nonce);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  // Returns the pending record when the request is bound to it, else answers 403/400.
+  function boundPending(req, res, id, kind) {
+    if (!sameOrigin(req)) {
+      res.status(403).json({ error: 'invalid_origin' });
+      return null;
+    }
+    const pending = peekPending(id, kind);
+    if (!pending || !nonceMatches(req, pending)) {
+      res.status(400).json({ error: kind === 'consent' ? 'invalid_consent' : 'invalid_request' });
+      return null;
+    }
+    return pending;
+  }
+
+  const clientRedirect = (pending, params) => {
+    const url = new URL(pending.redirectUri);
+    url.searchParams.set('state', pending.clientState);
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+    return url.toString();
+  };
+
+  // If `state` belongs to an MCP flow, issues a one-time code carrying the DID and
+  // returns the redirect URL for the MCP client. Otherwise returns null. The DID is
+  // NOT bound to the client here: anyone who knows a client_id can start a flow, so
+  // binding happens at token exchange and never changes afterwards.
+  async function tryMcpCallback(state, did) {
+    if (!isString(state)) return null;
+    const pending = pendingAuths.get(state);
+    if (!pending || pending.kind !== 'atproto') return null;
+    dropPending(state);
+
+    if (pending.createdAt < now() - PENDING_TTL_MS) {
+      return clientRedirect(pending, { error: 'access_denied' });
+    }
+    if (!clients.get(pending.mcpClientId)) {
+      logger.warn(`MCP callback: client ${pending.mcpClientId} is no longer registered`);
+      return clientRedirect(pending, { error: 'access_denied' });
+    }
+    const code = crypto.randomBytes(32).toString('hex');
+    sweep(authCodes, CODE_TTL_MS, now);
+    authCodes.set(code, {
+      mcpClientId: pending.mcpClientId,
+      did,
+      codeChallenge: pending.codeChallenge,
+      redirectUri: pending.redirectUri,
+      createdAt: now(),
+    });
+    store.markDirty('mcp-auth-codes');
+    return clientRedirect(pending, { code });
+  }
+
+  const router = Router();
+
+  router.get('/.well-known/oauth-protected-resource', (req, res) => {
+    res.json({
+      resource: `${publicBaseUrl}/mcp`,
+      authorization_servers: [publicBaseUrl],
+      bearer_methods_supported: ['header'],
+    });
+  });
+
+  router.get('/.well-known/oauth-authorization-server', (req, res) => {
+    res.json({
+      issuer: publicBaseUrl,
+      authorization_endpoint: `${publicBaseUrl}/mcp/authorize`,
+      token_endpoint: `${publicBaseUrl}/mcp/token`,
+      registration_endpoint: `${publicBaseUrl}/mcp/register`,
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
+      token_endpoint_auth_methods_supported: ['none'],
+      code_challenge_methods_supported: ['S256'],
+      scopes_supported: SCOPE.split(' '),
+    });
+  });
+
+  router.post('/mcp/register', limitRegister, express.json({ limit: '16kb' }), (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { redirect_uris, client_name } = body;
+    if (
+      !Array.isArray(redirect_uris) || redirect_uris.length === 0 || redirect_uris.length > MAX_REDIRECT_URIS ||
+      !redirect_uris.every(validRedirectUri)
+    ) {
+      return res.status(400).json({ error: 'invalid_redirect_uri' });
+    }
+    let client;
+    try {
+      client = clients.register({
+        redirect_uris,
+        client_name: typeof client_name === 'string' ? client_name.slice(0, 100) : '',
+      });
+    } catch {
+      return res.status(503).json({ error: 'temporarily_unavailable' });
+    }
+    logger.info(`MCP client registered: ${client.client_id}`);
+    res.status(201).json({
+      client_id: client.client_id,
+      redirect_uris: client.redirect_uris,
+      client_name: client.client_name,
+      grant_types: client.grant_types,
+      response_types: client.response_types,
+      token_endpoint_auth_method: client.token_endpoint_auth_method,
+    });
+  });
+
+  // Step 1: validate, then ask the person whether to let this client sign in.
+  router.get('/mcp/authorize', limitFlow, (req, res) => {
+    const { response_type, client_id, redirect_uri, state, code_challenge, code_challenge_method } = req.query;
+    if (![response_type, client_id, redirect_uri, state, code_challenge].every(isString)) {
+      return res.status(400).json({ error: 'Missing required OAuth parameters (response_type, client_id, redirect_uri, state, code_challenge)' });
+    }
+    if (response_type !== 'code') {
+      return res.status(400).json({ error: 'Only response_type=code is supported' });
+    }
+    if (code_challenge_method !== undefined && code_challenge_method !== 'S256') {
+      return res.status(400).json({ error: 'Only code_challenge_method=S256 is supported' });
+    }
+    const mcpClient = clients.get(client_id);
+    if (!mcpClient) {
+      return res.status(404).json({ error: 'Client not found. Register first via POST /mcp/register.' });
+    }
+    if (!mcpClient.redirect_uris.includes(redirect_uri)) {
+      return res.status(400).json({ error: 'redirect_uri does not match registered URIs' });
+    }
+    // One nonce per browser: reuse a valid cookie so concurrent flows in one browser coexist.
+    const existing = req.cookies?.[FLOW_COOKIE];
+    const nonce = typeof existing === 'string' && /^[A-Za-z0-9_-]{22}$/.test(existing)
+      ? existing
+      : crypto.randomBytes(16).toString('base64url');
+    const consentId = addPending({
+      kind: 'consent', mcpClientId: client_id, redirectUri: redirect_uri, codeChallenge: code_challenge, clientState: state, nonce,
+    });
+    res.cookie(FLOW_COOKIE, nonce, {
+      httpOnly: true, secure: true, sameSite: 'strict', maxAge: PENDING_TTL_MS, path: '/mcp',
+    });
+    return sendPage(res, consentPage({ clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId }));
+  });
+
+  // Step 2: Allow or Deny. The consent id is a single-use secret from the page above,
+  // so a cross-site form cannot forge it.
+  router.post('/mcp/consent', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
+    const { consent_id, decision } = req.body || {};
+    const pending = boundPending(req, res, consent_id, 'consent');
+    if (!pending) return;
+    dropPending(consent_id); // single use, whatever the decision
+    if (decision !== 'allow') return res.redirect(clientRedirect(pending, { error: 'access_denied' }));
+    const flowId = addPending({ ...pending, kind: 'allowed' });
+    return sendPage(res, handlePage(flowId));
+  });
+
+  // Step 3: only after Allow, start the ATProto sign-in for the handle given.
+  router.post('/mcp/handle', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
+    const { flow_id, handle } = req.body || {};
+    const allowed = boundPending(req, res, flow_id, 'allowed');
+    if (!allowed) return;
+    const typed = cleanHandle(handle);
+    if (!typed) return res.status(400).json({ error: 'invalid_request' });
+    try {
+      const oauthClient = await getAtprotoClient();
+      const internalState = addPending({ ...allowed, kind: 'atproto' });
+      let authUrl;
+      try {
+        authUrl = await oauthClient.authorize(typed, { state: internalState, scope: SCOPE });
+      } catch (err) {
+        dropPending(internalState);
+        logger.warn(`MCP authorize: sign-in could not start (${err.name || 'error'})`);
+        return res.status(400).json({ error: 'sign_in_failed' });
+      }
+      dropPending(flow_id);
+      res.redirect(authUrl.toString());
+    } catch (err) {
+      logger.error(`MCP authorize error: ${err.name || 'error'}`);
+      res.status(500).json({ error: 'server_error' });
+    }
+  });
+
+  router.post('/mcp/token', express.urlencoded({ extended: false, limit: '16kb' }), async (req, res) => {
+    try {
+      const { grant_type, code, client_id, redirect_uri, code_verifier, refresh_token } = req.body || {};
+
+      if (grant_type === 'refresh_token') {
+        const client = clients.get(client_id);
+        if (!client || !client.did || client.refreshDid !== client.did || !isString(refresh_token) ||
+          !client.refreshTokenHash || !Number.isFinite(client.refreshTokenExpiresAt) ||
+          client.refreshTokenExpiresAt <= now() || refreshing.has(client_id)) {
+          return res.status(400).json({ error: 'invalid_grant' });
+        }
+        const presented = Buffer.from(refreshHash(refresh_token), 'hex');
+        const stored = Buffer.from(client.refreshTokenHash, 'hex');
+        if (presented.length !== stored.length || !crypto.timingSafeEqual(presented, stored)) {
+          return res.status(400).json({ error: 'invalid_grant' });
+        }
+        refreshing.add(client_id);
+        try {
+          return res.json(await issueTokens(client, { did: client.refreshDid }));
+        } finally {
+          refreshing.delete(client_id);
+        }
+      }
+
+      if (grant_type !== 'authorization_code') {
+        return res.status(400).json({ error: 'unsupported_grant_type', error_description: 'Only authorization_code is supported' });
+      }
+      if (![code, client_id, code_verifier].every(isString)) {
+        return res.status(400).json({ error: 'invalid_request', error_description: 'code, client_id, and code_verifier required' });
+      }
+
+      const authCode = authCodes.get(code);
+      if (!authCode || authCode.createdAt < now() - CODE_TTL_MS) {
+        authCodes.delete(code);
+        store.markDirty('mcp-auth-codes');
+        return res.status(400).json({ error: 'invalid_grant', error_description: 'Invalid or expired authorization code' });
+      }
+      authCodes.delete(code); // one-time, whatever happens next
+      store.markDirty('mcp-auth-codes');
+
+      if (authCode.mcpClientId !== client_id) {
+        return res.status(403).json({ error: 'invalid_client', error_description: 'Client ID mismatch' });
+      }
+      if (redirect_uri && authCode.redirectUri !== redirect_uri) {
+        return res.status(400).json({ error: 'invalid_grant', error_description: 'redirect_uri mismatch' });
+      }
+      const expected = crypto.createHash('sha256').update(code_verifier).digest('base64url');
+      if (expected !== authCode.codeChallenge) {
+        return res.status(400).json({ error: 'invalid_grant', error_description: 'PKCE verification failed' });
+      }
+      const client = clients.get(client_id);
+      if (!client) return res.status(400).json({ error: 'invalid_grant' });
+      // Bind on the first exchange; never rebind to a different DID.
+      const previousDid = client.did;
+      if (previousDid && previousDid !== authCode.did) {
+        logger.warn(`MCP token: client ${client_id} is bound to ${previousDid}; refused a code for ${authCode.did}`);
+        return res.status(400).json({ error: 'invalid_grant' });
+      }
+      if (!previousDid) clients.bindDid(client_id, authCode.did);
+      try {
+        return res.json(await issueTokens(client, { did: authCode.did }));
+      } catch (error) {
+        if (error instanceof GrantRevoked) throw error; // a sign-out unbound the client: leave it so
+        client.did = previousDid;
+        clients.markDirty();
+        throw error;
+      }
+    } catch (err) {
+      if (err instanceof GrantRevoked) return res.status(400).json({ error: 'invalid_grant' });
+      logger.error(`MCP token error: ${err.name || 'error'}`);
+      res.status(500).json({ error: 'server_error' });
+    }
+  });
+
+  return { router, tryMcpCallback, verifyMcpToken, revokeDid };
+}

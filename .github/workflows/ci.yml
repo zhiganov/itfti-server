@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          # The minimum in package.json "engines". Plain "22" would install the newest 22.x.
+          node-version: 22.12.0
+          cache: npm
+      - run: npm ci
+      - name: Tests
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          # `node --test` passes even when it finds no test files, so check that some ran.
+          grep -qE 'pass [1-9]' "$RUNNER_TEMP/tests.log" \
+            || { echo "::error::No tests ran"; exit 1; }

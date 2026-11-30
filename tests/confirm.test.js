@@ -1,0 +1,439 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../src/index.js';
+import { createPending, MAX_PENDING_PER_DID } from '../src/confirm/pending.js';
+import { did, listen, stubLogger, fakeStore } from './helpers.js';
+
+const BASE = 'https://mcp.example.test';
+const alice = did('a');
+const bob = did('b');
+const PDS = 'https://pds.example.test';
+const REASON = 'Your profile changed since this was prepared. Ask your agent to prepare the update again.';
+
+// A fake PDS-backed world: one repo per DID, a recording session, no network.
+function world({ record = null, failWrite = false, mangleWrite = false, swapError = false, wrongSub = false } = {}) {
+  const repo = new Map();
+  if (record) repo.set(alice, { record, cid: 'cid-1' });
+  let n = 1;
+  const writes = [];
+  const index = new Map();
+  const logger = stubLogger();
+  const clock = { t: 1_000_000 };
+  const identity = {
+    async resolveActor() { return alice; },
+    async readProfile(d) {
+      const r = repo.get(d);
+      return r ? { did: d, handle: `${d === alice ? 'alice' : 'bob'}.example.test`, record: r.record, cid: r.cid, source: `${PDS}/xrpc/com.atproto.repo.getRecord?repo=${d}` } : null;
+    },
+  };
+  identity.readTarget = async (d) => ({ record: null, cid: null, source: `${PDS}/xrpc/com.atproto.repo.getRecord?repo=${d}` });
+  const profileIndex = {
+    search: () => ({ profiles: [] }),
+    get: (d) => index.get(d) ?? null,
+    upsert: (e) => index.set(e.did, e),
+    remove: (d) => index.delete(d),
+  };
+  const sessions = { destroyed: [] };
+  const auth = {
+    router: (req, res, next) => next(),
+    verifyMcpToken: async (t) => (t === 'tok-alice' ? { did: alice, clientId: 'c' } : t === 'tok-bob' ? { did: bob, clientId: 'c' } : null),
+    getBrowserSession: (req) => {
+      const d = req.get('x-browser-did');
+      return d ? { did: d } : null;
+    },
+    async restoreSession(d) {
+      return {
+        sub: wrongSub ? bob : d,
+        async fetchHandler(path, init) {
+          const body = JSON.parse(init.body);
+          writes.push({ path, body });
+          if (failWrite) throw new Error('timeout');
+          if (swapError) return new Response(JSON.stringify({ error: 'InvalidSwap' }), { status: 409 });
+          if (path.endsWith('putRecord')) {
+            repo.set(d, { record: mangleWrite ? { ...body.record, summary: 'tampered' } : body.record, cid: `cid-${++n}` });
+            return new Response(JSON.stringify({ uri: `at://${d}/org.itfti.profile/self`, cid: `cid-${n}` }), { status: 200 });
+          }
+          repo.delete(d);
+          return new Response('{}', { status: 200 });
+        },
+      };
+    },
+    async signOut(d) { sessions.destroyed.push(d); return { remoteRevoked: true }; },
+  };
+  const pending = createPending({ store: fakeStore(), now: () => clock.t });
+  const app = createApp({ identity, profileIndex, auth, publicBaseUrl: BASE, logger, pending });
+  return { app, repo, writes, index, logger, clock, pending, sessions };
+}
+
+async function withServer(app, fn) {
+  const server = await listen(app);
+  try { await fn(`http://127.0.0.1:${server.address().port}`); } finally { await new Promise((r) => server.close(r)); }
+}
+const call = (base, name, args = {}, token = 'tok-alice') =>
+  fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  }).then((r) => r.json());
+const payload = (j) => JSON.parse(j.result.content[0].text);
+const idOf = (confirmUrl) => confirmUrl.split('/confirm/')[1];
+const get = (base, id, headers = {}) => fetch(`${base}/confirm/${id}`, { redirect: 'manual', headers });
+const post = (base, id, { decision = 'confirm', headers = {} } = {}) =>
+  fetch(`${base}/confirm/${id}`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', origin: BASE, 'x-browser-did': alice, ...headers },
+    body: `decision=${decision}`,
+  });
+
+const existing = { $type: 'org.itfti.profile', summary: 'Old summary', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' };
+
+async function prepared(base, changes = { summary: 'New summary' }) {
+  return payload(await call(base, 'profile_prepare_update', { changes }));
+}
+async function publishPending(base, changes) {
+  const p = await prepared(base, changes);
+  const r = payload(await call(base, 'profile_publish', { candidate: p.candidate, expectedCid: p.expectedCid }));
+  return { p, id: idOf(r.confirmUrl), r };
+}
+
+test('tools/list shows exactly six tools with the right annotations', async () => {
+  const w = world();
+  await withServer(w.app, async (base) => {
+    const j = await (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
+    const tools = Object.fromEntries(j.result.tools.map((t) => [t.name, t]));
+    assert.deepEqual(Object.keys(tools).sort(), ['profile_get', 'profile_prepare_update', 'profile_publish', 'profile_search', 'profile_sign_out', 'profile_unpublish']);
+    assert.equal(tools.profile_prepare_update.annotations.readOnlyHint, true);
+    for (const n of ['profile_publish', 'profile_unpublish']) {
+      assert.equal(tools[n].annotations.readOnlyHint, false);
+      assert.equal(tools[n].annotations.destructiveHint, true);
+    }
+    assert.equal(tools.profile_sign_out.annotations.readOnlyHint, false);
+  });
+});
+
+test('account tools require sign-in', async () => {
+  const w = world();
+  await withServer(w.app, async (base) => {
+    for (const name of ['profile_prepare_update', 'profile_publish', 'profile_unpublish', 'profile_sign_out']) {
+      const r = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }) });
+      assert.equal(r.status, 401, name);
+    }
+  });
+});
+
+test('prepare_update returns candidate, diff and expectedCid and writes nothing', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const p = await prepared(base, { summary: 'New summary', areas: ['Repair'] });
+    assert.equal(p.expectedCid, 'cid-1');
+    assert.equal(p.candidate.summary, 'New summary');
+    assert.deepEqual(p.candidate.areas, ['Repair']);
+    assert.deepEqual(p.diff.map((d) => d.field).sort(), ['areas', 'summary']);
+    assert.deepEqual(p.diff.find((d) => d.field === 'summary'), { field: 'summary', before: 'Old summary', after: 'New summary' });
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+test('prepare_update for a new profile has expectedCid null; bad changes are refused with the app message', async () => {
+  const w = world();
+  await withServer(w.app, async (base) => {
+    const p = await prepared(base);
+    assert.equal(p.expectedCid, null);
+    const bad = await call(base, 'profile_prepare_update', { changes: { nonsense: 1 } });
+    assert.equal(bad.result.isError, true);
+    assert.match(bad.result.content[0].text, /unsupported field: nonsense/);
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+test('publish and unpublish tools return a confirmUrl and never write, with or without approved', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const p = await prepared(base);
+    for (const extra of [{}, { approved: true }]) {
+      const r = payload(await call(base, 'profile_publish', { candidate: p.candidate, expectedCid: p.expectedCid, ...extra }));
+      assert.match(r.confirmUrl, new RegExp(`^${BASE}/confirm/[A-Za-z0-9_-]{43}$`));
+      assert.ok(Date.parse(r.expiresAt) > 0);
+      const u = payload(await call(base, 'profile_unpublish', { expectedCid: 'cid-1', ...extra }));
+      assert.match(u.confirmUrl, /\/confirm\//);
+    }
+    assert.equal(w.writes.length, 0);
+    const bad = await call(base, 'profile_publish', { candidate: { $type: 'org.itfti.profile', summary: '' }, expectedCid: null });
+    assert.equal(bad.result.isError, true);
+  });
+});
+
+test('GET confirm without a browser session redirects to login', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await get(base, id);
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), `/auth/login?return=/confirm/${id}`);
+  });
+});
+
+test('GET confirm for a different account shows no form', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await get(base, id, { 'x-browser-did': bob });
+    const html = await r.text();
+    assert.match(html, /signed in as a different account/i);
+    assert.doesNotMatch(html, /<form/i);
+    assert.match(html, new RegExp(`<a href="/auth/login\\?return=/confirm/${id}">Sign in with a different account</a>`));
+  });
+});
+
+test('GET confirm shows account, PDS, CID, candidate and diff, escaped, with a strict CSP', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base, { summary: '<script>alert(1)</script> & more' });
+    const r = await get(base, id, { 'x-browser-did': alice });
+    const html = await r.text();
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('content-security-policy'), /form-action 'self'/);
+    assert.match(html, /alice\.example\.test/);
+    assert.ok(html.includes(alice));
+    assert.ok(html.includes(PDS));
+    assert.ok(html.includes('cid-1'));
+    assert.ok(!html.includes('<script>alert(1)'));
+    assert.ok(html.includes('&lt;script&gt;alert(1)'));
+    assert.match(html, /Old summary/);
+    assert.match(html, /<form method="POST"/);
+    assert.match(html, /value="confirm"/);
+    assert.match(html, /value="cancel"/);
+  });
+});
+
+test('POST with a foreign Origin is refused and the id survives', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await post(base, id, { headers: { origin: 'https://evil.example' } });
+    assert.equal(r.status, 403);
+    assert.equal(w.writes.length, 0);
+    assert.ok(w.pending.peek(id));
+  });
+});
+
+test('POST from a different account is refused and does not consume the id', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await post(base, id, { headers: { 'x-browser-did': bob } });
+    assert.equal(r.status, 403);
+    assert.equal(w.writes.length, 0);
+    assert.ok(w.pending.peek(id));
+    const html = await r.text();
+    assert.doesNotMatch(html, /<form/i);
+    assert.match(html, new RegExp(`<a href="/auth/login\\?return=/confirm/${id}">Sign in with a different account</a>`));
+  });
+});
+
+test('POST without a browser session is refused', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await fetch(`${base}/confirm/${id}`, { method: 'POST', redirect: 'manual', headers: { origin: BASE, 'content-type': 'application/x-www-form-urlencoded' }, body: 'decision=confirm' });
+    assert.ok([302, 401, 403].includes(r.status));
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+test('successful publish writes once with swapRecord, reads back and updates the index', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { p, id } = await publishPending(base);
+    const r = await post(base, id);
+    const html = await r.text();
+    assert.equal(r.status, 200);
+    assert.match(html, /published/i);
+    assert.equal(w.writes.length, 1);
+    assert.match(w.writes[0].path, /putRecord$/);
+    assert.equal(w.writes[0].body.swapRecord, 'cid-1');
+    assert.deepEqual(w.writes[0].body.record, p.candidate);
+    assert.equal(w.index.get(alice).record.summary, 'New summary');
+    assert.equal(w.index.get(alice).cid, 'cid-2');
+    const again = await post(base, id);
+    assert.equal(w.writes.length, 1);
+    assert.match(await again.text(), /expired or was already used/i);
+  });
+});
+
+test('first publish uses swapRecord null', async () => {
+  const w = world();
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    await post(base, id);
+    assert.equal(w.writes.length, 1);
+    assert.equal(w.writes[0].body.swapRecord, null);
+  });
+});
+
+test('successful unpublish deletes with swapRecord and removes the profile from the index', async () => {
+  const w = world({ record: existing });
+  w.index.set(alice, { did: alice });
+  await withServer(w.app, async (base) => {
+    const u = payload(await call(base, 'profile_unpublish', { expectedCid: 'cid-1' }));
+    const id = idOf(u.confirmUrl);
+    const page = await (await get(base, id, { 'x-browser-did': alice })).text();
+    assert.match(page, /remove/i);
+    const r = await post(base, id);
+    assert.equal(r.status, 200);
+    assert.equal(w.writes.length, 1);
+    assert.match(w.writes[0].path, /deleteRecord$/);
+    assert.equal(w.writes[0].body.swapRecord, 'cid-1');
+    assert.equal(w.index.has(alice), false);
+  });
+});
+
+test('an expired id is refused with no write', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    w.clock.t += 10 * 60 * 1000 + 1;
+    const g = await (await get(base, id, { 'x-browser-did': alice })).text();
+    assert.match(g, /expired or was already used/i);
+    assert.doesNotMatch(g, /<form/i);
+    const r = await post(base, id);
+    assert.match(await r.text(), /expired or was already used/i);
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+test('a CID mismatch asks for a fresh prepare and writes nothing', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    w.repo.set(alice, { record: { ...existing, summary: 'Edited elsewhere' }, cid: 'cid-other' });
+    const g = await (await get(base, id, { 'x-browser-did': alice })).text();
+    assert.ok(g.includes(REASON));
+    assert.doesNotMatch(g, /<form/i);
+    const r = await post(base, id);
+    assert.ok((await r.text()).includes(REASON));
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+test('an uncertain write shows the reload message and is not retried', async () => {
+  const w = world({ record: existing, failWrite: true });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await post(base, id);
+    const html = await r.text();
+    assert.match(html, /Check your profile before trying again/);
+    assert.match(html, /unknown/i);
+    assert.equal(w.writes.length, 1);
+    const again = await post(base, id);
+    assert.equal(w.writes.length, 1);
+    assert.match(await again.text(), /expired or was already used/i);
+    assert.equal(w.index.size, 0);
+  });
+});
+
+test('a read-back that differs from the candidate is reported as a failure', async () => {
+  const w = world({ record: existing, mangleWrite: true });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await post(base, id);
+    const html = await r.text();
+    assert.match(html, /does not match/i);
+    assert.match(html, /Check your profile/);
+  });
+});
+
+test('cancel consumes the id and writes nothing', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await post(base, id, { decision: 'cancel' });
+    assert.match(await r.text(), /cancel/i);
+    assert.equal(w.writes.length, 0);
+    assert.equal(w.pending.peek(id), null);
+  });
+});
+
+test('pending ids are 32 random bytes, single use, and capped per DID', () => {
+  const clock = { t: 0 };
+  const p = createPending({ store: fakeStore(), now: () => clock.t });
+  const first = p.create({ did: alice, action: 'unpublish', expectedCid: 'x' });
+  assert.equal(Buffer.from(first.id, 'base64url').length, 32);
+  for (let i = 0; i < MAX_PENDING_PER_DID; i++) {
+    clock.t += 1;
+    p.create({ did: alice, action: 'unpublish', expectedCid: 'x' });
+  }
+  assert.equal(p.peek(first.id), null, 'oldest dropped');
+  const other = p.create({ did: bob, action: 'unpublish', expectedCid: 'x' });
+  assert.ok(p.take(other.id));
+  assert.equal(p.take(other.id), null);
+});
+
+test('sign_out revokes via auth, drops pending actions and reports success', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = payload(await call(base, 'profile_sign_out'));
+    assert.equal(r.signedOut, true);
+    assert.deepEqual(w.sessions.destroyed, [alice]);
+    assert.equal(w.pending.peek(id), null);
+  });
+});
+
+test('logs carry no confirm id or token', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    await post(base, id);
+    const all = Object.values(w.logger.logs).flat().join('\n');
+    assert.ok(!all.includes(id));
+    assert.ok(!all.includes('tok-alice'));
+  });
+});
+
+test('a first-publish confirm page names the account server', async () => {
+  const w = world();
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const html = await (await get(base, id, { 'x-browser-did': alice })).text();
+    assert.ok(html.includes(PDS));
+    assert.doesNotMatch(html, /Not known/);
+  });
+});
+
+test('an InvalidSwap at write time shows the prepare-again message and is not retried', async () => {
+  const w = world({ record: existing, swapError: true });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const html = await (await post(base, id)).text();
+    assert.ok(html.includes(REASON));
+    assert.equal(w.writes.length, 1);
+  });
+});
+
+test('a restored session for another account is refused with no write', async () => {
+  const w = world({ record: existing, wrongSub: true });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const r = await post(base, id);
+    assert.equal(r.status, 403);
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+test('every confirmation page links to the source code', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const link = '<a href="https://github.com/zhiganov/itfti-server">Source code</a>';
+    const { id } = await publishPending(base);
+    const asAlice = await get(base, id, { 'x-browser-did': alice });
+    assert.match(asAlice.headers.get('content-security-policy'), /default-src 'none'/);
+    assert.ok((await asAlice.text()).includes(link), 'confirm page');
+    assert.ok((await (await get(base, id, { 'x-browser-did': bob })).text()).includes(link), 'different account page');
+    assert.ok((await (await get(base, 'nope')).text()).includes(link), 'not found page');
+    const noSession = await fetch(`${base}/confirm/${id}`, { method: 'POST', redirect: 'manual', headers: { origin: BASE, 'content-type': 'application/x-www-form-urlencoded' }, body: 'decision=confirm' });
+    assert.ok((await noSession.text()).includes(link), 'sign-in link page');
+    assert.ok((await (await post(base, id, { decision: 'cancel' })).text()).includes(link), 'result page');
+  });
+});

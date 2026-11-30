@@ -1,0 +1,99 @@
+import express from 'express';
+import { pathToFileURL } from 'node:url';
+import { PORT, DATA_DIR, JETSTREAM_URL, RELAY_URL, PUBLIC_BASE_URL } from './config.js';
+import { createStore } from './store.js';
+import { createIdentity } from './atproto/identity.js';
+import { createProfileIndex } from './index/profileIndex.js';
+import { createCursorStore, createJetstream, createProfileEventHandler } from './index/jetstream.js';
+import { createBackfill } from './index/backfill.js';
+import { createIndexRoutes } from './index/routes.js';
+import { createAuth } from './auth/index.js';
+import { createMcpRouter } from './mcp/handler.js';
+import { buildReadTools, buildAccountTools } from './mcp/tools.js';
+import { createPending } from './confirm/pending.js';
+import { createConfirmRoutes } from './confirm/routes.js';
+
+export function createApp(deps = {}) {
+  const app = express();
+  app.set('trust proxy', 1); // Railway's proxy: per-IP limits need the client address
+  app.get('/health', (req, res) => {
+    res.json({ ok: true });
+  });
+  if (deps.auth) app.use(deps.auth.router);
+  if (deps.profileIndex) app.use(createIndexRoutes({ profileIndex: deps.profileIndex }));
+  if (deps.identity && deps.profileIndex) {
+    const publicBaseUrl = deps.publicBaseUrl || PUBLIC_BASE_URL;
+    const logger = deps.logger || console;
+    let tools = deps.tools;
+    // The account tools and the confirmation page exist only where sign-in does.
+    if (deps.auth) {
+      const pending = deps.pending || createPending({ store: deps.store });
+      app.use(createConfirmRoutes({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, pending, publicBaseUrl, logger }));
+      tools ||= [
+        ...buildReadTools({ identity: deps.identity, profileIndex: deps.profileIndex, suppressed: deps.suppressed }),
+        ...buildAccountTools({ identity: deps.identity, auth: deps.auth, pending, publicBaseUrl, logger }),
+      ];
+    }
+    app.use(createMcpRouter({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, publicBaseUrl, logger, tools, suppressed: deps.suppressed, rateLimits: deps.rateLimits }));
+  }
+  // The end of the chain: a short plain message, never a stack trace, whatever NODE_ENV is.
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status === 500) (deps.logger || console).error(`Unhandled error (${err?.name || 'error'})`);
+    const message = status === 413 ? 'The request was too large.' : status === 500 ? 'Something went wrong.' : 'The request could not be read.';
+    res.status(status).type('text/plain').send(message);
+  });
+  return app;
+}
+
+// Sign-in needs ATPROTO_PRIVATE_KEY and MCP_JWT_SECRET. Without them the index still runs.
+async function createAuthFromEnv(store) {
+  if (!process.env.ATPROTO_PRIVATE_KEY || !process.env.MCP_JWT_SECRET) {
+    console.error('ATPROTO_PRIVATE_KEY or MCP_JWT_SECRET is not set: starting without sign-in routes.');
+    return null;
+  }
+  try {
+    return await createAuth({
+      store,
+      publicBaseUrl: PUBLIC_BASE_URL,
+      privateKeyB64: process.env.ATPROTO_PRIVATE_KEY,
+      jwtSecret: process.env.MCP_JWT_SECRET,
+    });
+  } catch (err) {
+    console.error(`Sign-in is disabled: ${err.message}`);
+    return null;
+  }
+}
+
+async function main() {
+  const store = createStore({ dir: DATA_DIR, key: process.env.SESSION_ENCRYPTION_KEY });
+  const profileIndex = createProfileIndex({ store });
+  const pending = createPending({ store });
+  const auth = await createAuthFromEnv(store);
+  const cursorStore = createCursorStore(store);
+  await store.load();
+  store.start();
+
+  const identity = createIdentity();
+  const { readProfile } = identity;
+  const jetstream = createJetstream({
+    url: JETSTREAM_URL,
+    cursorStore,
+    onEvent: createProfileEventHandler({ profileIndex, readProfile }),
+  });
+  const backfill = createBackfill({ profileIndex, readProfile, relayUrl: RELAY_URL });
+  jetstream.start();
+  backfill.start();
+
+  createApp({ profileIndex, auth, identity, pending }).listen(PORT, () => {
+    console.log(`itfti-server listening on ${PORT}`);
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

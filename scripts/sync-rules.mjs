@@ -1,0 +1,40 @@
+// Vendors the ItF profile rules from zhiganov/itfti-website, byte for byte.
+// Usage: node scripts/sync-rules.mjs <commit>
+import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = 'zhiganov/itfti-website';
+const FILES = [
+  ['app/src/profile.js', 'src/rules/profile.js'],
+  ['app/src/config.js', 'src/rules/config.js'],
+  ['app/src/draft.js', 'src/rules/draft.js'],
+  ['app/src/moderation.js', 'src/rules/moderation.js'],
+  ['app/src/api.js', 'src/rules/api.js'],
+  ['app/src/transport.js', 'src/rules/transport.js'],
+  ['app/lexicons/org.itfti.profile.json', 'src/lexicons/org.itfti.profile.json'],
+];
+
+const commit = process.argv[2];
+if (!/^[0-9a-f]{40}$/.test(commit || '')) {
+  console.error('Usage: node scripts/sync-rules.mjs <40-char commit sha>');
+  process.exit(1);
+}
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const files = [];
+for (const [upstream, local] of FILES) {
+  const url = `https://raw.githubusercontent.com/${REPO}/${commit}/${upstream}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url} -> ${res.status}`);
+  const bytes = Buffer.from(await res.arrayBuffer());
+  const target = resolve(root, local);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, bytes);
+  files.push({ upstream, local, sha256: createHash('sha256').update(bytes).digest('hex') });
+  console.log(`${upstream} -> ${local}`);
+}
+
+const source = { repo: REPO, commit, files };
+await writeFile(resolve(root, 'src/rules/SOURCE.json'), JSON.stringify(source, null, 2) + '\n');

@@ -1,0 +1,33 @@
+import { Router } from 'express';
+import { validDid } from '../rules/profile.js';
+
+// Public, read-only profile API. CORS is open for these GETs and nothing else.
+export function createIndexRoutes({ profileIndex }) {
+  const router = Router();
+
+  router.use('/api/profiles', (req, res, next) => {
+    res.set('Access-Control-Allow-Origin', '*');
+    next();
+  });
+
+  router.get('/api/profiles', (req, res) => {
+    const { q, limit, cursor } = req.query;
+    res.json(
+      profileIndex.search({
+        q: typeof q === 'string' ? q : '',
+        limit: typeof limit === 'string' ? limit : undefined,
+        cursor: typeof cursor === 'string' ? cursor : undefined,
+      }),
+    );
+  });
+
+  router.get('/api/profiles/:did', (req, res) => {
+    const { did } = req.params;
+    if (!validDid(did)) return res.status(400).json({ error: 'Use a valid ATProto DID.' });
+    const found = profileIndex.get(did);
+    if (!found) return res.status(404).json({ error: 'No profile found.' });
+    res.json(found);
+  });
+
+  return router;
+}

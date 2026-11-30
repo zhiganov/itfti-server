@@ -1,0 +1,21 @@
+{
+  "name": "itfti-server",
+  "version": "0.1.0",
+  "description": "Hosted ItF profile MCP and public profile index for mcp.itfti.org",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@atproto/jwk-jose": "0.1.8",
+    "@atproto/lexicon": "0.7.19",
+    "@atproto/oauth-client-node": "0.2.24",
+    "cookie-parser": "1.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "8.7.1"
+  }
+}
