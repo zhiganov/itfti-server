@@ -7,7 +7,7 @@ The hosted server behind `mcp.itfti.org`. It does two things for ItF impact prof
 
 Profiles stay in each person's own account. The server keeps an index of public records and the sign-in sessions people create through the MCP. It never stores private evidence.
 
-Status: planned, not built. The decision and scope are on [impact-to-funding #168](https://github.com/zhiganov/impact-to-funding/issues/168), and the build plan is in [docs/plans](docs/plans/).
+Status: built, not deployed yet. The decision and scope are on [impact-to-funding #168](https://github.com/zhiganov/impact-to-funding/issues/168), and the build plan is in [docs/plans](docs/plans/).
 
 Related:
 
@@ -15,6 +15,124 @@ Related:
 - [impact-to-funding](https://github.com/zhiganov/impact-to-funding): the ItF skill and its local library MCP.
 - [Avails](https://github.com/Citizen-Infra/avails): the source of the MCP sign-in design this server reuses.
 
+## The MCP tools
+
+The MCP endpoint is `POST /mcp` (JSON-RPC over HTTP, no streaming). There are six tools.
+
+| Tool | Needs sign-in | What it does |
+| --- | --- | --- |
+| `profile_get` | No | Reads one published profile by Bluesky handle or DID. |
+| `profile_search` | No | Searches the public index by text. |
+| `profile_prepare_update` | Yes | Builds a candidate record from the changes given and returns it with a field-by-field diff and the `expectedCid` of the current profile. Writes nothing. |
+| `profile_publish` | Yes | Takes a prepared candidate and returns a `confirmUrl`. Writes nothing. |
+| `profile_unpublish` | Yes | Takes the `expectedCid` of the profile to remove and returns a `confirmUrl`. Writes nothing. |
+| `profile_sign_out` | Yes | Revokes this server's access to the person's account and deletes the stored session. |
+
+How a write is confirmed:
+
+1. The agent calls `profile_publish` or `profile_unpublish`. The server stores a pending action and returns a `confirmUrl`. The link works once and expires after 10 minutes.
+2. The person opens the link in their browser. If they are not signed in, they sign in with Bluesky. It must be the same account the change was prepared for. Otherwise the page says so and offers a way to sign in with another account.
+3. The page shows the account, the account server, the current version, the field-level changes and the full record.
+4. The person clicks Confirm. The server checks that the profile has not changed since it was prepared, writes it to the person's own account server with their session, reads it back and checks it.
+
+An agent cannot confirm for the person: the confirm step needs the browser session, not the agent's token.
+
+## Environment variables
+
+| Variable | Default | If it is missing |
+| --- | --- | --- |
+| `PUBLIC_BASE_URL` | `https://mcp.itfti.org` | The default is used. It must be an origin with no path. A bad value turns sign-in off (see below). Changing it makes everyone sign in again. |
+| `PORT` | `3000` | The default is used. Railway sets it. |
+| `DATA_DIR` | `/data` | The default is used. Mount the Railway volume here. If the folder cannot be written, the server still runs, logs `Could not save store`, and keeps everything in memory only. |
+| `SESSION_ENCRYPTION_KEY` | none | A warning is logged. The server runs, and the public index is still saved, but the encrypted stores (sign-in sessions, MCP clients, pending confirmations) are not. After a restart everyone signs in again. The value is 32 random bytes in base64. |
+| `ATPROTO_PRIVATE_KEY` | none | The server starts without sign-in: the index, the API and the two read tools work. There are no account tools and no confirm page. The value is a signing key (ES256, as a JWK) in base64. A key that cannot be read does the same and logs why. |
+| `MCP_JWT_SECRET` | none | Same as a missing `ATPROTO_PRIVATE_KEY`. It must be at least 32 characters. |
+| `JETSTREAM_URL` | `wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=org.itfti.profile` | The default is used. |
+| `RELAY_URL` | `https://relay1.us-east.bsky.network` | The default is used. |
+| `NODE_ENV` | none | Set it to `production`. The code does not read it. It only turns on Express's production mode. Error replies never include a stack trace either way. |
+
+### Generate the secrets
+
+Run each command once, in a bash or zsh shell, and copy the output into the host's variable settings. Do not save the output in a file in this repository. A secret you lose cannot be read back, only replaced.
+
+`SESSION_ENCRYPTION_KEY`:
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
+```
+
+`MCP_JWT_SECRET`:
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
+
+`ATPROTO_PRIVATE_KEY`:
+
+```sh
+node -e "const c=require('node:crypto');const j=c.generateKeyPairSync('ec',{namedCurve:'P-256'}).privateKey.export({format:'jwk'});console.log(Buffer.from(JSON.stringify({...j,kid:'itfti-'+c.randomBytes(6).toString('hex'),alg:'ES256',use:'sig'})).toString('base64'))"
+```
+
+The server publishes only the public half of the key, at `/jwks.json`.
+
+## Running it locally
+
+```sh
+npm install
+npm test
+DATA_DIR=./data PORT=3000 PUBLIC_BASE_URL=http://localhost:3000 node src/index.js
+```
+
+Node 22.12 or newer is needed. The tests use fictional accounts and make no network calls.
+
+Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did` and the two read tools. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
+
+## Deploying
+
+The first deploy is not done yet. The shape is one Railway service built from this repository, with:
+
+- a volume mounted at `/data`,
+- the variables in the table above,
+- the health check at `/health` (set in `railway.json`),
+- the custom domain `mcp.itfti.org`.
+
+The Cloudflare record for `mcp.itfti.org` must be DNS-only (grey cloud), not proxied. The server counts requests per client address and trusts exactly one proxy in front of it (`trust proxy` is `1`: Railway's). If Cloudflare also sat in front, the address the server sees would be a Cloudflare address shared by many people, and the rate limits would apply to all of them together. If the record is ever proxied, change `trust proxy` in `src/index.js` first.
+
+Limits per client address: `POST /mcp` allows 60 requests a minute without a valid token and 240 with one. Client registration allows 30 an hour, the authorize and consent steps 120 an hour, and browser sign-in 30 an hour.
+
+## Hiding a profile
+
+The server can hide a DID without touching the person's account. A hidden DID is not stored in the index, not listed, not served by the API, and `profile_get` answers as if it had no profile.
+
+1. Add the DID to `suppressedDids` in `app/src/moderation.js` in [itfti-website](https://github.com/zhiganov/itfti-website). Do this only after the takedown request has been reviewed.
+2. Here, run `node scripts/sync-rules.mjs <full commit sha of that change>`. It copies the rules byte for byte and records the commit in `src/rules/SOURCE.json`. Do not edit `src/rules` or `src/lexicons` by hand.
+3. Run `npm test`, commit, and redeploy.
+
+## What is stored, and where
+
+Everything is in `DATA_DIR`, written about every 30 seconds and when the process is stopped. Files are private to the service user.
+
+| File | Holds | Encrypted |
+| --- | --- | --- |
+| `profiles.json` | The public index: handle, record and CID for each published profile. | No |
+| `jetstream.json` | Where to resume the Jetstream stream. | No |
+| `atproto-sessions.enc` | The sign-in session for each person's Bluesky account, as the OAuth library keeps it. | Yes |
+| `atproto-states.enc` | Sign-ins that have started and not finished. | Yes |
+| `browser-sessions.enc` | Browser sign-ins for the confirm page. | Yes |
+| `mcp-clients.enc` | Registered MCP clients, their account binding and a hash of their refresh token. | Yes |
+| `mcp-pending-auths.enc`, `mcp-auth-codes.enc` | Authorization steps that have not finished. | Yes |
+| `mcp-signed-out.enc` | When each account last signed out. | Yes |
+| `pending-writes.enc` | Changes waiting for confirmation. | Yes |
+
+Logs hold the MCP method, the tool name and the account's DID. They never hold tokens, tool arguments, authorization links, callback parameters or confirmation ids.
+
+## Rotating secrets
+
+- `SESSION_ENCRYPTION_KEY`: the encrypted files can no longer be read. They are dropped at start-up with a warning. Everyone signs in again and open confirmation links stop working. The public index stays.
+- `ATPROTO_PRIVATE_KEY`: stored sign-in sessions name the old key, so they stop working. Everyone signs in again. The published public key changes at `/jwks.json`. Nothing in anyone's account changes.
+- `MCP_JWT_SECRET`: every access token stops working at once. MCP clients that hold a refresh token get a new access token on their next refresh without the person signing in again.
+- `PUBLIC_BASE_URL`: do not change it casually. It is the address in every sign-in and every token, so everyone signs in again.
+
 ## Licence
 
-[GNU Affero General Public License v3.0](LICENSE).
+[GNU Affero General Public License v3.0](LICENSE). Every page this server shows links to the source code, as section 13 asks.
