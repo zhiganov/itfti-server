@@ -102,7 +102,7 @@ Limits per client address: `POST /mcp` allows 60 requests a minute without a val
 
 ## Hiding a profile
 
-The server can hide a DID without touching the person's account. A hidden DID is not stored in the index, not listed, not served by the API, and `profile_get` answers as if it had no profile.
+The server can hide a DID without touching the person's account. A hidden DID is not added to the index, not listed and not served by the API, and `profile_get` answers as if it had no profile. If the profile was saved before it was hidden, that copy stays in `profiles.json` until the profile changes or a re-check removes it. Re-checks run at start-up and every six hours, but can remove nothing if the relay cannot be reached. A copy can also stay if the relay no longer lists the account and the limit on bulk removals applies.
 
 1. Add the DID to `suppressedDids` in `app/src/moderation.js` in [itfti-website](https://github.com/zhiganov/itfti-website). Do this only after the takedown request has been reviewed.
 2. Here, run `node scripts/sync-rules.mjs <full commit sha of that change>`. It copies the rules byte for byte and records the commit in `src/rules/SOURCE.json`. Do not edit `src/rules` or `src/lexicons` by hand.
@@ -110,7 +110,7 @@ The server can hide a DID without touching the person's account. A hidden DID is
 
 ## What is stored, and where
 
-Everything is in `DATA_DIR`, written about every 30 seconds and when the process is stopped. Files are private to the service user.
+Everything is in `DATA_DIR`. Changes are written about every 30 seconds and when the process is stopped. They are also written straight away when a token is issued or someone signs out with `profile_sign_out`. Files are private to the service user.
 
 | File | Holds | Encrypted |
 | --- | --- | --- |
@@ -124,12 +124,12 @@ Everything is in `DATA_DIR`, written about every 30 seconds and when the process
 | `mcp-signed-out.enc` | When each account last signed out. | Yes |
 | `pending-writes.enc` | Changes waiting for confirmation. | Yes |
 
-Logs hold the MCP method, the tool name and the account's DID. They never hold tokens, tool arguments, authorization links, callback parameters or confirmation ids.
+Logs hold the MCP method, the tool name, the account's DID, MCP client ids, and status and error messages. These include why a token was rejected, the result of each confirmation, and errors from sign-in, storage and the index. A rejected token is not logged once its sender is over the rate limit. Logs never hold tokens, tool arguments, authorization links, callback parameters or confirmation ids.
 
 ## Rotating secrets
 
 - `SESSION_ENCRYPTION_KEY`: the encrypted files can no longer be read. They are dropped at start-up with a warning. Everyone signs in again and open confirmation links stop working. The public index stays.
-- `ATPROTO_PRIVATE_KEY`: stored sign-in sessions name the old key, so they stop working. Everyone signs in again. The published public key changes at `/jwks.json`. Nothing in anyone's account changes.
+- `ATPROTO_PRIVATE_KEY`: stored Bluesky sessions name the old key, so they stop working. MCP tokens and browser sessions stay valid, so people are not asked to sign in again: the agent still looks connected, but confirming a change fails. To fix this, each person runs `profile_sign_out` and reconnects their agent, or opens `/auth/login`. The published public key changes at `/jwks.json`. Nothing in anyone's account changes.
 - `MCP_JWT_SECRET`: every access token stops working at once. MCP clients that hold a refresh token get a new access token on their next refresh without the person signing in again.
 - `PUBLIC_BASE_URL`: do not change it casually. It is the address in every sign-in and every token, so everyone signs in again.
 
