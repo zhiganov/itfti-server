@@ -233,3 +233,84 @@ test('profile_get does not serve a suppressed DID and makes no PDS read', async 
     assert.deepEqual(calls.read, [], 'no read for a suppressed DID');
   });
 });
+
+test('notifications get 202 with no body and run nothing', async () => {
+  let ran = 0;
+  const tools = [
+    { name: 'spy', description: 'x', inputSchema: { type: 'object', properties: {} }, annotations: {}, requiresAuth: false, handler: async () => { ran++; return 'ran'; } },
+  ];
+  const { app, logger } = fakes({ tools });
+  await withServer(app, async (base) => {
+    const cases = [
+      { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } },
+      { jsonrpc: '2.0', method: 'notifications/anything-else' },
+      { jsonrpc: '2.0', id: 7, method: 'notifications/cancelled' }, // the prefix alone makes it a notification
+      { jsonrpc: '2.0', method: 'tools/call', params: { name: 'spy', arguments: {} } }, // no id: nothing to answer
+      { jsonrpc: '2.0', method: 'tools/list' },
+      { jsonrpc: '2.0', method: 'initialize', params: {} },
+    ];
+    for (const body of cases) {
+      const res = await rpc(base, body);
+      assert.equal(res.status, 202, JSON.stringify(body));
+      assert.equal(await res.text(), '', JSON.stringify(body));
+    }
+    assert.equal(ran, 0, 'a notification never runs a tool');
+    assert.equal(logger.logs.info.some((l) => /spy/.test(l)), false);
+    // The same call with an id still runs.
+    assert.equal((await call(base, 'spy', {})).result.content[0].text, 'ran');
+  });
+});
+
+test('a logged method is cut to 100 characters with control characters removed', async () => {
+  const { app, logger } = fakes();
+  await withServer(app, async (base) => {
+    const evil = `evil\nINJECTED line\r\u001b[31m\u0000${'x'.repeat(300)}`;
+    await rpc(base, { jsonrpc: '2.0', id: 1, method: evil });
+    await rpc(base, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: `tool\nINJECTED${'y'.repeat(300)}`, arguments: {} } });
+  });
+  const lines = logger.logs.info.filter((l) => l.startsWith('MCP '));
+  assert.equal(lines.length, 2);
+  for (const line of lines) {
+    assert.doesNotMatch(line, /[\u0000-\u001f\u007f]/, 'no control characters in a log line');
+    assert.ok(line.length < 200, `short line: ${line.length}`);
+  }
+  assert.match(lines[0], /^MCP evilINJECTED line/);
+  assert.equal(lines[0].match(/x+/)[0].length < 100, true);
+});
+
+test('POST /mcp is rate limited per IP, harder on callers with no valid token, as JSON an MCP client can read', async () => {
+  const verifyMcpToken = async (t) => (t === 'good' ? { did: alice, clientId: 'c' } : null);
+  const { app } = fakes({ verifyMcpToken, rateLimits: { anonymous: 3, authenticated: 5 } });
+  await withServer(app, async (base) => {
+    const ping = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+    const anon = [];
+    for (let i = 0; i < 4; i++) anon.push(await rpc(base, ping));
+    assert.deepEqual(anon.map((r) => r.status), [200, 200, 200, 429]);
+    const limited = anon[3];
+    assert.match(limited.headers.get('content-type'), /json/);
+    assert.ok(Number(limited.headers.get('retry-after')) > 0, 'Retry-After is set');
+    const body = await limited.json();
+    assert.equal(body.jsonrpc, '2.0');
+    assert.equal(body.error.code, -32029);
+    assert.match(body.error.message, /too many requests/i);
+    // A bad token counts as no token.
+    assert.equal((await rpc(base, ping, { authorization: 'Bearer bad' })).status, 429);
+    // A valid token has its own, larger budget, so anonymous traffic cannot lock it out.
+    const authed = [];
+    for (let i = 0; i < 6; i++) authed.push((await rpc(base, ping, { authorization: 'Bearer good' })).status);
+    assert.deepEqual(authed, [200, 200, 200, 200, 200, 429]);
+  });
+});
+
+test('the default limits are 60 a minute without a token and 240 with one', async () => {
+  const { app } = fakes({ verifyMcpToken: async (t) => (t === 'good' ? { did: alice, clientId: 'c' } : null) });
+  await withServer(app, async (base) => {
+    const ping = { jsonrpc: '2.0', method: 'notifications/initialized' };
+    let anon = 0;
+    for (; anon < 70; anon++) if ((await rpc(base, ping)).status === 429) break;
+    assert.equal(anon, 60, 'the 61st unauthenticated request is refused');
+    let authed = 0;
+    for (; authed < 250; authed++) if ((await rpc(base, ping, { authorization: 'Bearer good' })).status === 429) break;
+    assert.equal(authed, 240, 'the 241st authenticated request is refused');
+  });
+});

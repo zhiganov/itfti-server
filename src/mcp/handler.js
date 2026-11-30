@@ -2,20 +2,27 @@
 // Dropped: the shared service credential and every Avails tool. Auth comes from
 // auth.verifyMcpToken; the tools come from ./tools.js.
 import express, { Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import { bearerFrom } from '../auth/index.js';
 import { ToolError, buildReadTools, validateArgs } from './tools.js';
 
 const PROTOCOL_VERSION = '2025-03-26';
 const SERVER_NAME = 'itfti';
 const BODY_LIMIT = '64kb';
+const WINDOW_MS = 60 * 1000;
+const ANONYMOUS_PER_WINDOW = 60;
+const AUTHENTICATED_PER_WINDOW = 240;
 
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 const text = (value) => [{ type: 'text', text: value }];
 
+// Caller-controlled text goes into log lines only without control characters and cut short.
+const forLog = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').slice(0, 100);
+
 const publicTool = ({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations });
 
-export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, logger = console, tools, suppressed } = {}) {
+export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, logger = console, tools, suppressed, rateLimits = {} } = {}) {
   const registry = tools || buildReadTools({ identity, profileIndex, suppressed });
   const byName = new Map(registry.map((t) => [t.name, t]));
   const router = Router();
@@ -33,6 +40,23 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
     }
   }
 
+  // Per IP, in two budgets: a valid token gets the larger one, so traffic without a token
+  // cannot use up what a signed-in person needs. The 429 is a JSON-RPC error a client can read.
+  const limit = (max) =>
+    rateLimit({
+      windowMs: rateLimits.windowMs ?? WINDOW_MS,
+      limit: max,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: (req, res) => res.status(429).json(fail(null, -32029, 'Too many requests. Wait a minute and try again.')),
+    });
+  const limitAnonymous = limit(rateLimits.anonymous ?? ANONYMOUS_PER_WINDOW);
+  const limitAuthenticated = limit(rateLimits.authenticated ?? AUTHENTICATED_PER_WINDOW);
+  const limitMcp = async (req, res, next) => {
+    req.mcpAuth = await authContext(req);
+    return (req.mcpAuth.did ? limitAuthenticated : limitAnonymous)(req, res, next);
+  };
+
   router.get('/mcp', (req, res) => {
     res.set('Allow', 'POST');
     res.status(405).json({ error: 'This MCP endpoint does not offer an SSE stream. Use POST for JSON-RPC.' });
@@ -42,21 +66,22 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
     res.status(405).json({ error: 'This MCP endpoint is stateless. There is no session to end.' });
   });
 
-  router.post('/mcp', express.json({ limit: BODY_LIMIT }), async (req, res) => {
+  router.post('/mcp', limitMcp, express.json({ limit: BODY_LIMIT }), async (req, res) => {
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body) || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
       return res.json(fail(body?.id ?? null, -32600, 'Invalid JSON-RPC request'));
     }
     const { id, method, params } = body;
-    const ctx = await authContext(req);
+    // A notification expects no answer: any notifications/* method, or a message with no id.
+    // Nothing runs and nothing is logged for it.
+    if (method.startsWith('notifications/') || id === undefined) return res.status(202).end();
+    const ctx = req.mcpAuth;
     const toolName = method === 'tools/call' && typeof params?.name === 'string' ? params.name : null;
-    logger.info(`MCP ${method}${toolName ? ` ${toolName}` : ''} (${ctx.did ? `authenticated as ${ctx.did}` : 'unauthenticated'})`);
+    logger.info(`MCP ${forLog(method)}${toolName ? ` ${forLog(toolName)}` : ''} (${ctx.did ? `authenticated as ${ctx.did}` : 'unauthenticated'})`);
 
     switch (method) {
       case 'initialize':
         return res.json(ok(id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: SERVER_NAME, version: '1.0.0' } }));
-      case 'notifications/initialized':
-        return res.sendStatus(202);
       case 'prompts/list':
         return res.json(ok(id, { prompts: [] }));
       case 'resources/list':
@@ -85,10 +110,8 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
       default:
         return res.json(fail(id, -32601, `Method not found: ${method.slice(0, 100)}`));
     }
-  });
-
-  // Body parse failures and oversize bodies.
-  router.use('/mcp', (err, req, res, next) => {
+  }, (err, req, res, next) => {
+    // Body parse failures and oversize bodies on POST /mcp only. Other routes get the app's own error handler.
     if (err?.type === 'entity.too.large') return res.status(413).json(fail(null, -32600, 'Request body too large'));
     if (err?.type === 'entity.parse.failed') return res.status(400).json(fail(null, -32600, 'Invalid JSON-RPC request'));
     next(err);

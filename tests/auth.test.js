@@ -50,7 +50,7 @@ function fakeAtprotoClient() {
   };
 }
 
-async function setup(options = {}) {
+async function setup({ appDeps = {}, ...options } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'itfti-auth-'));
   const logger = stubLogger();
   const store = createStore({ dir, key: crypto.randomBytes(32).toString('base64'), logger });
@@ -70,7 +70,7 @@ async function setup(options = {}) {
     ...options,
   });
   await store.load();
-  const server = createApp({ auth }).listen(0);
+  const server = createApp({ auth, ...appDeps }).listen(0);
   await new Promise((r) => server.once('listening', r));
   const url = `http://127.0.0.1:${server.address().port}`;
   const cleanup = async () => {
@@ -1162,6 +1162,55 @@ test('a client unbound by sign-out is evicted 24 hours after the sign-out, not a
     clock.t += 2 * 60 * MINUTE;
     await register(t.url);
     assert.equal(await probe(), 404, 'unbound for over 24 hours');
+  } finally {
+    await t.cleanup();
+  }
+});
+
+// Enough of the read side for createApp to mount the MCP and confirm routes.
+const readSide = {
+  identity: { resolveActor: async () => USER, readProfile: async () => null },
+  profileIndex: { search: () => ({ profiles: [] }), get: () => null },
+};
+
+test('an oversized body gets a short plain message with no stack, whatever NODE_ENV says', async () => {
+  const previous = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'development'; // Express prints stack traces by default in development
+  const t = await setup({ appDeps: { ...readSide, publicBaseUrl: BASE } });
+  try {
+    const res = await fetch(`${t.url}/confirm/${'a'.repeat(32)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: BASE },
+      body: `decision=${'x'.repeat(5000)}`,
+    });
+    assert.equal(res.status, 413);
+    assert.match(res.headers.get('content-type'), /text\/plain/);
+    const text = await res.text();
+    assert.equal(text, 'The request was too large.');
+    assert.doesNotMatch(text, /node_modules|\bat \w|Error:/);
+  } finally {
+    if (previous === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous;
+    await t.cleanup();
+  }
+});
+
+test('malformed JSON to /mcp/register is a plain 400, not a JSON-RPC envelope; POST /mcp keeps its JSON-RPC errors', async () => {
+  const t = await setup({ appDeps: { ...readSide, publicBaseUrl: BASE } });
+  try {
+    const res = await fetch(`${t.url}/mcp/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"redirect_uris": [' });
+    assert.equal(res.status, 400);
+    assert.match(res.headers.get('content-type'), /text\/plain/);
+    const text = await res.text();
+    assert.equal(text, 'The request could not be read.');
+    assert.doesNotMatch(text, /jsonrpc|node_modules|\bat \w/);
+
+    const rpc = await fetch(`${t.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' });
+    assert.equal(rpc.status, 400);
+    assert.equal((await rpc.json()).error.code, -32600);
+    const big = await fetch(`${t.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pad: 'x'.repeat(70000) }) });
+    assert.equal(big.status, 413);
+    assert.equal((await big.json()).error.code, -32600);
   } finally {
     await t.cleanup();
   }

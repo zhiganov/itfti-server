@@ -36,6 +36,14 @@ export function createApp(deps = {}) {
     }
     app.use(createMcpRouter({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, publicBaseUrl, logger, tools, suppressed: deps.suppressed, rateLimits: deps.rateLimits }));
   }
+  // The end of the chain: a short plain message, never a stack trace, whatever NODE_ENV is.
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status === 500) (deps.logger || console).error(`Unhandled error (${err?.name || 'error'})`);
+    const message = status === 413 ? 'The request was too large.' : status === 500 ? 'Something went wrong.' : 'The request could not be read.';
+    res.status(status).type('text/plain').send(message);
+  });
   return app;
 }
 
