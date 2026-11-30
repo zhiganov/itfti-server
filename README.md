@@ -7,7 +7,7 @@ The hosted server behind `mcp.itfti.org`. It does two things for ItF impact prof
 
 Profiles stay in each person's own account. The server keeps an index of public records and the sign-in sessions people create through the MCP. It never stores private evidence.
 
-Status: built, not deployed yet. The decision and scope are on [impact-to-funding #168](https://github.com/zhiganov/impact-to-funding/issues/168), and the build plan is in [docs/plans](docs/plans/).
+Status: running on Railway, not launched yet. Sign-in is off, and there is no public address. The decision and scope are on [impact-to-funding #168](https://github.com/zhiganov/impact-to-funding/issues/168), and the build plan is in [docs/plans](docs/plans/).
 
 Related:
 
@@ -89,7 +89,7 @@ Without the three secrets the server runs the index, `GET /api/profiles`, `GET /
 
 ## Deploying
 
-The first deploy is not done yet. The shape is one Railway service built from this repository, with:
+Setup is not finished: the service is running on Railway, but sign-in is off and there is no public address yet. The finished setup is one Railway service built from this repository, with:
 
 - a volume mounted at `/data`,
 - the variables in the table above,
