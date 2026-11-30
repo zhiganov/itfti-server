@@ -421,3 +421,19 @@ test('a restored session for another account is refused with no write', async ()
     assert.equal(w.writes.length, 0);
   });
 });
+
+test('every confirmation page links to the source code', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const link = '<a href="https://github.com/zhiganov/itfti-server">Source code</a>';
+    const { id } = await publishPending(base);
+    const asAlice = await get(base, id, { 'x-browser-did': alice });
+    assert.match(asAlice.headers.get('content-security-policy'), /default-src 'none'/);
+    assert.ok((await asAlice.text()).includes(link), 'confirm page');
+    assert.ok((await (await get(base, id, { 'x-browser-did': bob })).text()).includes(link), 'different account page');
+    assert.ok((await (await get(base, 'nope')).text()).includes(link), 'not found page');
+    const noSession = await fetch(`${base}/confirm/${id}`, { method: 'POST', redirect: 'manual', headers: { origin: BASE, 'content-type': 'application/x-www-form-urlencoded' }, body: 'decision=confirm' });
+    assert.ok((await noSession.text()).includes(link), 'sign-in link page');
+    assert.ok((await (await post(base, id, { decision: 'cancel' })).text()).includes(link), 'result page');
+  });
+});

@@ -1215,3 +1215,68 @@ test('malformed JSON to /mcp/register is a plain 400, not a JSON-RPC envelope; P
     await t.cleanup();
   }
 });
+
+const SOURCE_LINK = '<a href="https://github.com/zhiganov/itfti-server">Source code</a>';
+
+test('the consent, handle and login pages link to the source code, and the consent page escapes apostrophes', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const reg = await fetch(`${t.url}/mcp/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [REDIRECT], client_name: "O'Hara <b>\"app\"</b>" }),
+    });
+    const client = await reg.json();
+    const consent = await fetch(authorizeUrl(t.url, {
+      response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 's', code_challenge: pkce().challenge,
+    }));
+    const consentHtml = await consent.text();
+    assert.ok(consentHtml.includes(SOURCE_LINK));
+    assert.ok(consentHtml.includes('O&#39;Hara &lt;b&gt;&quot;app&quot;&lt;/b&gt;'), 'apostrophe, tags and quotes are escaped');
+    assert.equal(consent.headers.get('content-security-policy'), "frame-ancestors 'none'");
+    const cookie = flowCookie(consent);
+    const consentId = consentHtml.match(/name="consent_id" value="([0-9a-f]+)"/)[1];
+    const handleHtml = await (await fetch(`${t.url}/mcp/consent`, form({ consent_id: consentId, decision: 'allow' }, { cookie }))).text();
+    assert.ok(handleHtml.includes(SOURCE_LINK));
+    const loginHtml = await (await fetch(`${t.url}/auth/login`)).text();
+    assert.ok(loginHtml.includes(SOURCE_LINK));
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('a leading @ and surrounding spaces are stripped from the handle at /auth/login and /mcp/handle', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    for (const typed of ['@alice.example.test', '  @alice.example.test ', ' alice.example.test\t']) {
+      const login = await fetch(`${t.url}/auth/login?${new URLSearchParams({ handle: typed })}`, { redirect: 'manual' });
+      assert.equal(login.status, 302);
+      assert.equal(fake.calls.authorize.at(-1).handle, 'alice.example.test', JSON.stringify(typed));
+    }
+    // Nothing left after stripping: the form again, not a sign-in attempt.
+    const before = fake.calls.authorize.length;
+    const blank = await fetch(`${t.url}/auth/login?${new URLSearchParams({ handle: ' @ ' })}`, { redirect: 'manual' });
+    assert.equal(blank.status, 200);
+    assert.equal(fake.calls.authorize.length, before + 0);
+
+    const { body: client } = await register(t.url);
+    const params = { response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 's', code_challenge: pkce().challenge };
+    for (const typed of ['@alice.example.test', '  @alice.example.test ']) {
+      const page = await fetch(authorizeUrl(t.url, params));
+      const cookie = flowCookie(page);
+      const consentId = (await page.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
+      const allowed = await fetch(`${t.url}/mcp/consent`, form({ consent_id: consentId, decision: 'allow' }, { cookie }));
+      const flowId = (await allowed.text()).match(/name="flow_id" value="([0-9a-f]+)"/)[1];
+      const res = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle: typed }, { cookie }));
+      assert.equal(res.status, 302);
+      assert.equal(fake.calls.authorize.at(-1).handle, 'alice.example.test', JSON.stringify(typed));
+    }
+    const page = await fetch(authorizeUrl(t.url, params));
+    const cookie = flowCookie(page);
+    const consentId = (await page.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
+    const flowId = (await (await fetch(`${t.url}/mcp/consent`, form({ consent_id: consentId, decision: 'allow' }, { cookie }))).text()).match(/name="flow_id" value="([0-9a-f]+)"/)[1];
+    assert.equal((await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle: '  @ ' }, { cookie }))).status, 400);
+  } finally {
+    await t.cleanup();
+  }
+});

@@ -1,6 +1,5 @@
 // HTML for the confirmation pages. Every dynamic value goes through escapeHtml.
-export const escapeHtml = (s) =>
-  String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+import { escapeHtml, SOURCE_FOOTER } from '../html.js';
 
 // No scripts, no external loads, forms may only post back to this site.
 export const CONFIRM_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -23,6 +22,7 @@ button.cancel{background:white;color:#1c1917;border:1px solid #d6d3d1}</style>
 </head>
 <body>
 ${body}
+${SOURCE_FOOTER}
 </body>
 </html>`;
 }

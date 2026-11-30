@@ -8,6 +8,7 @@ import { SCOPE } from '../rules/config.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { BudgetedOAuthClient } from './budgetedOAuthClient.js';
 import { createMcpOauth, sendPage } from './mcpOauth.js';
+import { cleanHandle, escapeHtml, SOURCE_FOOTER } from '../html.js';
 
 export { bearerFrom } from './bearerAuth.js';
 
@@ -78,9 +79,6 @@ function parseKey(privateKeyB64) {
   return JoseKey.fromImportable(json);
 }
 
-const escapeHtml = (s) =>
-  s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
 function loginForm(returnPath) {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -97,6 +95,7 @@ button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radiu
   <input type="text" name="handle" placeholder="yourname.bsky.social" required autofocus>
   <button type="submit">Sign in with Bluesky</button>
 </form>
+${SOURCE_FOOTER}
 </body>
 </html>`;
 }
@@ -302,8 +301,8 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
   router.get('/auth/login', limiters.login, async (req, res) => {
     const returnPath = req.query.return === undefined ? '/' : safeReturnPath(req.query.return);
     if (!returnPath) return res.status(400).json({ error: 'invalid_return' });
-    const { handle } = req.query;
-    if (typeof handle !== 'string' || !handle) return sendPage(res, loginForm(returnPath));
+    const handle = cleanHandle(req.query.handle);
+    if (!handle) return sendPage(res, loginForm(returnPath));
     try {
       const nonce = crypto.randomBytes(16).toString('base64url');
       const ac = new AbortController();

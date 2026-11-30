@@ -9,6 +9,7 @@ import { SCOPE } from '../rules/config.js';
 import { createClientRegistry } from './clients.js';
 import { signToken, verifyToken } from './jwt.js';
 import { isSameOrigin } from './sameOrigin.js';
+import { cleanHandle, escapeHtml, SOURCE_FOOTER } from '../html.js';
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const CODE_TTL_MS = 5 * 60 * 1000;
@@ -42,9 +43,6 @@ function sweep(map, ttl, now) {
   const cutoff = now() - ttl;
   for (const [key, val] of map) if (!val?.createdAt || val.createdAt < cutoff) map.delete(key);
 }
-
-const escapeHtml = (s) =>
-  String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const PAGE_HEAD = `<!DOCTYPE html>
 <html lang="en">
@@ -84,6 +82,7 @@ function consentPage({ clientName, redirectUri, consentId }) {
   <button type="submit" name="decision" value="allow">Allow</button>
   <button type="submit" name="decision" value="deny" class="deny">Deny</button>
 </form>
+${SOURCE_FOOTER}
 </body>
 </html>`;
 }
@@ -97,6 +96,7 @@ function handlePage(flowId) {
   <input type="text" name="handle" placeholder="yourname.bsky.social" required autofocus>
   <button type="submit">Sign in with Bluesky</button>
 </form>
+${SOURCE_FOOTER}
 </body>
 </html>`;
 }
@@ -426,13 +426,14 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const { flow_id, handle } = req.body || {};
     const allowed = boundPending(req, res, flow_id, 'allowed');
     if (!allowed) return;
-    if (!isString(handle)) return res.status(400).json({ error: 'invalid_request' });
+    const typed = cleanHandle(handle);
+    if (!typed) return res.status(400).json({ error: 'invalid_request' });
     try {
       const oauthClient = await getAtprotoClient();
       const internalState = addPending({ ...allowed, kind: 'atproto' });
       let authUrl;
       try {
-        authUrl = await oauthClient.authorize(handle, { state: internalState, scope: SCOPE });
+        authUrl = await oauthClient.authorize(typed, { state: internalState, scope: SCOPE });
       } catch (err) {
         dropPending(internalState);
         logger.warn(`MCP authorize: sign-in could not start (${err.name || 'error'})`);
