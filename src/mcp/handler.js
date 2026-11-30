@@ -15,8 +15,8 @@ const text = (value) => [{ type: 'text', text: value }];
 
 const publicTool = ({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations });
 
-export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, logger = console, tools } = {}) {
-  const registry = tools || buildReadTools({ identity, profileIndex });
+export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, logger = console, tools, suppressed } = {}) {
+  const registry = tools || buildReadTools({ identity, profileIndex, suppressed });
   const byName = new Map(registry.map((t) => [t.name, t]));
   const router = Router();
 

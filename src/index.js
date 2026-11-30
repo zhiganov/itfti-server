@@ -30,11 +30,11 @@ export function createApp(deps = {}) {
       const pending = deps.pending || createPending({ store: deps.store });
       app.use(createConfirmRoutes({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, pending, publicBaseUrl, logger }));
       tools ||= [
-        ...buildReadTools({ identity: deps.identity, profileIndex: deps.profileIndex }),
+        ...buildReadTools({ identity: deps.identity, profileIndex: deps.profileIndex, suppressed: deps.suppressed }),
         ...buildAccountTools({ identity: deps.identity, auth: deps.auth, pending, publicBaseUrl, logger }),
       ];
     }
-    app.use(createMcpRouter({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, publicBaseUrl, logger, tools }));
+    app.use(createMcpRouter({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, publicBaseUrl, logger, tools, suppressed: deps.suppressed, rateLimits: deps.rateLimits }));
   }
   return app;
 }

@@ -6,9 +6,9 @@ import { did, stubLogger } from './helpers.js';
 const alice = did('a');
 const profile = { did: alice, handle: 'alice.example.test', record: { $type: 'org.itfti.profile', summary: 'Repair guides' }, cid: 'cid-a', source: 'pds' };
 
-function fakes({ verifyMcpToken = async () => null, tools } = {}) {
+function fakes({ verifyMcpToken = async () => null, tools, suppressed, rateLimits } = {}) {
   const logger = stubLogger();
-  const calls = { search: [] };
+  const calls = { search: [], read: [] };
   const identity = {
     async resolveActor(actor) {
       const a = String(actor).replace(/^@/, '');
@@ -16,6 +16,7 @@ function fakes({ verifyMcpToken = async () => null, tools } = {}) {
       throw new Error('internal: ENOTFOUND https://user:secret@host/x');
     },
     async readProfile(d) {
+      calls.read.push(d);
       return d === alice ? profile : null;
     },
   };
@@ -37,7 +38,7 @@ function fakes({ verifyMcpToken = async () => null, tools } = {}) {
     get: () => null,
   };
   const auth = { router: (req, res, next) => next(), verifyMcpToken };
-  const app = createApp({ identity, profileIndex, auth, publicBaseUrl: 'https://mcp.example.test', logger, tools });
+  const app = createApp({ identity, profileIndex, auth, publicBaseUrl: 'https://mcp.example.test', logger, tools, suppressed, rateLimits });
   return { app, logger, calls, identity };
 }
 
@@ -219,5 +220,16 @@ test('a tool that requires auth: 401 with WWW-Authenticate when unauthenticated,
     const ok = await rpc(base, body, { authorization: 'Bearer good' });
     assert.equal(ok.status, 200);
     assert.deepEqual(payload(await ok.json()), { did: alice });
+  });
+});
+
+test('profile_get does not serve a suppressed DID and makes no PDS read', async () => {
+  const { app, calls } = fakes({ suppressed: new Set([alice]) });
+  await withServer(app, async (base) => {
+    for (const actor of [alice, '@alice.example.test']) {
+      const j = await call(base, 'profile_get', { actor });
+      assert.equal(j.result.content[0].text, `No published ItF profile for ${actor.replace(/^@/, '')}.`);
+    }
+    assert.deepEqual(calls.read, [], 'no read for a suppressed DID');
   });
 });

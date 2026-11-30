@@ -5,6 +5,7 @@ import { DRAFT_FORMAT, parseProfileDraft, applyProfileDraft } from '../rules/dra
 import { makeRecord, validateRecord } from '../rules/profile.js';
 import { fieldsFrom } from '../rules/fields.js';
 import { diffRecords } from '../confirm/diff.js';
+import { suppressedDids } from '../rules/moderation.js';
 
 export class ToolError extends Error {}
 
@@ -34,7 +35,8 @@ export function validateArgs(schema, args) {
   return null;
 }
 
-export function buildReadTools({ identity, profileIndex }) {
+// `suppressed` is the set of DIDs hidden by the operator; tests may pass their own.
+export function buildReadTools({ identity, profileIndex, suppressed = suppressedDids }) {
   return [
     {
       name: 'profile_get',
@@ -56,6 +58,8 @@ export function buildReadTools({ identity, profileIndex }) {
         } catch {
           throw new ToolError(`Could not find an account for ${wanted}.`);
         }
+        // A hidden DID is not served from the index and not read from its PDS either.
+        if (suppressed.has(did)) return `No published ItF profile for ${wanted}.`;
         const found = await identity.readProfile(did);
         if (!found) return `No published ItF profile for ${wanted}.`;
         const { handle, record, cid, source } = found;
