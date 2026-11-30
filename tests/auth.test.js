@@ -356,6 +356,62 @@ test('a redirect_uri that differs at the token step is refused', async () => {
   }
 });
 
+test('a code exchange without a redirect_uri is refused', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { client, verifier, internalState } = await startMcpFlow(t, fake);
+    const code = new URL(await t.auth.tryMcpCallback(internalState, USER)).searchParams.get('code');
+    const res = await fetch(`${t.url}/mcp/token`, form({
+      grant_type: 'authorization_code', code, client_id: client.client_id, code_verifier: verifier,
+    }));
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error, 'invalid_request');
+    assert.equal((await exchange(t.url, client, verifier, code, { redirect_uri: '' })).status, 400, 'an empty one is refused too');
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('a code works for five minutes and is refused after that', async () => {
+  const fake = fakeAtprotoClient();
+  const clock = { t: Date.now() };
+  const t = await setup({ atprotoClient: fake, now: () => clock.t });
+  try {
+    const { body: client } = await register(t.url);
+    for (const [age, status] of [[4 * MINUTE, 200], [6 * MINUTE, 400]]) {
+      const flow = await startMcpFlow(t, fake, { client });
+      const code = new URL(await t.auth.tryMcpCallback(flow.internalState, USER)).searchParams.get('code');
+      clock.t += age;
+      const res = await exchange(t.url, client, flow.verifier, code);
+      assert.equal(res.status, status);
+      if (status === 400) assert.equal((await res.json()).error, 'invalid_grant');
+    }
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('a refresh token works for 90 days and is refused after that', async () => {
+  const fake = fakeAtprotoClient();
+  const clock = { t: Date.now() };
+  const t = await setup({ atprotoClient: fake, now: () => clock.t });
+  try {
+    const { body: client } = await register(t.url);
+    const first = await (await signIn(t, fake, client, USER, 'one')).res.json();
+    clock.t += 89 * DAY;
+    const inTime = await refreshWith(t, client, first.refresh_token);
+    assert.equal(inTime.status, 200);
+    const second = await inTime.json();
+    clock.t += 91 * DAY;
+    const late = await refreshWith(t, client, second.refresh_token);
+    assert.equal(late.status, 400);
+    assert.equal((await late.json()).error, 'invalid_grant');
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('tokens with the wrong issuer or audience are rejected', async () => {
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
@@ -930,6 +986,23 @@ test('the consent page names a private-use scheme in full and an unnamed client 
     assert.match(html, /<strong>com\.evil\.app:\/\/claude\.ai<\/strong>/);
     assert.match(html, /<strong>an unnamed app<\/strong>/);
     assert.doesNotMatch(html, /undefined/);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('the consent page shows a client whose name is only spaces as an unnamed app', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const reg = await fetch(`${t.url}/mcp/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: [REDIRECT], client_name: ' 	  ' }),
+    });
+    const html = await (await fetch(authorizeUrl(t.url, {
+      response_type: 'code', client_id: (await reg.json()).client_id, redirect_uri: REDIRECT, state: 's', code_challenge: pkce().challenge,
+    }))).text();
+    assert.match(html, /<strong>an unnamed app<\/strong>/);
   } finally {
     await t.cleanup();
   }

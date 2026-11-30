@@ -82,7 +82,7 @@ const redirectTarget = (redirectUri) => {
 function consentPage({ clientName, redirectUri, consentId }) {
   return `${PAGE_HEAD}
 <h2>Connect an app to your ItFtI profile</h2>
-<p><strong>${escapeHtml(clientName || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
+<p><strong>${escapeHtml(clientName?.trim() || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
   <button type="submit" name="decision" value="allow">Allow</button>
@@ -500,8 +500,8 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       if (grant_type !== 'authorization_code') {
         return res.status(400).json({ error: 'unsupported_grant_type', error_description: 'Only authorization_code is supported' });
       }
-      if (![code, client_id, code_verifier].every(isString)) {
-        return res.status(400).json({ error: 'invalid_request', error_description: 'code, client_id, and code_verifier required' });
+      if (![code, client_id, redirect_uri, code_verifier].every(isString)) {
+        return res.status(400).json({ error: 'invalid_request', error_description: 'code, client_id, redirect_uri, and code_verifier required' });
       }
 
       const authCode = authCodes.get(code);
@@ -516,7 +516,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       if (authCode.mcpClientId !== client_id) {
         return res.status(403).json({ error: 'invalid_client', error_description: 'Client ID mismatch' });
       }
-      if (redirect_uri && authCode.redirectUri !== redirect_uri) {
+      if (authCode.redirectUri !== redirect_uri) {
         return res.status(400).json({ error: 'invalid_grant', error_description: 'redirect_uri mismatch' });
       }
       const expected = crypto.createHash('sha256').update(code_verifier).digest('base64url');
