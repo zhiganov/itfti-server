@@ -302,6 +302,17 @@ test('POST /mcp is rate limited per IP, harder on callers with no valid token, a
   });
 });
 
+test('the rate limit runs before the body is read: malformed and oversized requests count, then get 429', async () => {
+  const { app } = fakes({ rateLimits: { anonymous: 2 } });
+  const malformed = '{';
+  const oversized = JSON.stringify({ pad: 'x'.repeat(70000) });
+  await withServer(app, async (base) => {
+    const statuses = [];
+    for (const body of [malformed, oversized, malformed, oversized]) statuses.push((await rpc(base, body)).status);
+    assert.deepEqual(statuses, [400, 413, 429, 429]);
+  });
+});
+
 test('the default limits are 60 a minute without a token and 240 with one', async () => {
   const { app } = fakes({ verifyMcpToken: async (t) => (t === 'good' ? { did: alice, clientId: 'c' } : null) });
   await withServer(app, async (base) => {

@@ -174,23 +174,26 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
 
   // Returns { did, clientId } for a token this service minted for itself and
   // whose client registration and DID binding still exist, else null. Both
-  // lookups used to fail silently in Avails; say which one it was.
-  function verifyMcpToken(token) {
+  // lookups used to fail silently in Avails; say which one it was, unless `quiet`.
+  function verifyMcpToken(token, { quiet = false } = {}) {
     if (!isString(token)) return null;
+    const warn = (message) => {
+      if (!quiet) logger.warn(message);
+    };
     try {
       const claims = verifyToken(jwtSecret, token, { issuer: publicBaseUrl, audience: publicBaseUrl });
       if ((claims.so ?? 0) !== (signedOutAt.get(claims.sub) ?? 0)) {
-        logger.warn('MCP auth: token rejected: issued before the person signed out');
+        warn('MCP auth: token rejected: issued before the person signed out');
         return null;
       }
       const clientId = claims.mcp_client_id || claims.client_id;
       const client = clients.get(clientId);
       if (!client) {
-        logger.warn(`MCP auth: no client registered for ${clientId} (token is valid): registration lost?`);
+        warn(`MCP auth: no client registered for ${clientId} (token is valid): registration lost?`);
         return null;
       }
       if (!client.did || client.did !== claims.sub) {
-        logger.warn(
+        warn(
           `MCP auth: client ${clientId} is bound to ${client.did === null ? 'no DID' : client.did}` +
             `, token claims ${claims.sub}: DID binding lost or mismatched`,
         );
@@ -198,7 +201,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       }
       return { did: claims.sub, clientId };
     } catch (err) {
-      logger.warn(`MCP auth: token rejected: ${err.message}`);
+      warn(`MCP auth: token rejected: ${err.message}`);
       return null;
     }
   }

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/index.js';
@@ -556,7 +557,7 @@ test('signOut revokes remotely and deletes the stored session; a failed revoke s
   }
 });
 
-test('signOut ends the MCP client: refresh fails, old access tokens are rejected, a new sign-in works', async () => {
+test('signOut ends the MCP client: refresh fails, and after the same account signs in again at once only the new token works', async () => {
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
   try {
@@ -572,11 +573,12 @@ test('signOut ends the MCP client: refresh fails, old access tokens are rejected
       body: new URLSearchParams({ grant_type: 'refresh_token', client_id: client.client_id, refresh_token: tokens.refresh_token }),
     });
     assert.equal(refresh.status, 400);
-    await new Promise((r) => setTimeout(r, 1100));
     const again = await startMcpFlow(t, fake, { client });
     const code2 = new URL(await t.auth.tryMcpCallback(again.internalState, USER)).searchParams.get('code');
     const fresh = await (await exchange(t.url, client, again.verifier, code2)).json();
     assert.deepEqual(t.auth.verifyMcpToken(fresh.access_token), { did: USER, clientId: client.client_id });
+    // The client is bound to the same account again, so only the sign-out stamp rejects this one.
+    assert.equal(t.auth.verifyMcpToken(tokens.access_token), null, 'the old token does not come back');
   } finally {
     await t.cleanup();
   }
@@ -1210,6 +1212,66 @@ test('malformed JSON to /mcp/register is a plain 400, not a JSON-RPC envelope; P
     const big = await fetch(`${t.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pad: 'x'.repeat(70000) }) });
     assert.equal(big.status, 413);
     assert.equal((await big.json()).error.code, -32600);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('a request whose body arrives after a sign-out runs nothing', async () => {
+  const fake = fakeAtprotoClient();
+  const ran = [];
+  const tools = [{
+    name: 'needs_auth', description: 'x', inputSchema: { type: 'object', properties: {} }, annotations: {}, requiresAuth: true,
+    handler: async (args, ctx) => ran.push(ctx.did),
+  }];
+  const t = await setup({ atprotoClient: fake, appDeps: { ...readSide, publicBaseUrl: BASE, logger: stubLogger(), tools } });
+  try {
+    const { body: client } = await register(t.url);
+    const { access_token: token } = await (await signIn(t, fake, client, USER, 'one')).res.json();
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'needs_auth', arguments: {} } });
+    const headers = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+    assert.equal((await fetch(`${t.url}/mcp`, { method: 'POST', headers, body })).status, 200);
+    assert.deepEqual(ran, [USER], 'the tool runs while the person is signed in');
+
+    // Resolves when the server has accepted the token, which happens before the body is read.
+    const verify = t.auth.verifyMcpToken;
+    const accepted = new Promise((resolve) => {
+      t.auth.verifyMcpToken = (...args) => {
+        const result = verify(...args);
+        if (result) resolve();
+        return result;
+      };
+    });
+    const req = http.request(`${t.url}/mcp`, { method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) } });
+    const answered = new Promise((resolve, reject) => req.on('response', resolve).on('error', reject));
+    req.write(body.slice(0, 10));
+    await accepted;
+    await t.auth.signOut(USER);
+    req.end(body.slice(10));
+    const res = await answered;
+    res.resume();
+    assert.equal(res.statusCode, 401);
+    assert.match(res.headers['www-authenticate'], /^Bearer resource_metadata=/);
+    assert.deepEqual(ran, [USER], 'the tool did not run again');
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('a rejected token is logged once per allowed request, and not at all once the limit is reached', async () => {
+  const t = await setup({ appDeps: { ...readSide, publicBaseUrl: BASE, logger: stubLogger(), rateLimits: { anonymous: 3 } } });
+  try {
+    const statuses = [];
+    for (let i = 0; i < 8; i++) {
+      const res = await fetch(`${t.url}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer junk' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      statuses.push(res.status);
+    }
+    assert.deepEqual(statuses, [200, 200, 200, 429, 429, 429, 429, 429]);
+    assert.equal(t.logger.logs.warn.filter((l) => /token rejected/.test(l)).length, 3);
   } finally {
     await t.cleanup();
   }

@@ -28,12 +28,12 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
   const router = Router();
 
   // A bad or absent token is an unauthenticated caller, never an error here.
-  // Only a tool that requires auth turns that into a 401.
-  async function authContext(req) {
+  // Only a tool that requires auth turns that into a 401. `quiet` logs no reason for a rejected token.
+  async function authContext(req, { quiet = false } = {}) {
     const token = bearerFrom(req);
     if (!token || !auth?.verifyMcpToken) return { did: null };
     try {
-      const verified = await auth.verifyMcpToken(token);
+      const verified = await auth.verifyMcpToken(token, { quiet });
       return verified?.did ? { did: verified.did, clientId: verified.clientId } : { did: null };
     } catch {
       return { did: null };
@@ -42,6 +42,7 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
 
   // Per IP, in two budgets: a valid token gets the larger one, so traffic without a token
   // cannot use up what a signed-in person needs. The 429 is a JSON-RPC error a client can read.
+  // This check only picks the budget. It is quiet, so requests over the limit add nothing to the logs.
   const limit = (max) =>
     rateLimit({
       windowMs: rateLimits.windowMs ?? WINDOW_MS,
@@ -53,8 +54,8 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
   const limitAnonymous = limit(rateLimits.anonymous ?? ANONYMOUS_PER_WINDOW);
   const limitAuthenticated = limit(rateLimits.authenticated ?? AUTHENTICATED_PER_WINDOW);
   const limitMcp = async (req, res, next) => {
-    req.mcpAuth = await authContext(req);
-    return (req.mcpAuth.did ? limitAuthenticated : limitAnonymous)(req, res, next);
+    const { did } = await authContext(req, { quiet: true });
+    return (did ? limitAuthenticated : limitAnonymous)(req, res, next);
   };
 
   router.get('/mcp', (req, res) => {
@@ -75,7 +76,8 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
     // A notification expects no answer: any notifications/* method, or a message with no id.
     // Nothing runs and nothing is logged for it.
     if (method.startsWith('notifications/') || id === undefined) return res.status(202).end();
-    const ctx = req.mcpAuth;
+    // Checked again now that the body has arrived: the person may have signed out meanwhile.
+    const ctx = await authContext(req);
     const toolName = method === 'tools/call' && typeof params?.name === 'string' ? params.name : null;
     logger.info(`MCP ${forLog(method)}${toolName ? ` ${forLog(toolName)}` : ''} (${ctx.did ? `authenticated as ${ctx.did}` : 'unauthenticated'})`);
 
