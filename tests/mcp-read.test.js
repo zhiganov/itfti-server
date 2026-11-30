@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/index.js';
-import { did, stubLogger } from './helpers.js';
+import { did, listen, stubLogger } from './helpers.js';
 
 const alice = did('a');
 const profile = { did: alice, handle: 'alice.example.test', record: { $type: 'org.itfti.profile', summary: 'Repair guides' }, cid: 'cid-a', source: 'pds' };
@@ -43,7 +43,7 @@ function fakes({ verifyMcpToken = async () => null, tools, suppressed, rateLimit
 }
 
 async function withServer(app, fn) {
-  const server = app.listen(0);
+  const server = await listen(app);
   try {
     await fn(`http://127.0.0.1:${server.address().port}`);
   } finally {

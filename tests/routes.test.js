@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/index.js';
 import { createProfileIndex } from '../src/index/profileIndex.js';
-import { did, entry, fakeStore } from './helpers.js';
+import { did, entry, fakeStore, listen } from './helpers.js';
 
 async function withServer(profileIndex, fn) {
-  const server = createApp({ profileIndex }).listen(0);
+  const server = await listen(createApp({ profileIndex }));
   try {
     await fn(`http://127.0.0.1:${server.address().port}`);
   } finally {
@@ -105,7 +105,7 @@ test('a profile removed from the index disappears from the API at once', async (
 });
 
 test('/health has no CORS header and the routes are absent without an index', async () => {
-  const server = createApp().listen(0);
+  const server = await listen(createApp());
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
     const res = await fetch(`${base}/health`);

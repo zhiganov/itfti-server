@@ -10,7 +10,7 @@ import { createAuth, createLock, bearerFrom, safeReturnPath, SESSION_COOKIE } fr
 import { guardFetcher } from '../src/atproto/safeFetch.js';
 import { signToken, verifyToken } from '../src/auth/jwt.js';
 import { SCOPE } from '../src/rules/config.js';
-import { did, stubLogger } from './helpers.js';
+import { did, listen, stubLogger } from './helpers.js';
 
 const BASE = 'https://mcp.example.test';
 const SECRET = 'a-throwaway-secret-that-is-long-enough-for-tests';
@@ -70,8 +70,7 @@ async function setup({ appDeps = {}, ...options } = {}) {
     ...options,
   });
   await store.load();
-  const server = createApp({ auth, ...appDeps }).listen(0);
-  await new Promise((r) => server.once('listening', r));
+  const server = await listen(createApp({ auth, ...appDeps }));
   const url = `http://127.0.0.1:${server.address().port}`;
   const cleanup = async () => {
     server.close();

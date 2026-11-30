@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/index.js';
 import { createPending, MAX_PENDING_PER_DID } from '../src/confirm/pending.js';
-import { did, stubLogger, fakeStore } from './helpers.js';
+import { did, listen, stubLogger, fakeStore } from './helpers.js';
 
 const BASE = 'https://mcp.example.test';
 const alice = did('a');
@@ -66,7 +66,7 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
 }
 
 async function withServer(app, fn) {
-  const server = app.listen(0);
+  const server = await listen(app);
   try { await fn(`http://127.0.0.1:${server.address().port}`); } finally { await new Promise((r) => server.close(r)); }
 }
 const call = (base, name, args = {}, token = 'tok-alice') =>
