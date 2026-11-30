@@ -19,7 +19,13 @@ const MAX_REDIRECT_URIS = 5;
 const MAX_REDIRECT_URI_LENGTH = 2000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
-const FLOW_COOKIE = 'itfti_mcp_flow';
+// Ties a whole sign-in, including the return from Bluesky, to the browser that opened the
+// Allow page. The __Host- prefix stops other itfti.org sites from setting it.
+const FLOW_COOKIE = '__Host-itfti_mcp_flow';
+
+// Marks the app state of an MCP sign-in, so its return from Bluesky is still known to be
+// MCP after its pending record has been cleared.
+const MCP_STATE_PREFIX = 'mcp.';
 
 const isString = (v) => typeof v === 'string' && v.length > 0;
 
@@ -112,7 +118,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   const clients = createClientRegistry({ map: new Map(), store, now });
   // id -> { kind, mcpClientId, redirectUri, codeChallenge, clientState, createdAt }
   // kind 'consent': shown to the person; 'allowed': consent given, waiting for a handle;
-  // 'atproto': the key is the state sent to the PDS, completed by the callback.
+  // 'atproto': the key is the app state given to the ATProto library, completed by the callback.
   const pendingAuths = new Map();
   store.register('mcp-pending-auths', pendingAuths, { encrypted: true });
   // code -> { mcpClientId, did, codeChallenge, redirectUri, createdAt }. The DID rides on the
@@ -240,7 +246,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
 
   function addPending(record) {
     sweep(pendingAuths, PENDING_TTL_MS, now);
-    const id = crypto.randomBytes(16).toString('hex');
+    const id = (record.kind === 'atproto' ? MCP_STATE_PREFIX : '') + crypto.randomBytes(16).toString('hex');
     pendingAuths.set(id, { ...record, createdAt: now() });
     store.markDirty('mcp-pending-auths');
     return id;
@@ -266,6 +272,12 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   // flow cookie matching the nonce stored on the pending record. Without this a
   // cross-site form could replay a flow id the attacker obtained server-side.
   const sameOrigin = (req) => isSameOrigin(req, publicBaseUrl);
+
+  // Lax, not Strict: the return from Bluesky comes from another site. Set again at every
+  // step, because each step gives its pending record a new time limit.
+  function setFlowCookie(res, nonce) {
+    res.cookie(FLOW_COOKIE, nonce, { httpOnly: true, secure: true, sameSite: 'lax', maxAge: PENDING_TTL_MS, path: '/' });
+  }
 
   function nonceMatches(req, pending) {
     const given = req.cookies?.[FLOW_COOKIE];
@@ -295,6 +307,17 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     return url.toString();
   };
+
+  // Checks a return from Bluesky before its code is exchanged. Returns null when it is not an
+  // MCP sign-in, else { error }, where error is null if this browser may finish it. A refusal
+  // uses nothing up, so the right browser can still finish. `appState` is the state we gave
+  // the ATProto library, not the one in the callback URL, which the library makes itself.
+  function checkMcpCallback(req, appState) {
+    if (!isString(appState) || !appState.startsWith(MCP_STATE_PREFIX)) return null;
+    const pending = peekPending(appState, 'atproto');
+    if (!pending) return { error: 'sign_in_expired' };
+    return { error: nonceMatches(req, pending) ? null : 'sign_in_not_started_here' };
+  }
 
   // If `state` belongs to an MCP flow, issues a one-time code carrying the DID and
   // returns the redirect URL for the MCP client. Otherwise returns null. The DID is
@@ -406,9 +429,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const consentId = addPending({
       kind: 'consent', mcpClientId: client_id, redirectUri: redirect_uri, codeChallenge: code_challenge, clientState: state, nonce,
     });
-    res.cookie(FLOW_COOKIE, nonce, {
-      httpOnly: true, secure: true, sameSite: 'strict', maxAge: PENDING_TTL_MS, path: '/mcp',
-    });
+    setFlowCookie(res, nonce);
     return sendPage(res, consentPage({ clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId }));
   });
 
@@ -421,6 +442,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     dropPending(consent_id); // single use, whatever the decision
     if (decision !== 'allow') return res.redirect(clientRedirect(pending, { error: 'access_denied' }));
     const flowId = addPending({ ...pending, kind: 'allowed' });
+    setFlowCookie(res, pending.nonce);
     return sendPage(res, handlePage(flowId));
   });
 
@@ -443,6 +465,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
         return res.status(400).json({ error: 'sign_in_failed' });
       }
       dropPending(flow_id);
+      setFlowCookie(res, allowed.nonce);
       res.redirect(authUrl.toString());
     } catch (err) {
       logger.error(`MCP authorize error: ${err.name || 'error'}`);
@@ -524,5 +547,5 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     }
   });
 
-  return { router, tryMcpCallback, verifyMcpToken, revokeDid };
+  return { router, checkMcpCallback, tryMcpCallback, verifyMcpToken, revokeDid };
 }

@@ -320,17 +320,28 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
 
   // The one ATProto callback: serves the MCP flow and the browser flow.
   router.get('/auth/callback', async (req, res) => {
+    const params = new URLSearchParams(req.url.split('?')[1] || '');
+    // Our state is the appState the library stored under its own. Read it here because
+    // callback() returns it only after exchanging the code.
+    const mcpCheck = mcp.checkMcpCallback(req, oauthStates.get(params.get('state'))?.value?.appState);
+    if (mcpCheck?.error) {
+      logger.warn(`MCP sign-in callback refused: ${mcpCheck.error}`);
+      return res.status(400).json({ error: mcpCheck.error });
+    }
     let result;
     try {
-      result = await client.callback(new URLSearchParams(req.url.split('?')[1] || ''));
+      result = await client.callback(params);
     } catch (err) {
       logger.warn(`Sign-in callback failed (${err.name || 'error'})`);
       return res.status(400).json({ error: 'sign_in_failed' });
     }
     try {
       const did = result.session.did || result.session.sub;
-      const mcpRedirect = await mcp.tryMcpCallback(result.state, did);
-      if (mcpRedirect) return res.status(302).set('Location', mcpRedirect).end();
+      if (mcpCheck) {
+        const mcpRedirect = await mcp.tryMcpCallback(result.state, did);
+        if (!mcpRedirect) return res.status(400).json({ error: 'sign_in_expired' });
+        return res.status(302).set('Location', mcpRedirect).end();
+      }
 
       const browser = decodeBrowserState(result.state);
       if (!browser) return res.status(400).json({ error: 'unknown_sign_in' });

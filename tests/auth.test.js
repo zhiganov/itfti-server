@@ -112,7 +112,7 @@ const form = (params, { cookie, origin = BASE } = {}) => ({
   body: new URLSearchParams(params),
 });
 
-const flowCookie = (res) => res.headers.getSetCookie().find((c) => c.startsWith('itfti_mcp_flow=')).split(';')[0];
+const flowCookie = (res) => res.headers.getSetCookie().find((c) => c.startsWith('__Host-itfti_mcp_flow=')).split(';')[0];
 
 // Registers (unless a client is given), walks authorize -> consent -> handle, and
 // returns the state the ATProto callback would carry. The sign-in itself is the fake client's.
@@ -502,16 +502,18 @@ test('a browser session older than 30 days is not accepted', async () => {
   }
 });
 
-test('the callback serves the MCP flow too, and refuses an unknown state', async () => {
+// MCP sign-ins that should succeed are in callback.test.js, with the real ATProto library.
+test('the callback refuses an MCP state that skipped the browser check, an unknown state and a denied sign-in', async () => {
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
   try {
-    const { internalState } = await startMcpFlow(t, fake);
+    // The fake library saves no state, so the check before the exchange cannot run.
+    const { internalState, cookie } = await startMcpFlow(t, fake);
     fake.callbackResult = { session: { did: USER }, state: internalState };
-    const cb = await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual' });
-    assert.equal(cb.status, 302);
-    assert.match(cb.headers.get('location'), /^http:\/\/127\.0\.0\.1:9999\/callback\?.*code=/);
-    assert.equal(cb.headers.get('set-cookie'), null, 'an MCP sign-in does not start a browser session');
+    const cb = await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual', headers: { cookie } });
+    assert.equal(cb.status, 400);
+    assert.equal(cb.headers.get('location'), null);
+    assert.equal(cb.headers.get('set-cookie'), null, 'it does not start a browser session either');
 
     fake.callbackResult = { session: { did: USER }, state: 'something-else' };
     assert.equal((await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual' })).status, 400);
@@ -872,20 +874,22 @@ test('consent and handle POSTs are bound to the browser that loaded the page and
     };
     const open = async () => {
       const res = await fetch(authorizeUrl(t.url, params));
-      const set = res.headers.getSetCookie().find((c) => c.startsWith('itfti_mcp_flow='));
+      const set = res.headers.getSetCookie().find((c) => c.startsWith('__Host-itfti_mcp_flow='));
       return { cookie: set.split(';')[0], set, id: (await res.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1] };
     };
     const jarA = await open();
     assert.match(jarA.set, /HttpOnly/i);
     assert.match(jarA.set, /Secure/i);
-    assert.match(jarA.set, /SameSite=Strict/i);
-    assert.match(jarA.set, /Path=\/mcp/i);
+    assert.match(jarA.set, /SameSite=Lax/i);
+    // Browsers drop a __Host- cookie unless it is Secure, has Path=/ and has no Domain.
+    assert.match(jarA.set, /Path=\/(;|$)/i);
+    assert.doesNotMatch(jarA.set, /Domain=/i);
     const post = (path, p, opts) => fetch(`${t.url}${path}`, form(p, opts));
     const allow = { consent_id: jarA.id, decision: 'allow' };
 
     // No cookie, wrong cookie, foreign Origin, no Origin at all: all refused, and the id is not burned.
     assert.equal((await post('/mcp/consent', allow, {})).status, 400);
-    assert.equal((await post('/mcp/consent', allow, { cookie: 'itfti_mcp_flow=wrong' })).status, 400);
+    assert.equal((await post('/mcp/consent', allow, { cookie: '__Host-itfti_mcp_flow=wrong' })).status, 400);
     assert.equal((await post('/mcp/consent', allow, { cookie: jarA.cookie, origin: 'https://evil.example.test' })).status, 403);
     assert.equal((await post('/mcp/consent', allow, { cookie: jarA.cookie, origin: null })).status, 403);
     const metaOnly = form(allow, { cookie: jarA.cookie, origin: null });
@@ -985,8 +989,8 @@ test('two concurrent flows in one browser both complete consent', async () => {
       assert.equal(res.status, 200);
     }
     // A cookie that is not ours in format is replaced, not adopted.
-    const odd = await fetch(authorizeUrl(t.url, params('three')), { headers: { cookie: 'itfti_mcp_flow=short' } });
-    assert.notEqual(flowCookie(odd), 'itfti_mcp_flow=short');
+    const odd = await fetch(authorizeUrl(t.url, params('three')), { headers: { cookie: '__Host-itfti_mcp_flow=short' } });
+    assert.notEqual(flowCookie(odd), '__Host-itfti_mcp_flow=short');
   } finally {
     await t.cleanup();
   }
