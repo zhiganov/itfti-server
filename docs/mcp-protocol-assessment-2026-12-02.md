@@ -19,7 +19,10 @@ handler and its gaps below refer to that base. The
 
 ## Implementation status
 
-The focused 2025-11-25 candidate now:
+The focused 2025-11-25 implementation was merged in
+[PR #10](https://github.com/zhiganov/itfti-server/pull/10) as
+`822469a66ce3365ae0553550d04f42e625935347` and verified in production.
+It now:
 
 - negotiates 2025-11-25 and requires that version's header after initialization;
 - rejects invalid supplied Origins on the MCP endpoint, leaving the separate
@@ -35,9 +38,11 @@ OAuth, refresh, account-binding, delayed-body sign-out, rate-limit and
 human-confirmation regressions. The candidate changes no secrets, token
 audiences, stored client registrations or confirmation-page behavior.
 
-The migrated protocol has not yet been verified in production. The existing
-OpenCode transport will need to reconnect for fresh version negotiation;
-clearing its OAuth credentials is not part of the migration.
+Production verification passed for that exact main SHA on `mcp.itfti.org`.
+The existing OpenCode transport reconnected, read a public profile and
+prepared an authenticated update with no content changes, without a fresh
+sign-in or clearing OAuth credentials. Nothing was published or removed.
+[Issue #7](https://github.com/zhiganov/itfti-server/issues/7) is closed.
 
 ## Options and practical differences
 
@@ -148,10 +153,11 @@ confirmation link can preserve the current human-confirmation design.
 
 ## Client evidence and verification path
 
-- **OpenCode 2.4.3:** the existing connection worked against the current
-  2025-03-26 deployment. OpenCode V2 documentation describes modern probing
-  and a legacy path through 2025-11-25. A migrated deployment has not yet
-  been tested with this connection.
+- **OpenCode 2.4.3:** the existing connection worked against the original
+  2025-03-26 deployment and, after transport reconnection, the migrated
+  2025-11-25 deployment. Public reading and authenticated preparation passed
+  without a new sign-in. OpenCode V2 documentation describes modern probing
+  and a legacy path through 2025-11-25.
 - **Codex:** installed CLI version is 0.172.0. Its negotiated protocol
   revision was not checked. No MCP entry was added or changed.
 - **Claude Code:** not run on its intended host in this assessment.
@@ -163,11 +169,12 @@ ping, invalid bearer responses, notification responses and batch rejection.
 Keep the existing auth and confirmation regressions. No new test runner
 or account is needed for these local checks.
 
-After deployment, reconnect the existing OpenCode transport without
-clearing its OAuth credentials. Verify discovery, a public read and an
-authenticated no-content-change preparation. Retest browser publication
-only if the relevant authentication or confirmation behavior changed.
-Other native clients remain separately unverified until exercised.
+Post-deployment discovery, a public read and an authenticated
+no-content-change preparation passed after reconnecting the existing
+OpenCode transport without clearing its OAuth credentials. Browser
+publication was not repeated: this migration did not change the relevant
+authentication or confirmation behavior. Other native clients remain
+separately unverified until exercised.
 
 ## Sources
 

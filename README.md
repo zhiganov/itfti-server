@@ -7,7 +7,7 @@ The hosted server behind `mcp.itfti.org`. It does two things for ItF impact prof
 
 Profiles stay in each person's own account. The server keeps an index of public records and the sign-in sessions people create through the MCP. It never stores private evidence.
 
-Status: available at **https://mcp.itfti.org**, with sign-in enabled. Live OpenCode checks on 2 December 2026 verified public reads, confirmed profile updates, session persistence across a restart, wrong-account refusal and the anonymous MCP rate limit. Verification is still incomplete; see the [verification record](docs/verification-2026-12-02.md), including the open [batch-request decision](https://github.com/zhiganov/itfti-server/issues/7).
+Status: available at **https://mcp.itfti.org**, with sign-in enabled. Live OpenCode checks on 2 December 2026 verified public reads, confirmed profile updates, session persistence across a restart, wrong-account refusal and the anonymous MCP rate limit. The MCP 2025-11-25 migration is deployed and verified; other launch checks remain incomplete. See the [verification record](docs/verification-2026-12-02.md).
 
 The decision and scope are on [impact-to-funding #168](https://github.com/zhiganov/impact-to-funding/issues/168), and the build plan is in [docs/plans](docs/plans/).
 
@@ -32,7 +32,7 @@ Missing or unsupported versions receive HTTP 400. JSON-RPC batches are also refu
 
 Native clients can omit `Origin`. A supplied Origin must match the configured public origin, or the request receives 403. Requests without credentials can use public tools. Supplied invalid or expired credentials receive 401 with OAuth discovery metadata instead of silently becoming anonymous requests.
 
-The [dated live verification record](docs/verification-2026-12-02.md) covers the earlier `2025-03-26` deployment. The [migration assessment](docs/mcp-protocol-assessment-2026-12-02.md) explains this candidate. [Issue #7](https://github.com/zhiganov/itfti-server/issues/7) remains open until the migrated deployment has been verified.
+The [dated live verification record](docs/verification-2026-12-02.md) separates the earlier `2025-03-26` checks from the migrated deployment. The [migration assessment](docs/mcp-protocol-assessment-2026-12-02.md) explains the chosen revision. [Issue #7](https://github.com/zhiganov/itfti-server/issues/7) is resolved.
 
 | Tool | Needs sign-in | What it does |
 | --- | --- | --- |
@@ -114,7 +114,7 @@ The hosted service is `itfti-server` in the `production` environment of Railway 
 
 Cloudflare has a DNS-only CNAME from `mcp.itfti.org` to `nwgxy4n0.up.railway.app`, with Auto TTL. Railway also requires a TXT ownership record at `_railway-verify.mcp.itfti.org`. Use the verification value Railway supplies for the domain. Both records are needed before Railway can finish domain verification and issue its certificate.
 
-Every push to this repository's `main` triggers CI and a Railway deployment, including README-only changes. Keep the volume and existing secrets when redeploying; generating new keys is not part of an ordinary deployment.
+Pushes to this repository's `main` trigger CI. Railway auto-deploy was verified **disabled** on 2 December 2026, so a push alone does not deploy the service. The protocol migration was deployed by explicitly selecting its merged Git commit. Keep the volume and existing secrets when deploying; generating new keys is not part of an ordinary deployment.
 
 The Cloudflare record for `mcp.itfti.org` must be DNS-only (grey cloud), not proxied. The server counts requests per client address and trusts exactly one proxy in front of it (`trust proxy` is `1`: Railway's). If Cloudflare also sat in front, the address the server sees would be a Cloudflare address shared by many people, and the rate limits would apply to all of them together. If the record is ever proxied, change `trust proxy` in `src/index.js` first.
 

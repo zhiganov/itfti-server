@@ -3,10 +3,11 @@
 The service is running at `https://mcp.itfti.org`, with its MCP endpoint at
 `https://mcp.itfti.org/mcp`. Sign-in is enabled.
 
-These checks exercised deployed `main` commit
+The initial checks exercised deployed `main` commit
 `9b245015bdc9849a1d218e59e0e9c07b5b457e1c` through OpenCode 2.4.3 and direct
 read-only HTTP requests. They describe this deployment, not later revisions or
-all MCP clients.
+all MCP clients. The later protocol-migration checks are recorded separately
+below.
 
 ## Results
 
@@ -31,6 +32,40 @@ The service has a volume mounted at `/data` and a configured
 stores with AES-256-GCM; the live restart check exercised their restoration.
 The volume's file contents were not inspected directly.
 
+## Protocol migration verification
+
+[PR #10](https://github.com/zhiganov/itfti-server/pull/10) migrated the service
+to MCP `2025-11-25`, resolving
+[issue #7](https://github.com/zhiganov/itfti-server/issues/7).
+Both PR and main CI passed on Node 22.12.0; the reviewed candidate had also
+passed all 184 local tests on Node 26.13.1.
+
+Railway auto-deploy was verified disabled. The rollout explicitly selected
+merged `main` commit `822469a66ce3365ae0553550d04f42e625935347`, rather than
+redeploying the previous commit. The deployment evidence guard verified it as
+the sole active deployment, `d1bc89fa-1a66-41da-b421-69332bff15db`, with a
+running replica and `mcp.itfti.org` assigned in the existing production
+service. No secrets, storage settings or auto-deploy settings were changed.
+
+All 15 direct HTTPS checks passed:
+
+- health, the public index and six-tool discovery;
+- headerless initialization negotiating `2025-11-25` and ping with the
+  configured Origin;
+- HTTP 400 for missing or old protocol versions and for batches;
+- HTTP 403 for an invalid Origin;
+- HTTP 401 for an invalid supplied bearer and for an account tool without
+  credentials;
+- notification HTTP 202 and GET/DELETE HTTP 405;
+- a public profile read retaining the existing CID.
+
+The existing OpenCode 2.4.3 transport was disconnected and reconnected
+without clearing OAuth credentials or adding a server. A public read and an
+authenticated preparation then succeeded. Reusing the existing summary
+produced an empty content diff and the existing expected CID; no publication
+or removal was requested, and no fresh sign-in was needed. An empty draft was
+also correctly rejected as containing no changes.
+
 ## Remaining verification
 
 - New-profile creation and unpublishing were not tested on the existing public
@@ -40,10 +75,6 @@ The volume's file contents were not inspected directly.
 - Token expiry, automatic refresh and sign-out/revocation were not exercised
   in this live cycle.
 - Codex and Claude Code were not install-tested in this cycle.
-- The service advertises MCP `2025-03-26` while rejecting batches. That
-  revision requires receiving batches.
-  [Issue #7](https://github.com/zhiganov/itfti-server/issues/7) remains open;
-  successful individual requests do not settle protocol conformance.
 - First-week Railway usage and cost have not yet been recorded.
 
 The existing fictional tests cover additional confirmation, conflict,
