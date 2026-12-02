@@ -1,15 +1,16 @@
 import { COLLECTION } from '../rules/config.js';
 import { boundedFetch } from '../rules/transport.js';
 import { suppressedDids } from '../rules/moderation.js';
+import { InvalidProfileError } from '../atproto/identity.js';
 
 const PAGE_LIMIT = 1000;
 const MAX_PAGES = 100;
 const CONCURRENCY = 5;
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
-// Lists every account with a profile record from the relay, re-reads each one,
-// and drops index entries the relay no longer lists. It repairs anything the
-// Jetstream stream missed.
+// Lists accounts from the relay and re-reads both listed and missing profiles.
+// Confirmed missing/invalid records are removed; failed reads retain the relay's
+// bulk-removal safeguard. It repairs anything the Jetstream stream missed.
 export function createBackfill({
   profileIndex,
   readProfile,
@@ -46,21 +47,44 @@ export function createBackfill({
     return { dids, complete: false };
   }
 
-  async function refresh(did) {
+  async function refresh(did, { maxVersion } = {}) {
+    if (maxVersion !== undefined && profileIndex.version(did) > maxVersion) return null;
     if (suppressed.has(did)) {
       profileIndex.remove(did);
-      return;
+      return null;
     }
     const before = profileIndex.version(did);
     try {
       const found = await readProfile(did);
       // Jetstream may have changed this DID while we were reading: its result is newer.
-      if (profileIndex.version(did) !== before) return;
+      if (profileIndex.version(did) !== before) return null;
       if (found) profileIndex.upsert(found);
       else profileIndex.remove(did);
     } catch (err) {
+      if (profileIndex.version(did) !== before) return null;
+      if (err instanceof InvalidProfileError) {
+        profileIndex.remove(did);
+        logger.warn(`Backfill removed an invalid profile for ${did}`);
+        return null;
+      }
       logger.error(`Backfill could not read the profile for ${did}: ${err.message}`);
+      return { did, version: before };
     }
+    return null;
+  }
+
+  async function refreshAll(dids, options) {
+    const queue = [...dids];
+    const unverified = [];
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
+        while (queue.length) {
+          const result = await refresh(queue.shift(), options);
+          if (result) unverified.push(result);
+        }
+      }),
+    );
+    return unverified;
   }
 
   async function run() {
@@ -78,23 +102,26 @@ export function createBackfill({
       if (!listing.complete) {
         logger.error(`Backfill stopped after ${MAX_PAGES} pages without reaching the end of the listing. Nothing was removed.`);
       }
-      const queue = [...new Set(listing.dids)];
-      await Promise.all(
-        Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-          while (queue.length) await refresh(queue.shift());
-        }),
-      );
+      await refreshAll(new Set(listing.dids));
       if (listing.complete) {
         const listed = new Set(listing.dids);
-        const indexed = profileIndex.dids();
         // Skip DIDs changed since the run began: the listing is older than they are.
-        const stale = indexed.filter((did) => !listed.has(did) && profileIndex.version(did) <= startSeq);
-        if (indexed.length && (!listed.size || stale.length > indexed.length / 2)) {
+        const stale = profileIndex.dids().filter((did) => !listed.has(did) && profileIndex.version(did) <= startSeq);
+        // The PDS is authoritative even when the relay omits an account. Confirmed
+        // deletions/invalid records bypass the relay's bulk-removal safety limit.
+        const failed = await refreshAll(stale, { maxVersion: startSeq });
+        // A later event may have landed while a different missing DID was read.
+        const unverified = failed.filter(({ did, version }) => profileIndex.version(did) === version);
+        const indexed = profileIndex.dids();
+        // Keep the existing conservative relay fallback only for failed source reads.
+        if (unverified.length && (!listed.size || unverified.length > indexed.length / 2)) {
           logger.error(
-            `Backfill refused to remove ${stale.length} of ${indexed.length} indexed profiles (relay listed ${listed.size}). Nothing was removed.`,
+            `Backfill refused to remove ${unverified.length} of ${indexed.length} indexed profiles without a confirmed source read (relay listed ${listed.size}).`,
           );
         } else {
-          for (const did of stale) profileIndex.remove(did);
+          for (const { did, version } of unverified) {
+            if (profileIndex.version(did) === version) profileIndex.remove(did);
+          }
         }
       }
     } finally {

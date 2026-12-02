@@ -1,11 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeRecord } from '../src/rules/profile.js';
-import { createIdentity, guardFetcher, isBlockedAddress } from '../src/atproto/identity.js';
+import { createIdentity, guardFetcher, InvalidProfileError, isBlockedAddress } from '../src/atproto/identity.js';
 import { did } from './helpers.js';
 
 const ALICE = did('a');
 const PDS = 'https://pds.example.test';
+const PROFILE_URI = `at://${ALICE}/org.itfti.profile/self`;
+const CID = 'bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const SOURCE = `${PDS}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(ALICE)}&collection=org.itfti.profile&rkey=self`;
 
 const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
 const ident = (opts) => createIdentity({ lookup: publicLookup, ...opts });
@@ -14,9 +17,9 @@ const json = (status, body) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 // A fetcher that answers like plc.directory, a PDS and the Bluesky appview.
-function fakeFetcher({ record, identityStatus = 200, calls = [] } = {}) {
-  const fetcher = async (url) => {
-    calls.push(String(url));
+function fakeFetcher({ record, identityStatus = 200, calls = [], pdsReply } = {}) {
+  const fetcher = async (url, init) => {
+    calls.push([String(url), init]);
     const u = new URL(url);
     if (u.host === 'plc.directory') {
       return json(200, {
@@ -26,8 +29,9 @@ function fakeFetcher({ record, identityStatus = 200, calls = [] } = {}) {
       });
     }
     if (u.host === 'pds.example.test') {
+      if (pdsReply) return pdsReply();
       if (!record) return json(400, { error: 'RecordNotFound' });
-      return json(200, { uri: `at://${ALICE}/org.itfti.profile/self`, cid: 'bafy-cid', value: record });
+      return json(200, { uri: PROFILE_URI, cid: CID, value: record });
     }
     if (u.pathname.endsWith('com.atproto.identity.resolveHandle')) return json(200, { did: ALICE });
     if (u.pathname.endsWith('app.bsky.actor.getProfile')) {
@@ -49,19 +53,23 @@ test('resolveActor passes a DID through and resolves a handle', async () => {
 
 test('readProfile returns the validated record with handle and cid', async () => {
   const record = validRecord();
-  const { readProfile } = ident({ fetcher: fakeFetcher({ record }) });
+  const calls = [];
+  const { readProfile } = ident({ fetcher: fakeFetcher({ record, calls }) });
   const found = await readProfile(ALICE);
   assert.equal(found.did, ALICE);
   assert.equal(found.handle, 'alice.example.test');
-  assert.equal(found.cid, 'bafy-cid');
+  assert.equal(found.cid, CID);
   assert.equal(found.record.summary, 'Fictional repair work.');
-  assert.match(found.source, /^https:\/\/pds\.example\.test\/xrpc\/com\.atproto\.repo\.getRecord/);
+  assert.equal(found.source, SOURCE);
+  assert.deepEqual(calls[1], [SOURCE, { cache: 'no-store', credentials: 'omit', redirect: 'error' }]);
 });
 
-test('readProfile returns null when the account has no record', async () => {
-  const { readProfile } = ident({ fetcher: fakeFetcher({ record: null }) });
-  assert.equal(await readProfile(ALICE), null);
-});
+for (const status of [400, 404]) {
+  test(`readProfile returns null on a ${status} RecordNotFound`, async () => {
+    const { readProfile } = ident({ fetcher: fakeFetcher({ pdsReply: () => json(status, { error: 'RecordNotFound' }) }) });
+    assert.equal(await readProfile(ALICE), null);
+  });
+}
 
 test('a missing Bluesky profile falls back to the DID as the handle', async () => {
   const { readProfile } = ident({ fetcher: fakeFetcher({ record: validRecord(), identityStatus: 400 }) });
@@ -70,10 +78,45 @@ test('a missing Bluesky profile falls back to the DID as the handle', async () =
   assert.equal(found.record.summary, 'Fictional repair work.');
 });
 
-test('an invalid record is rejected, not indexed', async () => {
+test('a canonical PDS reply with a valid CID and an invalid profile raises InvalidProfileError', async () => {
   const bad = { ...validRecord(), summary: 42 };
-  const { readProfile } = ident({ fetcher: fakeFetcher({ record: bad }) });
-  await assert.rejects(() => readProfile(ALICE));
+  const { readProfile, readTarget } = ident({ fetcher: fakeFetcher({ record: bad }) });
+  const expected = new InvalidProfileError();
+  assert.equal(expected.name, 'InvalidProfileError');
+  assert.equal(expected.message, 'The published impact profile is invalid.');
+  assert.equal(expected.cause, undefined);
+  const isInvalid = (err) => err instanceof InvalidProfileError &&
+    err.name === expected.name && err.message === expected.message && err.cause instanceof Error;
+  await assert.rejects(() => readProfile(ALICE), isInvalid);
+  await assert.rejects(() => readTarget(ALICE), isInvalid);
+});
+
+const isOrdinaryError = (err) => err instanceof Error && !(err instanceof InvalidProfileError);
+
+for (const [label, pdsReply] of [
+  ['network failure', () => { throw new Error('fictional network failure'); }],
+  ['HTTP failure', () => json(500, { uri: PROFILE_URI, cid: CID, value: {} })],
+  ['HTTP 404 without RecordNotFound', () => json(404, {})],
+  ['invalid JSON', () => new Response('not json', { status: 200 })],
+  ['wrong URI', () => json(200, { uri: `${PROFILE_URI}-other`, cid: CID, value: {} })],
+  ['malformed CID with invalid record', () => json(200, { uri: PROFILE_URI, cid: 'bafy-cid', value: {} })],
+  ['malformed CID with valid record', () => json(200, { uri: PROFILE_URI, cid: 'bafy', value: validRecord() })],
+  ['missing value', () => json(200, { uri: PROFILE_URI, cid: CID })],
+]) {
+  test(`readProfile reports an ordinary read error on ${label}`, async () => {
+    const { readProfile } = ident({ fetcher: fakeFetcher({ pdsReply }) });
+    await assert.rejects(() => readProfile(ALICE), isOrdinaryError);
+  });
+}
+
+test('a mismatched DID document is an ordinary read error before any PDS lookup', async () => {
+  const { readProfile } = ident({
+    fetcher: async (url) => {
+      assert.equal(new URL(url).origin, 'https://plc.directory');
+      return json(200, { id: did('b') });
+    },
+  });
+  await assert.rejects(() => readProfile(ALICE), (err) => isOrdinaryError(err) && /could not be verified/.test(err.message));
 });
 
 test('guard: refuses http, IP literals and hosts resolving to private addresses', async () => {
@@ -125,8 +168,13 @@ test('isBlockedAddress covers every private range', () => {
 
 test('readTarget names the account server even when there is no record', async () => {
   const id = ident({ fetcher: fakeFetcher({}) });
-  const t = await id.readTarget(ALICE);
-  assert.equal(t.record, null);
-  assert.equal(t.cid, null);
-  assert.equal(new URL(t.source).origin, PDS);
+  assert.deepEqual(await id.readTarget(ALICE), { record: null, cid: null, source: SOURCE });
+});
+
+test('readTarget returns the record, CID and source without looking up the handle', async () => {
+  const record = validRecord();
+  const calls = [];
+  const id = ident({ fetcher: fakeFetcher({ record, calls }) });
+  assert.deepEqual(await id.readTarget(ALICE), { record, cid: CID, source: SOURCE });
+  assert.equal(calls.length, 2);
 });

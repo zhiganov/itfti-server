@@ -120,9 +120,17 @@ The Cloudflare record for `mcp.itfti.org` must be DNS-only (grey cloud), not pro
 
 Limits per client address: `POST /mcp` allows 60 requests a minute without a valid token and 240 with one. Client registration allows 30 an hour, the authorize and consent steps 120 an hour, and browser sign-in 30 an hour.
 
+## Index updates
+
+The index follows profile changes from Jetstream and re-checks profiles at start-up and every six hours. The re-check reads profiles from their own account servers, including profiles the relay no longer lists. A confirmed missing or invalid record is removed even if it is the last indexed profile. A transient read failure is not treated as an invalid record.
+
+The Jetstream connection sends a WebSocket ping every 30 seconds after the previous matching pong and waits up to 10 seconds for a matching reply. A quiet connection that replies stays open. A missed reply or a connection that does not open within 10 seconds is logged, terminated and reconnected with backoff from the saved stream position.
+
+For profiles omitted by the relay that cannot be read, the existing safeguard still refuses removal if the relay list is empty or the unchecked profiles make up more than half the remaining index. An incomplete relay listing never triggers removal based on omission.
+
 ## Hiding a profile
 
-The server can hide a DID without touching the person's account. A hidden DID is not added to the index, not listed and not served by the API, and `profile_get` answers as if it had no profile. If the profile was saved before it was hidden, that copy stays in `profiles.json` until the profile changes or a re-check removes it. Re-checks run at start-up and every six hours, but can remove nothing if the relay cannot be reached. A copy can also stay if the relay no longer lists the account and the limit on bulk removals applies.
+The server can hide a DID without touching the person's account. A hidden DID is not added to the index, not listed and not served by the API, and `profile_get` answers as if it had no profile. If the profile was saved before it was hidden, that copy stays in `profiles.json` until the profile changes or a re-check removes it. Re-checks can remove nothing if the relay cannot be reached.
 
 1. Add the DID to `suppressedDids` in `app/src/moderation.js` in [itfti-website](https://github.com/zhiganov/itfti-website). Do this only after the takedown request has been reviewed.
 2. Here, run `node scripts/sync-rules.mjs <full commit sha of that change>`. It copies the rules byte for byte and records the commit in `src/rules/SOURCE.json`. Do not edit `src/rules` or `src/lexicons` by hand.
