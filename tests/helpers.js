@@ -1,6 +1,11 @@
 // Shared fakes for the index tests. Every DID here is fictional.
 export const did = (letter) => `did:plc:${letter.repeat(24)}`;
 
+export const MCP_HEADERS = Object.freeze({
+  'mcp-protocol-version': '2025-11-25',
+  accept: 'application/json, text/event-stream',
+});
+
 export function stubLogger() {
   const logs = { info: [], warn: [], error: [], log: [] };
   const mk = (k) => (...a) => logs[k].push(a.join(' '));

@@ -12,7 +12,7 @@
  */
 export function bearerFrom(req) {
   const header = req?.headers?.authorization;
-  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
+  if (typeof header !== 'string' || !/^Bearer /i.test(header)) return null;
   const token = header.slice('Bearer '.length).trim();
   return token || null;
 }

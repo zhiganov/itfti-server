@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/index.js';
-import { did, listen, stubLogger } from './helpers.js';
+import { did, listen, stubLogger, MCP_HEADERS } from './helpers.js';
 
 const alice = did('a');
 const profile = { did: alice, handle: 'alice.example.test', record: { $type: 'org.itfti.profile', summary: 'Repair guides' }, cid: 'cid-a', source: 'pds' };
 
-function fakes({ verifyMcpToken = async () => null, tools, suppressed, rateLimits } = {}) {
+function fakes({ verifyMcpToken = async () => null, tools, suppressed, rateLimits, publicBaseUrl = 'https://mcp.example.test' } = {}) {
   const logger = stubLogger();
   const calls = { search: [], read: [] };
   const identity = {
@@ -38,7 +38,7 @@ function fakes({ verifyMcpToken = async () => null, tools, suppressed, rateLimit
     get: () => null,
   };
   const auth = { router: (req, res, next) => next(), verifyMcpToken };
-  const app = createApp({ identity, profileIndex, auth, publicBaseUrl: 'https://mcp.example.test', logger, tools, suppressed, rateLimits });
+  const app = createApp({ identity, profileIndex, auth, publicBaseUrl, logger, tools, suppressed, rateLimits });
   return { app, logger, calls, identity };
 }
 
@@ -54,7 +54,7 @@ async function withServer(app, fn) {
 const rpc = (base, body, headers = {}) =>
   fetch(`${base}/mcp`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
+    headers: { 'content-type': 'application/json', ...MCP_HEADERS, ...headers },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
 const call = (base, name, args, headers) =>
@@ -65,9 +65,129 @@ test('initialize returns protocol version, tools capability and server info', as
   const { app } = fakes();
   await withServer(app, async (base) => {
     const j = await (await rpc(base, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).json();
-    assert.equal(j.result.protocolVersion, '2025-03-26');
+    assert.equal(j.result.protocolVersion, '2025-11-25');
     assert.deepEqual(j.result.capabilities, { tools: {} });
     assert.equal(j.result.serverInfo.name, 'itfti');
+  });
+});
+
+test('initialization without a version header negotiates 2025-11-25 rather than claiming batch support', async () => {
+  const { app } = fakes();
+  await withServer(app, async (base) => {
+    const res = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: MCP_HEADERS.accept },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 'init', method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fictional-client', version: '1' } },
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).result.protocolVersion, '2025-11-25');
+  });
+});
+
+test('subsequent requests require the supported protocol header, including notifications', async () => {
+  const { app, logger } = fakes();
+  await withServer(app, async (base) => {
+    for (const version of [undefined, '', '2025-03-26', '2025-06-18', '2026-07-28', 'not-a-version']) {
+      for (const body of [
+        { jsonrpc: '2.0', id: 7, method: 'tools/list' },
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+      ]) {
+        const headers = { 'content-type': 'application/json', accept: MCP_HEADERS.accept };
+        if (version !== undefined) headers['MCP-Protocol-Version'] = version;
+        const res = await fetch(`${base}/mcp`, { method: 'POST', headers, body: JSON.stringify(body) });
+        assert.equal(res.status, 400, String(version));
+        const error = await res.json();
+        assert.equal(error.error.code, -32600);
+        assert.equal(error.id, body.id ?? null);
+        assert.match(error.error.message, /2025-11-25/);
+      }
+    }
+    for (const method of ['GET', 'DELETE']) {
+      assert.equal((await fetch(`${base}/mcp`, { method })).status, 400);
+      assert.equal((await fetch(`${base}/mcp`, { method, headers: { 'MCP-Protocol-Version': '2025-03-26' } })).status, 400);
+    }
+    assert.deepEqual(logger.logs.info, [], 'version failures are never dispatched');
+  });
+});
+
+test('the MCP endpoint rejects invalid supplied Origins on every method and permits native requests', async () => {
+  let verified = 0;
+  const { app, logger } = fakes({ verifyMcpToken: async () => { verified++; return { did: alice, clientId: 'c' }; } });
+  await withServer(app, async (base) => {
+    for (const origin of ['https://evil.example.test', 'null', 'https://mcp.example.test.evil.test', 'https://mcp.example.test/path', 'https://user@mcp.example.test']) {
+      for (const method of ['GET', 'DELETE', 'POST']) {
+        const res = await fetch(`${base}/mcp`, {
+          method,
+          headers: { ...MCP_HEADERS, 'content-type': 'application/json', origin, authorization: 'Bearer good' },
+          ...(method === 'POST' ? { body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) } : {}),
+        });
+        assert.equal(res.status, 403, `${method} ${origin}`);
+        assert.equal((await res.json()).error.message, 'Origin not allowed');
+      }
+    }
+    assert.equal(verified, 0, 'invalid Origins are refused before token verification');
+    assert.deepEqual(logger.logs.info, []);
+    for (const headers of [{}, { origin: 'https://mcp.example.test' }]) {
+      const res = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, headers);
+      assert.equal(res.status, 200);
+    }
+  });
+});
+
+test('a bad public URL leaves native public reads available but fails closed for a supplied Origin', async () => {
+  const { app } = fakes({ publicBaseUrl: 'not-a-url' });
+  await withServer(app, async (base) => {
+    const body = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+    assert.equal((await rpc(base, body)).status, 200);
+    assert.equal((await rpc(base, body, { origin: 'https://mcp.example.test' })).status, 403);
+    assert.equal((await rpc(base, body, { origin: 'not-a-url' })).status, 403);
+  });
+});
+
+test('ping responds with an empty result without reading profiles', async () => {
+  const { app, calls } = fakes();
+  await withServer(app, async (base) => {
+    const res = await rpc(base, { jsonrpc: '2.0', id: 'ping-1', method: 'ping' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { jsonrpc: '2.0', id: 'ping-1', result: {} });
+    assert.deepEqual(calls, { search: [], read: [] });
+  });
+});
+
+test('batches, invalid request IDs and notifications with IDs are refused without running tools', async () => {
+  let ran = 0;
+  const tools = [{
+    name: 'spy', description: 'x', inputSchema: { type: 'object', properties: {} }, annotations: {},
+    requiresAuth: false, handler: async () => { ran++; return 'ran'; },
+  }];
+  const { app } = fakes({ tools });
+  await withServer(app, async (base) => {
+    const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'spy', arguments: {} } };
+    for (const body of [[], [request], [request, { ...request, id: 2 }]]) {
+      const res = await rpc(base, body);
+      assert.equal(res.status, 400);
+      const error = await res.json();
+      assert.equal(Array.isArray(error), false);
+      assert.equal(error.error.code, -32600);
+    }
+    for (const id of [null, true, {}, [], 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const res = await rpc(base, { ...request, id });
+      assert.equal(res.status, 400);
+      assert.equal((await res.json()).id, null);
+    }
+    const notification = await rpc(base, { jsonrpc: '2.0', id: 7, method: 'notifications/cancelled' });
+    assert.equal(notification.status, 400);
+    assert.equal((await notification.json()).error.code, -32600);
+    assert.equal(ran, 0);
+    for (const id of [0, 'request-1']) {
+      const res = await rpc(base, { ...request, id });
+      assert.equal(res.status, 200);
+      assert.equal((await res.json()).id, id);
+    }
+    assert.equal(ran, 2);
   });
 });
 
@@ -153,23 +273,67 @@ test('GET and DELETE /mcp return 405', async () => {
   const { app } = fakes();
   await withServer(app, async (base) => {
     for (const method of ['GET', 'DELETE']) {
-      const res = await fetch(`${base}/mcp`, { method });
+      const res = await fetch(`${base}/mcp`, { method, headers: MCP_HEADERS });
       assert.equal(res.status, 405);
       assert.match(res.headers.get('allow'), /POST/);
     }
   });
 });
 
-test('an invalid bearer still gets read-tool results', async () => {
-  const { app } = fakes();
+test('an invalid bearer gets 401 instead of silently becoming an anonymous reader', async () => {
+  const { app, calls } = fakes();
   await withServer(app, async (base) => {
     const res = await rpc(
       base,
       { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'profile_get', arguments: { actor: alice } } },
       { authorization: 'Bearer junk' },
     );
-    assert.equal(res.status, 200);
-    assert.deepEqual(payload(await res.json()), profile);
+    assert.equal(res.status, 401);
+    assert.match(res.headers.get('www-authenticate'), /resource_metadata="https:\/\/mcp\.example\.test\/\.well-known\/oauth-protected-resource"/);
+    assert.match(res.headers.get('www-authenticate'), /error="invalid_token"/);
+    assert.equal((await res.json()).error.code, -32001);
+    assert.deepEqual(calls.read, []);
+  });
+});
+
+test('bad credentials never run tools or hide behind notifications, while valid bearer schemes are case insensitive', async () => {
+  const ran = [];
+  const tools = [{
+    name: 'private', description: 'x', inputSchema: { type: 'object', properties: {} }, annotations: {},
+    requiresAuth: true, handler: async (args, ctx) => { ran.push(ctx.did); return { did: ctx.did }; },
+  }];
+  const { app, logger } = fakes({
+    tools,
+    verifyMcpToken: async (token) => {
+      if (token === 'broken') throw new Error('private verifier details');
+      return token === 'good' ? { did: alice, clientId: 'c' } : null;
+    },
+  });
+  await withServer(app, async (base) => {
+    for (const authorization of ['', 'Basic not-a-bearer', 'Bearer ', 'Bearer tok-expired-secret-123', 'Bearer broken']) {
+      for (const body of [
+        { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'private', arguments: {} } },
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+      ]) {
+        const res = await rpc(base, body, { authorization });
+        assert.equal(res.status, 401);
+        assert.match(res.headers.get('www-authenticate'), /error="invalid_token"/);
+        const text = await res.text();
+        assert.deepEqual(JSON.parse(text).error, { code: -32001, message: 'Invalid or expired access token' });
+        assert.doesNotMatch(text, /private verifier details|not-a-bearer|tok-expired-secret-123|broken/);
+      }
+    }
+    assert.deepEqual(ran, []);
+    assert.deepEqual(logger.logs.info, []);
+    const anonymous = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    assert.equal(anonymous.status, 200, 'no credential still permits public discovery');
+    for (const scheme of ['bearer', 'BEARER', 'bEaReR']) {
+      const res = await rpc(base, {
+        jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'private', arguments: {} },
+      }, { authorization: `${scheme} good` });
+      assert.equal(res.status, 200);
+    }
+    assert.deepEqual(ran, [alice, alice, alice]);
   });
 });
 
@@ -215,7 +379,10 @@ test('a tool that requires auth: 401 with WWW-Authenticate when unauthenticated,
     for (const headers of [{}, { authorization: 'Bearer bad' }]) {
       const res = await rpc(base, body, headers);
       assert.equal(res.status, 401);
-      assert.equal(res.headers.get('www-authenticate'), 'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource"');
+      assert.equal(
+        res.headers.get('www-authenticate'),
+        'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource"' + (headers.authorization ? ', error="invalid_token"' : ''),
+      );
     }
     const ok = await rpc(base, body, { authorization: 'Bearer good' });
     assert.equal(ok.status, 200);
@@ -244,7 +411,6 @@ test('notifications get 202 with no body and run nothing', async () => {
     const cases = [
       { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } },
       { jsonrpc: '2.0', method: 'notifications/anything-else' },
-      { jsonrpc: '2.0', id: 7, method: 'notifications/cancelled' }, // the prefix alone makes it a notification
       { jsonrpc: '2.0', method: 'tools/call', params: { name: 'spy', arguments: {} } }, // no id: nothing to answer
       { jsonrpc: '2.0', method: 'tools/list' },
       { jsonrpc: '2.0', method: 'initialize', params: {} },
