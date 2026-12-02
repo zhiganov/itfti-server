@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBackfill } from '../src/index/backfill.js';
 import { createProfileIndex } from '../src/index/profileIndex.js';
+import { InvalidProfileError } from '../src/atproto/identity.js';
 import { did, entry, fakeStore, stubLogger } from './helpers.js';
 
 const RELAY = 'https://relay.example.test';
@@ -108,6 +109,21 @@ test('a failed read keeps the existing entry and does not count as removal', asy
   assert.equal(logger.logs.error.length, 1);
 });
 
+test('a confirmed invalid listed record is removed while a network error keeps the old entry', async () => {
+  const { index, backfill, logger } = setup({
+    pages: () => ({ repos: ['a', 'b'] }),
+    profiles: { a: new InvalidProfileError(), b: new Error('pds unavailable') },
+  });
+  index.upsert(entry('a'));
+  index.upsert(entry('b', { summary: 'Keep until the source can be checked' }));
+  await backfill.run();
+  assert.equal(index.get(did('a')), null);
+  assert.equal(index.get(did('b')).record.summary, 'Keep until the source can be checked');
+  assert.equal(logger.logs.warn.length, 1);
+  assert.match(logger.logs.warn[0], /removed an invalid profile/);
+  assert.equal(logger.logs.error.length, 1);
+});
+
 test('a suppressed DID is not read, not indexed, and dropped if already indexed', async () => {
   const suppressed = new Set();
   const { index, backfill, reads } = setup({
@@ -167,7 +183,7 @@ test('overlapping runs are skipped', async () => {
 });
 
 // Holds a read open so a Jetstream-style change can land while the backfill waits.
-function raceSetup(listing) {
+function raceSetup(listing, { result = entry('a', { summary: 'Stale snapshot' }), error } = {}) {
   const index = createProfileIndex({ store: fakeStore(), suppressed: new Set() });
   const logger = stubLogger();
   let release;
@@ -176,7 +192,12 @@ function raceSetup(listing) {
   const started = new Promise((r) => { markStarted = r; });
   const backfill = createBackfill({
     profileIndex: index,
-    readProfile: async () => { markStarted(); await gate; return entry('a', { summary: 'Stale snapshot' }); },
+    readProfile: async () => {
+      markStarted();
+      await gate;
+      if (error) throw error;
+      return result;
+    },
     fetcher: async () => json({ repos: listing.map((l) => ({ did: did(l) })) }),
     relayUrl: RELAY,
     logger,
@@ -215,6 +236,40 @@ test('a profile added by Jetstream after the listing is not removed as stale', a
   assert.ok(index.get(did('n')));
 });
 
+test('an invalid read that finishes after a newer update cannot remove that update', async () => {
+  const { index, backfill, release, started, logger } = raceSetup(['a'], { error: new InvalidProfileError() });
+  index.upsert(entry('a', { summary: 'Before' }));
+  const run = backfill.run();
+  await started;
+  index.upsert(entry('a', { summary: 'Fresh from Jetstream' }));
+  release();
+  await run;
+  assert.equal(index.get(did('a')).record.summary, 'Fresh from Jetstream');
+  assert.deepEqual(logger.logs.warn, []);
+});
+
+test('a missing profile source read cannot erase a newer update', async () => {
+  const { index, backfill, release, started } = raceSetup([], { result: null });
+  index.upsert(entry('a', { summary: 'Before' }));
+  const run = backfill.run();
+  await started;
+  index.upsert(entry('a', { summary: 'New since the source read began' }));
+  release();
+  await run;
+  assert.equal(index.get(did('a')).record.summary, 'New since the source read began');
+});
+
+test('a missing profile source read cannot resurrect a concurrent deletion', async () => {
+  const { index, backfill, release, started } = raceSetup([]);
+  index.upsert(entry('a'));
+  const run = backfill.run();
+  await started;
+  index.remove(did('a'));
+  release();
+  await run;
+  assert.equal(index.get(did('a')), null);
+});
+
 test('an empty page that still has a cursor is an error and removes nothing', async () => {
   const { index, backfill, logger } = setup({ pages: () => ({ repos: [], cursor: 5 }) });
   index.upsert(entry('z'));
@@ -223,21 +278,172 @@ test('an empty page that still has a cursor is an error and removes nothing', as
   assert.match(logger.logs.error.join('\n'), /empty page/);
 });
 
-test('an empty complete listing does not wipe a non-empty index', async () => {
-  const { index, backfill, logger } = setup({ pages: () => ({ repos: [] }) });
+test('an empty complete listing keeps entries whose source cannot be checked', async () => {
+  const { index, backfill, logger } = setup({
+    pages: () => ({ repos: [] }),
+    profiles: { z: new Error('pds unavailable') },
+  });
   index.upsert(entry('z'));
   await backfill.run();
   assert.ok(index.get(did('z')));
   assert.match(logger.logs.error.join('\n'), /refused to remove/);
 });
 
-test('a listing that would remove more than half the index removes nothing', async () => {
+test('a listing cannot remove more than half the index without confirmed source reads', async () => {
   const { index, backfill, logger } = setup({
     pages: () => ({ repos: ['a'] }),
-    profiles: { a: 'Alpha work' },
+    profiles: {
+      a: 'Alpha work',
+      b: new Error('pds unavailable'),
+      c: new Error('pds unavailable'),
+      d: new Error('pds unavailable'),
+    },
   });
   for (const l of ['b', 'c', 'd']) index.upsert(entry(l));
   await backfill.run();
   assert.deepEqual(index.dids().sort(), [did('a'), did('b'), did('c'), did('d')]);
   assert.match(logger.logs.error.join('\n'), /refused to remove 3 of 4/);
+});
+
+test('the last profile is removed when an empty relay listing is confirmed at its PDS', async () => {
+  const { index, backfill, reads, logger } = setup({ pages: () => ({ repos: [] }) });
+  index.upsert(entry('z'));
+  await backfill.run();
+  assert.deepEqual(reads, [did('z')]);
+  assert.deepEqual(index.dids(), []);
+  assert.doesNotMatch(logger.logs.error.join('\n'), /refused to remove/);
+});
+
+test('a bad empty relay listing does not remove a profile that still exists at its PDS', async () => {
+  const { index, backfill, reads } = setup({
+    pages: () => ({ repos: [] }),
+    profiles: { z: 'Current source record' },
+  });
+  index.upsert(entry('z', { summary: 'Old cached record' }));
+  await backfill.run();
+  assert.deepEqual(reads, [did('z')]);
+  assert.equal(index.get(did('z')).record.summary, 'Current source record');
+});
+
+test('confirmed source removals are applied even when they exceed half the index', async () => {
+  const { index, backfill, reads, logger } = setup({
+    pages: () => ({ repos: ['a'] }),
+    profiles: { a: 'Alpha work' },
+  });
+  for (const l of ['a', 'b', 'c']) index.upsert(entry(l));
+  await backfill.run();
+  assert.deepEqual(reads.sort(), [did('a'), did('b'), did('c')]);
+  assert.deepEqual(index.dids(), [did('a')]);
+  assert.doesNotMatch(logger.logs.error.join('\n'), /refused to remove/);
+});
+
+test('an invalid missing source record is removed even when it is the only indexed profile', async () => {
+  const { index, backfill } = setup({
+    pages: () => ({ repos: [] }),
+    profiles: { z: new InvalidProfileError() },
+  });
+  index.upsert(entry('z'));
+  await backfill.run();
+  assert.deepEqual(index.dids(), []);
+});
+
+test('the existing small relay-removal fallback applies only after failed source reads', async () => {
+  const { index, backfill, reads, logger } = setup({
+    pages: () => ({ repos: ['a', 'b'] }),
+    profiles: { a: 'Alpha work', b: 'Beta work', z: new Error('pds unavailable') },
+  });
+  for (const l of ['a', 'b', 'z']) index.upsert(entry(l));
+  await backfill.run();
+  assert.ok(reads.includes(did('z')), 'relay absence alone is no longer the first removal decision');
+  assert.equal(index.get(did('z')), null);
+  assert.deepEqual(index.dids().sort(), [did('a'), did('b')]);
+  assert.doesNotMatch(logger.logs.error.join('\n'), /refused to remove/);
+});
+
+test('a failed source read cannot fall back to removing a profile updated while another read waits', async () => {
+  const index = createProfileIndex({ store: fakeStore(), suppressed: new Set() });
+  for (const l of ['a', 'b', 'c']) index.upsert(entry(l));
+  let release;
+  let markStarted;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  const backfill = createBackfill({
+    profileIndex: index,
+    fetcher: fakeRelay(() => ({ repos: ['a'] })),
+    readProfile: async (d) => {
+      if (d === did('a')) return entry('a');
+      if (d === did('b')) throw new Error('pds unavailable');
+      markStarted();
+      await gate;
+      return null;
+    },
+    relayUrl: RELAY,
+    logger: stubLogger(),
+  });
+  const run = backfill.run();
+  await started;
+  await new Promise((resolve) => setImmediate(resolve));
+  index.upsert(entry('b', { summary: 'Newer than the failed read' }));
+  release();
+  await run;
+  assert.equal(index.get(did('b')).record.summary, 'Newer than the failed read');
+  assert.equal(index.get(did('c')), null);
+});
+
+test('missing-profile confirmation keeps the existing five-read concurrency limit', async () => {
+  const index = createProfileIndex({ store: fakeStore(), suppressed: new Set() });
+  for (const l of 'abcdefgh') index.upsert(entry(l));
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let active = 0;
+  let peak = 0;
+  const backfill = createBackfill({
+    profileIndex: index,
+    fetcher: fakeRelay(() => ({ repos: [] })),
+    readProfile: async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await gate;
+      active--;
+      return null;
+    },
+    relayUrl: RELAY,
+    logger: stubLogger(),
+  });
+  const run = backfill.run();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(peak, 5);
+  release();
+  await run;
+  assert.equal(active, 0);
+  assert.equal(peak, 5);
+  assert.deepEqual(index.dids(), []);
+});
+
+test('a missing profile updated before its queued confirmation is skipped', async () => {
+  const index = createProfileIndex({ store: fakeStore(), suppressed: new Set() });
+  for (const l of 'abcdef') index.upsert(entry(l));
+  const reads = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const backfill = createBackfill({
+    profileIndex: index,
+    fetcher: fakeRelay(() => ({ repos: [] })),
+    readProfile: async (d) => {
+      reads.push(d);
+      await gate;
+      return null;
+    },
+    relayUrl: RELAY,
+    logger: stubLogger(),
+  });
+  const run = backfill.run();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads.length, 5);
+  index.upsert(entry('f', { summary: 'New while other confirmations waited' }));
+  release();
+  await run;
+  assert.ok(!reads.includes(did('f')));
+  assert.deepEqual(index.dids(), [did('f')]);
+  assert.equal(index.get(did('f')).record.summary, 'New while other confirmations waited');
 });

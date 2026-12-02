@@ -1,8 +1,14 @@
+import { randomBytes } from 'node:crypto';
+import WebSocket from 'ws';
+import { InvalidProfileError } from '../atproto/identity.js';
 import { COLLECTION, RECORD_KEY } from '../rules/config.js';
 import { suppressedDids } from '../rules/moderation.js';
 
 const MIN_DELAY_MS = 1000;
 const MAX_DELAY_MS = 60_000;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const PING_INTERVAL_MS = 30_000;
+const PONG_TIMEOUT_MS = 10_000;
 
 // The resume point for the stream, saved with the index.
 export function createCursorStore(store) {
@@ -30,12 +36,16 @@ export function createProfileEventHandler({ profileIndex, readProfile, suppresse
       profileIndex.remove(did);
       return;
     }
+    const before = profileIndex.version(did);
     try {
       const found = await readProfile(did);
       if (found) profileIndex.upsert(found);
       else profileIndex.remove(did);
     } catch (err) {
-      // Keep what we have; the next backfill catches anything missed.
+      // Only a confirmed invalid record can evict the entry on a read failure.
+      if (err instanceof InvalidProfileError && profileIndex.version(did) === before) {
+        profileIndex.remove(did);
+      }
       logger.error(`Could not read the profile for ${did}: ${err.message}`);
     }
   };
@@ -47,11 +57,11 @@ export function createJetstream({
   url,
   cursorStore,
   onEvent,
-  WebSocketImpl = globalThis.WebSocket,
+  WebSocketImpl = WebSocket,
   timers = { setTimeout, clearTimeout },
   logger = console,
 }) {
-  let ws = null;
+  let active = null;
   let stopped = true;
   let retry = null;
   let delay = MIN_DELAY_MS;
@@ -80,43 +90,96 @@ export function createJetstream({
     if (Number.isFinite(msg?.time_us)) cursorStore.set(msg.time_us);
   }
 
+  function setTimer(fn, ms) {
+    const timer = timers.setTimeout(fn, ms);
+    timer?.unref?.();
+    return timer;
+  }
+
   function scheduleReconnect() {
-    if (stopped || retry) return;
-    retry = timers.setTimeout(() => {
+    if (stopped || retry !== null) return;
+    retry = setTimer(() => {
       retry = null;
       connect();
     }, delay);
-    retry?.unref?.();
     delay = Math.min(delay * 2, MAX_DELAY_MS);
+  }
+
+  function disconnect(connection) {
+    if (active !== connection) return false;
+    active = null;
+    timers.clearTimeout(connection.timer);
+    scheduleReconnect();
+    return true;
+  }
+
+  function terminate(connection, reason) {
+    if (!disconnect(connection)) return;
+    if (reason) logger.warn(reason);
+    connection.socket.terminate();
   }
 
   function connect() {
     if (stopped) return;
     let socket;
     try {
-      socket = new WebSocketImpl(connectUrl());
+      socket = new WebSocketImpl(connectUrl(), {
+        perMessageDeflate: false,
+        handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
+      });
     } catch (err) {
       logger.error(`Could not open Jetstream: ${err.message}`);
       scheduleReconnect();
       return;
     }
-    ws = socket;
-    socket.addEventListener('message', (event) => {
-      if (socket !== ws) return;
+    const connection = { socket, timer: null, challenge: null };
+    active = connection;
+
+    function schedulePing() {
+      connection.timer = setTimer(() => {
+        if (active !== connection) return;
+        const challenge = randomBytes(16);
+        connection.challenge = challenge;
+        connection.timer = setTimer(() => {
+          terminate(connection, 'Jetstream pong deadline expired');
+        }, PONG_TIMEOUT_MS);
+        try {
+          socket.ping(challenge, (err) => {
+            if (err && connection.challenge === challenge) {
+              terminate(connection, 'Could not send a Jetstream ping');
+            }
+          });
+        } catch {
+          terminate(connection, 'Could not send a Jetstream ping');
+        }
+      }, PING_INTERVAL_MS);
+    }
+
+    // Bound time to open even while waiting on DNS or a slow handshake.
+    connection.timer = setTimer(() => {
+      terminate(connection, 'Jetstream handshake deadline expired');
+    }, HANDSHAKE_TIMEOUT_MS);
+    socket.on('open', () => {
+      if (active !== connection) return;
+      timers.clearTimeout(connection.timer);
+      schedulePing();
+    });
+    socket.on('pong', (data) => {
+      if (active !== connection || !connection.challenge?.equals(data)) return;
+      timers.clearTimeout(connection.timer);
+      connection.challenge = null;
+      delay = MIN_DELAY_MS;
+      schedulePing();
+    });
+    socket.on('message', (data) => {
+      if (active !== connection) return;
       delay = MIN_DELAY_MS;
       queue = queue
-        .then(() => handleMessage(typeof event.data === 'string' ? event.data : String(event.data)))
+        .then(() => handleMessage(data.toString()))
         .catch((err) => logger.error(`Jetstream message handling failed: ${err.message}`));
     });
-    socket.addEventListener('error', () => {
-      logger.warn('Jetstream connection error');
-      try { socket.close(); } catch { /* already closed */ }
-    });
-    socket.addEventListener('close', () => {
-      if (socket !== ws) return;
-      ws = null;
-      scheduleReconnect();
-    });
+    socket.on('error', () => terminate(connection, 'Jetstream connection error'));
+    socket.on('close', () => disconnect(connection));
   }
 
   function start() {
@@ -128,11 +191,9 @@ export function createJetstream({
 
   function stop() {
     stopped = true;
-    if (retry) timers.clearTimeout(retry);
+    if (retry !== null) timers.clearTimeout(retry);
     retry = null;
-    const socket = ws;
-    ws = null;
-    try { socket?.close(); } catch { /* already closed */ }
+    if (active) terminate(active);
   }
 
   return { start, stop };
