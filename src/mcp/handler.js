@@ -6,7 +6,7 @@ import rateLimit from 'express-rate-limit';
 import { bearerFrom } from '../auth/index.js';
 import { ToolError, buildReadTools, validateArgs } from './tools.js';
 
-const PROTOCOL_VERSION = '2025-03-26';
+const PROTOCOL_VERSION = '2025-11-25';
 const SERVER_NAME = 'itfti';
 const BODY_LIMIT = '64kb';
 const WINDOW_MS = 60 * 1000;
@@ -27,18 +27,47 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
   const byName = new Map(registry.map((t) => [t.name, t]));
   const router = Router();
 
-  // A bad or absent token is an unauthenticated caller, never an error here.
-  // Only a tool that requires auth turns that into a 401. `quiet` logs no reason for a rejected token.
+  // No credential permits public reads; a supplied but invalid credential gets 401.
+  // `quiet` only selects the rate budget, without logging a rejection twice.
   async function authContext(req, { quiet = false } = {}) {
+    if (req.get('authorization') === undefined) return { did: null };
     const token = bearerFrom(req);
-    if (!token || !auth?.verifyMcpToken) return { did: null };
+    if (!token || !auth?.verifyMcpToken) return { did: null, invalidToken: true };
     try {
       const verified = await auth.verifyMcpToken(token, { quiet });
-      return verified?.did ? { did: verified.did, clientId: verified.clientId } : { did: null };
+      return verified?.did ? { did: verified.did, clientId: verified.clientId } : { did: null, invalidToken: true };
     } catch {
-      return { did: null };
+      return { did: null, invalidToken: true };
     }
   }
+
+  function requireAuthentication(res, id, { invalidToken = false } = {}) {
+    const challenge = `Bearer resource_metadata="${publicBaseUrl}/.well-known/oauth-protected-resource"`;
+    res.set('WWW-Authenticate', challenge + (invalidToken ? ', error="invalid_token"' : ''));
+    return res.status(401).json(fail(id, -32001, invalidToken ? 'Invalid or expired access token' : 'Authentication required'));
+  }
+
+  function validProtocol(req, res, { id = null, initialize = false } = {}) {
+    const version = req.get('MCP-Protocol-Version');
+    if (version === PROTOCOL_VERSION || (initialize && version === undefined)) return true;
+    const reason = version === undefined ? 'MCP-Protocol-Version header is required after initialization' : 'Unsupported MCP-Protocol-Version';
+    res.status(400).json(fail(id, -32600, `${reason}; supported: ${PROTOCOL_VERSION}`));
+    return false;
+  }
+
+  let trustedOrigin = null;
+  try {
+    const url = new URL(publicBaseUrl);
+    if (url.origin === publicBaseUrl) trustedOrigin = url.origin;
+  } catch { /* A bad public URL must not stop the anonymous read service. */ }
+  // This exact endpoint guard does not wrap the OAuth or confirmation routes.
+  router.all('/mcp', (req, res, next) => {
+    const origin = req.get('Origin');
+    if (origin !== undefined && origin !== trustedOrigin) {
+      return res.status(403).json(fail(null, -32000, 'Origin not allowed'));
+    }
+    next();
+  });
 
   // Per IP, in two budgets: a valid token gets the larger one, so traffic without a token
   // cannot use up what a signed-in person needs. The 429 is a JSON-RPC error a client can read.
@@ -59,10 +88,12 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
   };
 
   router.get('/mcp', (req, res) => {
+    if (!validProtocol(req, res)) return;
     res.set('Allow', 'POST');
     res.status(405).json({ error: 'This MCP endpoint does not offer an SSE stream. Use POST for JSON-RPC.' });
   });
   router.delete('/mcp', (req, res) => {
+    if (!validProtocol(req, res)) return;
     res.set('Allow', 'POST');
     res.status(405).json({ error: 'This MCP endpoint is stateless. There is no session to end.' });
   });
@@ -70,20 +101,30 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
   router.post('/mcp', limitMcp, express.json({ limit: BODY_LIMIT }), async (req, res) => {
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body) || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
-      return res.json(fail(body?.id ?? null, -32600, 'Invalid JSON-RPC request'));
+      return res.status(400).json(fail(null, -32600, 'Invalid JSON-RPC request'));
     }
     const { id, method, params } = body;
+    if (id !== undefined && typeof id !== 'string' && !Number.isSafeInteger(id)) {
+      return res.status(400).json(fail(null, -32600, 'Invalid JSON-RPC request ID'));
+    }
+    if (!validProtocol(req, res, { id: id ?? null, initialize: method === 'initialize' })) return;
+    // Checked again now that the body has arrived: the person may have signed out meanwhile.
+    const ctx = await authContext(req);
+    if (ctx.invalidToken) return requireAuthentication(res, id ?? null, { invalidToken: true });
+    if (method.startsWith('notifications/') && id !== undefined) {
+      return res.status(400).json(fail(id, -32600, 'Notifications must not include an ID'));
+    }
     // A notification expects no answer: any notifications/* method, or a message with no id.
     // Nothing runs and nothing is logged for it.
     if (method.startsWith('notifications/') || id === undefined) return res.status(202).end();
-    // Checked again now that the body has arrived: the person may have signed out meanwhile.
-    const ctx = await authContext(req);
     const toolName = method === 'tools/call' && typeof params?.name === 'string' ? params.name : null;
     logger.info(`MCP ${forLog(method)}${toolName ? ` ${forLog(toolName)}` : ''} (${ctx.did ? `authenticated as ${ctx.did}` : 'unauthenticated'})`);
 
     switch (method) {
       case 'initialize':
         return res.json(ok(id, { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: SERVER_NAME, version: '1.0.0' } }));
+      case 'ping':
+        return res.json(ok(id, {}));
       case 'prompts/list':
         return res.json(ok(id, { prompts: [] }));
       case 'resources/list':
@@ -94,8 +135,7 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
         const tool = byName.get(toolName);
         if (!tool) return res.json(fail(id, -32602, `Unknown tool: ${String(params?.name).slice(0, 100)}`));
         if (tool.requiresAuth && !ctx.did) {
-          res.set('WWW-Authenticate', `Bearer resource_metadata="${publicBaseUrl}/.well-known/oauth-protected-resource"`);
-          return res.status(401).json(fail(id, -32001, 'Authentication required'));
+          return requireAuthentication(res, id);
         }
         const args = params?.arguments ?? {};
         const invalid = validateArgs(tool.inputSchema, args);

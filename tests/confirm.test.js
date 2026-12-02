@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/index.js';
 import { createPending, MAX_PENDING_PER_DID } from '../src/confirm/pending.js';
-import { did, listen, stubLogger, fakeStore } from './helpers.js';
+import { did, listen, stubLogger, fakeStore, MCP_HEADERS } from './helpers.js';
 
 const BASE = 'https://mcp.example.test';
 const alice = did('a');
@@ -72,7 +72,7 @@ async function withServer(app, fn) {
 const call = (base, name, args = {}, token = 'tok-alice') =>
   fetch(`${base}/mcp`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    headers: { 'content-type': 'application/json', ...MCP_HEADERS, authorization: `Bearer ${token}` },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
   }).then((r) => r.json());
 const payload = (j) => JSON.parse(j.result.content[0].text);
@@ -100,7 +100,7 @@ async function publishPending(base, changes) {
 test('tools/list shows exactly six tools with the right annotations', async () => {
   const w = world();
   await withServer(w.app, async (base) => {
-    const j = await (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
+    const j = await (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
     const tools = Object.fromEntries(j.result.tools.map((t) => [t.name, t]));
     assert.deepEqual(Object.keys(tools).sort(), ['profile_get', 'profile_prepare_update', 'profile_publish', 'profile_search', 'profile_sign_out', 'profile_unpublish']);
     assert.equal(tools.profile_prepare_update.annotations.readOnlyHint, true);
@@ -116,7 +116,7 @@ test('account tools require sign-in', async () => {
   const w = world();
   await withServer(w.app, async (base) => {
     for (const name of ['profile_prepare_update', 'profile_publish', 'profile_unpublish', 'profile_sign_out']) {
-      const r = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }) });
+      const r = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }) });
       assert.equal(r.status, 401, name);
     }
   });

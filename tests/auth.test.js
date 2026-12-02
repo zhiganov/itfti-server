@@ -11,7 +11,7 @@ import { createAuth, createLock, bearerFrom, safeReturnPath, SESSION_COOKIE } fr
 import { guardFetcher } from '../src/atproto/safeFetch.js';
 import { signToken, verifyToken } from '../src/auth/jwt.js';
 import { SCOPE } from '../src/rules/config.js';
-import { did, listen, stubLogger } from './helpers.js';
+import { did, listen, stubLogger, MCP_HEADERS } from './helpers.js';
 
 const BASE = 'https://mcp.example.test';
 const SECRET = 'a-throwaway-secret-that-is-long-enough-for-tests';
@@ -914,7 +914,8 @@ test('a waiter on the lock does not inherit the holder rejection', async () => {
 
 test('bearerFrom reads only the Authorization header', () => {
   assert.equal(bearerFrom({ headers: { authorization: 'Bearer abc' } }), 'abc');
-  assert.equal(bearerFrom({ headers: { authorization: 'bearer abc' } }), null);
+  assert.equal(bearerFrom({ headers: { authorization: 'bearer abc' } }), 'abc');
+  assert.equal(bearerFrom({ headers: { authorization: 'BEARER abc' } }), 'abc');
   assert.equal(bearerFrom({ headers: { authorization: 'Bearer ' } }), null);
   assert.equal(bearerFrom({ headers: {}, query: { access_token: 'abc' } }), null);
   assert.equal(bearerFrom(undefined), null);
@@ -1283,10 +1284,10 @@ test('malformed JSON to /mcp/register is a plain 400, not a JSON-RPC envelope; P
     assert.equal(text, 'The request could not be read.');
     assert.doesNotMatch(text, /jsonrpc|node_modules|\bat \w/);
 
-    const rpc = await fetch(`${t.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' });
+    const rpc = await fetch(`${t.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: '{' });
     assert.equal(rpc.status, 400);
     assert.equal((await rpc.json()).error.code, -32600);
-    const big = await fetch(`${t.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pad: 'x'.repeat(70000) }) });
+    const big = await fetch(`${t.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ pad: 'x'.repeat(70000) }) });
     assert.equal(big.status, 413);
     assert.equal((await big.json()).error.code, -32600);
   } finally {
@@ -1306,7 +1307,7 @@ test('a request whose body arrives after a sign-out runs nothing', async () => {
     const { body: client } = await register(t.url);
     const { access_token: token } = await (await signIn(t, fake, client, USER, 'one')).res.json();
     const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'needs_auth', arguments: {} } });
-    const headers = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+    const headers = { 'content-type': 'application/json', ...MCP_HEADERS, authorization: `Bearer ${token}` };
     assert.equal((await fetch(`${t.url}/mcp`, { method: 'POST', headers, body })).status, 200);
     assert.deepEqual(ran, [USER], 'the tool runs while the person is signed in');
 
@@ -1342,12 +1343,12 @@ test('a rejected token is logged once per allowed request, and not at all once t
     for (let i = 0; i < 8; i++) {
       const res = await fetch(`${t.url}/mcp`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: 'Bearer junk' },
+        headers: { 'content-type': 'application/json', ...MCP_HEADERS, authorization: 'Bearer junk' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
       });
       statuses.push(res.status);
     }
-    assert.deepEqual(statuses, [200, 200, 200, 429, 429, 429, 429, 429]);
+    assert.deepEqual(statuses, [401, 401, 401, 429, 429, 429, 429, 429]);
     assert.equal(t.logger.logs.warn.filter((l) => /token rejected/.test(l)).length, 3);
   } finally {
     await t.cleanup();
