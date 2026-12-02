@@ -11,7 +11,7 @@ const PDS = 'https://pds.example.test';
 const REASON = 'Your profile changed since this was prepared. Ask your agent to prepare the update again.';
 
 // A fake PDS-backed world: one repo per DID, a recording session, no network.
-function world({ record = null, failWrite = false, mangleWrite = false, swapError = false, wrongSub = false } = {}) {
+function world({ record = null, failWrite = false, mangleWrite = false, swapError = false, wrongSub = false, revokeOnRestore = false } = {}) {
   const repo = new Map();
   if (record) repo.set(alice, { record, cid: 'cid-1' });
   let n = 1;
@@ -34,14 +34,30 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
     remove: (d) => index.delete(d),
   };
   const sessions = { destroyed: [] };
+  const grants = new Map([['chat', 'grant-a'], ['other-chat', 'grant-b']]);
+  const connections = new Map([
+    ['tok-alice', { did: alice, clientId: 'c' }],
+    ['tok-bob', { did: bob, clientId: 'c' }],
+    ['tok-chat', { did: alice, clientId: 'chat' }],
+    ['tok-other-chat', { did: alice, clientId: 'other-chat' }],
+  ]);
   const auth = {
     router: (req, res, next) => next(),
-    verifyMcpToken: async (t) => (t === 'tok-alice' ? { did: alice, clientId: 'c' } : t === 'tok-bob' ? { did: bob, clientId: 'c' } : null),
+    async verifyMcpToken(token) {
+      const connection = connections.get(token);
+      return connection && { ...connection, profileUpdateGrant: grants.get(connection.clientId) };
+    },
+    canPublishProfileUpdate: (ctx) => !!ctx.profileUpdateGrant && grants.get(ctx.clientId) === ctx.profileUpdateGrant,
+    async revokeProfileUpdates(ctx) {
+      grants.delete(ctx.clientId);
+      return true;
+    },
     getBrowserSession: (req) => {
       const d = req.get('x-browser-did');
       return d ? { did: d } : null;
     },
     async restoreSession(d) {
+      if (revokeOnRestore) grants.delete('chat');
       return {
         sub: wrongSub ? bob : d,
         async fetchHandler(path, init) {
@@ -97,14 +113,17 @@ async function publishPending(base, changes) {
   return { p, id: idOf(r.confirmUrl), r };
 }
 
-test('tools/list shows exactly six tools with the right annotations', async () => {
+test('tools/list shows the profile tools with the right annotations', async () => {
   const w = world();
   await withServer(w.app, async (base) => {
     const j = await (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
     const tools = Object.fromEntries(j.result.tools.map((t) => [t.name, t]));
-    assert.deepEqual(Object.keys(tools).sort(), ['profile_get', 'profile_prepare_update', 'profile_publish', 'profile_search', 'profile_sign_out', 'profile_unpublish']);
+    assert.deepEqual(Object.keys(tools).sort(), [
+      'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
+      'profile_revoke_publishing', 'profile_search', 'profile_sign_out', 'profile_unpublish',
+    ]);
     assert.equal(tools.profile_prepare_update.annotations.readOnlyHint, true);
-    for (const n of ['profile_publish', 'profile_unpublish']) {
+    for (const n of ['profile_publish', 'profile_publish_update', 'profile_unpublish']) {
       assert.equal(tools[n].annotations.readOnlyHint, false);
       assert.equal(tools[n].annotations.destructiveHint, true);
     }
@@ -115,7 +134,7 @@ test('tools/list shows exactly six tools with the right annotations', async () =
 test('account tools require sign-in', async () => {
   const w = world();
   await withServer(w.app, async (base) => {
-    for (const name of ['profile_prepare_update', 'profile_publish', 'profile_unpublish', 'profile_sign_out']) {
+    for (const name of ['profile_prepare_update', 'profile_publish', 'profile_publish_update', 'profile_unpublish', 'profile_revoke_publishing', 'profile_sign_out']) {
       const r = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }) });
       assert.equal(r.status, 401, name);
     }
@@ -132,6 +151,94 @@ test('prepare_update returns candidate, diff and expectedCid and writes nothing'
     assert.deepEqual(p.diff.map((d) => d.field).sort(), ['areas', 'summary']);
     assert.deepEqual(p.diff.find((d) => d.field === 'summary'), { field: 'summary', before: 'Old summary', after: 'New summary' });
     assert.equal(w.writes.length, 0);
+  });
+});
+
+test('initialize tells the client to ask for approval of the exact draft', async () => {
+  const w = world();
+  await withServer(w.app, async (base) => {
+    const hello = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...MCP_HEADERS },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    });
+    const { result } = await hello.json();
+    assert.match(result.instructions, /exact field-level diff/);
+    assert.match(result.instructions, /explicitly approve that draft/);
+  });
+});
+
+test('chat publishing uses the exact draft once, on the connection that prepared it', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    assert.equal((await prepared(base)).updateId, undefined, 'an existing sign-in without opt-in gets no update ID');
+    const changes = { summary: 'Reviewed summary' };
+    const p = payload(await call(base, 'profile_prepare_update', { changes }, 'tok-chat'));
+    assert.equal(p.profile.handle, 'alice.example.test');
+    assert.deepEqual(p.diff, [{ field: 'summary', before: 'Old summary', after: changes.summary }]);
+    assert.match(p.updateId, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(w.writes.length, 0);
+
+    const wrong = await call(base, 'profile_publish_update', { updateId: p.updateId }, 'tok-other-chat');
+    assert.match(wrong.result.content[0].text, /unavailable for this connection/);
+    const ungranted = await call(base, 'profile_publish_update', { updateId: p.updateId });
+    assert.match(ungranted.result.content[0].text, /cannot publish from chat/);
+    assert.equal(w.writes.length, 0);
+
+    const result = payload(await call(base, 'profile_publish_update', {
+      updateId: p.updateId, candidate: { summary: 'Unreviewed replacement' },
+    }, 'tok-chat'));
+    assert.deepEqual(result, { published: true, cid: 'cid-2', profileUrl: p.profile.url });
+    assert.deepEqual(w.writes[0].body.record, p.candidate);
+    assert.equal(w.writes[0].body.swapRecord, p.expectedCid);
+    assert.equal(w.index.get(alice).cid, result.cid);
+
+    const replay = await call(base, 'profile_publish_update', { updateId: p.updateId }, 'tok-chat');
+    assert.equal(replay.result.isError, true);
+    assert.equal(w.writes.length, 1);
+  });
+});
+
+test('chat drafts cannot publish a first record, a stale revision or after revocation', async (t) => {
+  await t.test('first publication needs browser confirmation even with the grant', async () => {
+    const w = world();
+    await withServer(w.app, async (base) => {
+      const p = payload(await call(base, 'profile_prepare_update', { changes: { summary: 'First summary' } }, 'tok-chat'));
+      assert.equal(p.expectedCid, null);
+      assert.equal(p.updateId, undefined);
+      assert.equal(w.writes.length, 0);
+    });
+  });
+  await t.test('stale draft is refused before a write', async () => {
+    const w = world({ record: existing });
+    await withServer(w.app, async (base) => {
+      const p = payload(await call(base, 'profile_prepare_update', { changes: { summary: 'New summary' } }, 'tok-chat'));
+      w.repo.set(alice, { record: existing, cid: 'changed' });
+      const rejected = await call(base, 'profile_publish_update', { updateId: p.updateId }, 'tok-chat');
+      assert.match(rejected.result.content[0].text, /changed since you reviewed it/);
+      assert.equal(w.writes.length, 0);
+    });
+  });
+  await t.test('revocation keeps preparation available but disables publishing', async () => {
+    const w = world({ record: existing });
+    await withServer(w.app, async (base) => {
+      const changes = { summary: 'New summary' };
+      const p = payload(await call(base, 'profile_prepare_update', { changes }, 'tok-chat'));
+      assert.deepEqual(payload(await call(base, 'profile_revoke_publishing', {}, 'tok-chat')), { publishingRevoked: true });
+      const rejected = await call(base, 'profile_publish_update', { updateId: p.updateId }, 'tok-chat');
+      assert.match(rejected.result.content[0].text, /cannot publish from chat/);
+      assert.equal(payload(await call(base, 'profile_prepare_update', { changes }, 'tok-chat')).updateId, undefined);
+      assert.equal(w.writes.length, 0);
+    });
+  });
+  await t.test('a grant revoked while restoring the session cannot write', async () => {
+    const w = world({ record: existing, revokeOnRestore: true });
+    await withServer(w.app, async (base) => {
+      const p = payload(await call(base, 'profile_prepare_update', { changes: { summary: 'New summary' } }, 'tok-chat'));
+      const rejected = await call(base, 'profile_publish_update', { updateId: p.updateId }, 'tok-chat');
+      assert.match(rejected.result.content[0].text, /cannot publish from chat/);
+      assert.equal(w.writes.length, 0);
+    });
   });
 });
 

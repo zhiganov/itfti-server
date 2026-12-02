@@ -19,8 +19,8 @@ function originOf(source) {
   }
 }
 
-// The only place that writes to a person's account. A write needs a pending action
-// made through the MCP tools AND a click in a browser signed in as the same account.
+// Browser-confirmed writes need a pending action made through the MCP tools
+// and a click in a browser signed in as the same account.
 // Writes go only through the app's api.publish / api.unpublish, and are never retried.
 export function createConfirmRoutes({ auth, identity, profileIndex, pending, publicBaseUrl, logger = console, api = createApi(guardFetcher()) }) {
   const router = Router();

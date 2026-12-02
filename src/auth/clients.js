@@ -65,6 +65,7 @@ export function createClientRegistry({ map, store, name = 'mcp-clients', now = D
     const client = map.get(clientId);
     if (!client) return;
     client.did = null;
+    delete client.profileUpdateGrant;
     client.unboundAt = now();
     store.markDirty(name);
   }

@@ -378,6 +378,8 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     restoreSession,
     signOut,
     verifyMcpToken: mcp.verifyMcpToken,
+    canPublishProfileUpdate: mcp.canPublishProfileUpdate,
+    revokeProfileUpdates: mcp.revokeProfileUpdates,
     getBrowserSession,
     // Completes an MCP authorization once ATProto sign-in has finished: (state, did) -> redirect URL | null.
     tryMcpCallback: mcp.tryMcpCallback,

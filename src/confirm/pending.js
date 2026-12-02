@@ -18,13 +18,13 @@ export function createPending({ store, now = () => Date.now() } = {}) {
     for (const [id, a] of actions) if (a.expiresAt <= t) actions.delete(id);
   }
 
-  function create({ did, action, candidate = null, expectedCid = null }) {
+  function create({ did, action, candidate = null, expectedCid = null, binding }) {
     sweep();
     const mine = [...actions.entries()].filter(([, a]) => a.did === did).sort((x, y) => x[1].createdAt - y[1].createdAt);
     for (const [id] of mine.slice(0, Math.max(0, mine.length - (MAX_PENDING_PER_DID - 1)))) actions.delete(id);
     const id = crypto.randomBytes(32).toString('base64url');
     const createdAt = now();
-    actions.set(id, { did, action, candidate, expectedCid: expectedCid ?? null, createdAt, expiresAt: createdAt + PENDING_TTL_MS });
+    actions.set(id, { did, action, candidate, expectedCid: expectedCid ?? null, createdAt, expiresAt: createdAt + PENDING_TTL_MS, ...(binding && { binding }) });
     dirty();
     return { id, expiresAt: new Date(createdAt + PENDING_TTL_MS).toISOString() };
   }
