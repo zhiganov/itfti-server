@@ -85,7 +85,9 @@ function consentPage({ clientName, redirectUri, consentId }) {
 <p><strong>${escapeHtml(clientName?.trim() || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
-  <button type="submit" name="decision" value="allow">Allow</button>
+  <button type="submit" name="decision" value="allow">Allow with browser confirmation</button>
+  <p>If you trust this connection to ask before publishing, you can review and approve updates to your existing profile in the app instead. You can take away this permission later without signing out.</p>
+  <button type="submit" name="decision" value="allow_profile_updates">Allow updates in this connection</button>
   <button type="submit" name="decision" value="deny" class="deny">Deny</button>
 </form>
 ${SOURCE_FOOTER}
@@ -135,34 +137,40 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
 
   const refreshHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
-  function mintAccessToken({ did, clientId }) {
+  function mintAccessToken({ did, clientId, profileUpdateGrant }) {
     return signToken(jwtSecret, {
       sub: did, iss: publicBaseUrl, aud: publicBaseUrl, client_id: clientId, mcp_client_id: clientId,
       so: signedOutAt.get(did) ?? 0,
+      ...(profileUpdateGrant && { profile_update_grant: profileUpdateGrant }),
     }, ACCESS_TTL_S);
   }
 
-  async function issueTokens(client, { did }) {
+  async function issueTokens(client, { did, allowProfileUpdates }) {
     const refreshToken = crypto.randomBytes(32).toString('base64url');
     const signOutsBefore = signOutCount.get(did) ?? 0;
     const previousHash = client.refreshTokenHash;
     const previousExpiry = client.refreshTokenExpiresAt;
     const previousDid = client.refreshDid;
     const newHash = refreshHash(refreshToken);
+    // Only a new browser consent can enable publishing. A new grant cannot
+    // upgrade access tokens or approve drafts already issued to this client.
+    if (allowProfileUpdates === true) client.profileUpdateGrant = crypto.randomUUID();
+    if (allowProfileUpdates === false) delete client.profileUpdateGrant;
+    const profileUpdateGrant = client.profileUpdateGrant;
     client.refreshTokenHash = newHash;
     client.refreshTokenExpiresAt = now() + REFRESH_LIFETIME_MS;
     client.refreshDid = did; // refreshed tokens are minted for this DID only
     clients.markDirty();
     try {
-      // saveNow does not reject: a failed write is logged and retried by the periodic save,
-      // so a restart before that can lose this refresh token and the person signs in again.
-      // The catch below is for a store that does reject.
       await store.saveNow();
     } catch (error) {
-      client.refreshTokenHash = previousHash;
-      client.refreshTokenExpiresAt = previousExpiry;
-      client.refreshDid = previousDid;
-      clients.markDirty();
+      if (client.refreshTokenHash === newHash) {
+        client.refreshTokenHash = previousHash;
+        client.refreshTokenExpiresAt = previousExpiry;
+        client.refreshDid = previousDid;
+        if (allowProfileUpdates === true && client.profileUpdateGrant === profileUpdateGrant) delete client.profileUpdateGrant;
+        clients.markDirty();
+      }
       throw error;
     }
     // A sign-out can land while the save above is waiting. It clears the refresh state, so
@@ -171,7 +179,10 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       throw new GrantRevoked();
     }
     return {
-      access_token: mintAccessToken({ did, clientId: client.client_id }),
+      access_token: mintAccessToken({
+        did, clientId: client.client_id,
+        profileUpdateGrant: client.profileUpdateGrant === profileUpdateGrant ? profileUpdateGrant : undefined,
+      }),
       token_type: 'Bearer',
       expires_in: ACCESS_TTL_S,
       refresh_token: refreshToken,
@@ -205,11 +216,40 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
         );
         return null;
       }
-      return { did: claims.sub, clientId };
+      const context = { did: claims.sub, clientId };
+      if (client.profileUpdateGrant && client.profileUpdateGrant === claims.profile_update_grant) {
+        context.profileUpdateGrant = client.profileUpdateGrant;
+      }
+      return context;
     } catch (err) {
       warn(`MCP auth: token rejected: ${err.message}`);
       return null;
     }
+  }
+
+  function canPublishProfileUpdate({ did, clientId, profileUpdateGrant }) {
+    const client = clients.get(clientId);
+    return !!profileUpdateGrant && client?.did === did && client.profileUpdateGrant === profileUpdateGrant;
+  }
+
+  async function revokeProfileUpdates({ did, clientId, profileUpdateGrant }) {
+    const client = clients.get(clientId);
+    if (!client || client.did !== did) return false;
+    if (client.profileUpdateGrant && client.profileUpdateGrant !== profileUpdateGrant) return false;
+    delete client.profileUpdateGrant;
+    clients.markDirty();
+    // Cancel unfinished consent flows too, so an older authorization cannot
+    // turn publishing back on when it finishes.
+    for (const [id, flow] of pendingAuths) {
+      if (flow.mcpClientId === clientId) dropPending(id);
+    }
+    for (const [code, entry] of authCodes) {
+      if (entry.mcpClientId === clientId && entry.allowProfileUpdates) {
+        authCodes.delete(code);
+        store.markDirty('mcp-auth-codes');
+      }
+    }
+    return (await store.saveNow()) !== false;
   }
 
   // Sign-out: no refresh token for this DID works any more, access tokens issued up to now
@@ -343,6 +383,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       did,
       codeChallenge: pending.codeChallenge,
       redirectUri: pending.redirectUri,
+      allowProfileUpdates: pending.allowProfileUpdates === true,
       createdAt: now(),
     });
     store.markDirty('mcp-auth-codes');
@@ -440,8 +481,10 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const pending = boundPending(req, res, consent_id, 'consent');
     if (!pending) return;
     dropPending(consent_id); // single use, whatever the decision
-    if (decision !== 'allow') return res.redirect(clientRedirect(pending, { error: 'access_denied' }));
-    const flowId = addPending({ ...pending, kind: 'allowed' });
+    if (decision !== 'allow' && decision !== 'allow_profile_updates') {
+      return res.redirect(clientRedirect(pending, { error: 'access_denied' }));
+    }
+    const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates: decision === 'allow_profile_updates' });
     setFlowCookie(res, pending.nonce);
     return sendPage(res, handlePage(flowId));
   });
@@ -533,7 +576,10 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       }
       if (!previousDid) clients.bindDid(client_id, authCode.did);
       try {
-        return res.json(await issueTokens(client, { did: authCode.did }));
+        return res.json(await issueTokens(client, {
+          did: authCode.did,
+          allowProfileUpdates: authCode.allowProfileUpdates === true,
+        }));
       } catch (error) {
         if (error instanceof GrantRevoked) throw error; // a sign-out unbound the client: leave it so
         client.did = previousDid;
@@ -547,5 +593,5 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     }
   });
 
-  return { router, checkMcpCallback, tryMcpCallback, verifyMcpToken, revokeDid };
+  return { router, checkMcpCallback, tryMcpCallback, verifyMcpToken, revokeDid, canPublishProfileUpdate, revokeProfileUpdates };
 }

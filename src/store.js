@@ -92,14 +92,17 @@ export function createStore({ dir, key, logger = console } = {}) {
   async function saveOnce() {
     const names = [...dirty];
     dirty.clear();
+    let saved = true;
     for (const name of names) {
       try {
         await writeOne(name);
       } catch (err) {
+        saved = false;
         dirty.add(name);
         logger.error(`Could not save store "${name}": ${err.code || 'write failed'}`);
       }
     }
+    return saved;
   }
 
   async function load() {

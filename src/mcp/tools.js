@@ -2,9 +2,12 @@
 // requiresAuth, handler(args, ctx) }. Later tasks add tools to this array.
 
 import { DRAFT_FORMAT, parseProfileDraft, applyProfileDraft } from '../rules/draft.js';
-import { makeRecord, validateRecord } from '../rules/profile.js';
+import { makeRecord, recordsEqual, validateRecord } from '../rules/profile.js';
 import { fieldsFrom } from '../rules/fields.js';
 import { diffRecords } from '../confirm/diff.js';
+import { createPending } from '../confirm/pending.js';
+import { createApi, ProfileError } from '../rules/api.js';
+import { guardFetcher } from '../atproto/safeFetch.js';
 import { suppressedDids } from '../rules/moderation.js';
 
 export class ToolError extends Error {}
@@ -95,12 +98,18 @@ export function buildReadTools({ identity, profileIndex, suppressed = suppressed
   ];
 }
 
-const PREPARE_NOTE = 'Nothing is written until the person opens the confirmation link and clicks Confirm in their browser.';
-
 const recordProblem = (err) => new ToolError(err instanceof Error && err.message ? err.message : 'That input was not accepted.');
+const publicProfileUrl = (did) => `https://app.itfti.org/profile/${encodeURIComponent(did)}`;
+const staleUpdate = 'Your profile changed since you reviewed it. Prepare a fresh draft and ask the person to approve the new changes.';
+const checkProfile = 'The save could not be verified. Read the public profile before preparing another update.';
+const noPublishingPermission = 'This connection cannot publish from chat. At sign-in, choose Allow updates in this connection, or use browser confirmation.';
 
-export function buildAccountTools({ identity, auth, pending, publicBaseUrl, logger = console }) {
+export function buildAccountTools({ identity, auth, profileIndex, pending, publicBaseUrl, logger = console }) {
   const confirmUrl = (id) => `${publicBaseUrl}/confirm/${id}`;
+  // Separate from browser confirmations. Reviewed drafts are short lived and
+  // do not survive a restart. A restart never lets an old approval be replayed.
+  const updates = createPending();
+  const api = createApi(guardFetcher());
   const checkCid = (value) => {
     if (value !== null && (typeof value !== 'string' || !value || value.length > 200)) {
       throw new ToolError('expectedCid must be the value from profile_prepare_update, or null.');
@@ -111,11 +120,11 @@ export function buildAccountTools({ identity, auth, pending, publicBaseUrl, logg
   return [
     {
       name: 'profile_prepare_update',
-      description: `Prepare a change to the signed-in person's ItFtI profile. Returns the candidate record, a field-level diff and expectedCid. ${PREPARE_NOTE}`,
+      description: 'Prepare a change to the signed-in person’s ItFtI profile without writing. Show the profile handle and exact field-level diff. An updateId means the person can approve this update in chat. Wait for their explicit approval before publishing.',
       inputSchema: {
         type: 'object',
         properties: {
-          changes: { type: 'object', description: 'Fields to change: summary, areas (array of strings), supportProfile, badge, reports (array). Fields left out stay as they are.' },
+          changes: { type: 'object', description: 'Fields to change: summary (up to 300 graphemes), areas (array of strings), supportProfile, badge, reports (array). Fields left out stay as they are.' },
         },
         required: ['changes'],
       },
@@ -136,7 +145,70 @@ export function buildAccountTools({ identity, auth, pending, publicBaseUrl, logg
         } catch (err) {
           throw recordProblem(err);
         }
-        return { candidate, diff: diffRecords(current?.record ?? null, candidate), expectedCid: current?.cid ?? null };
+        const diff = diffRecords(current?.record ?? null, candidate);
+        const expectedCid = current?.cid ?? null;
+        const profile = { did: ctx.did, handle: current?.handle ?? ctx.did, url: publicProfileUrl(ctx.did) };
+        const prepared = { profile, candidate, diff, expectedCid };
+        if (!expectedCid || !diff.length || !auth.canPublishProfileUpdate?.(ctx)) return prepared;
+        const update = updates.create({
+          did: ctx.did,
+          action: 'publish',
+          candidate,
+          expectedCid,
+          binding: { clientId: ctx.clientId, grant: ctx.profileUpdateGrant },
+        });
+        return { ...prepared, updateId: update.id, expiresAt: update.expiresAt };
+      },
+    },
+    {
+      name: 'profile_publish_update',
+      description: 'Publish the exact reviewed update to an existing public profile. A publishing grant is required. Call only after the person has seen the account and diff and explicitly approved this update in chat. On a stale or expired draft, prepare it again and get fresh approval.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          updateId: { type: 'string', minLength: 43, maxLength: 43, description: 'The one-use updateId from profile_prepare_update.' },
+        },
+        required: ['updateId'],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      requiresAuth: true,
+      async handler({ updateId }, ctx) {
+        if (!auth.canPublishProfileUpdate?.(ctx)) throw new ToolError(noPublishingPermission);
+        const update = updates.peek(updateId);
+        if (!update || update.did !== ctx.did || update.binding.clientId !== ctx.clientId || update.binding.grant !== ctx.profileUpdateGrant) {
+          throw new ToolError('The reviewed update is unavailable for this connection. Prepare the update and ask the person to approve it again.');
+        }
+        updates.take(updateId);
+        const { did } = ctx;
+        let current;
+        try {
+          current = await identity.readProfile(did);
+        } catch {
+          throw new ToolError('Could not check the current profile. Prepare the update again once the profile is available.');
+        }
+        if (current?.cid !== update.expectedCid) throw new ToolError(staleUpdate);
+
+        const session = await auth.restoreSession(did);
+        if (session?.sub !== did) throw new ToolError('Sign in to this account again, then prepare and review the update.');
+        if (!auth.canPublishProfileUpdate(ctx)) throw new ToolError(noPublishingPermission);
+
+        let written;
+        let readBack;
+        try {
+          written = await api.publish(session, update.candidate, update.expectedCid);
+          readBack = await identity.readProfile(did);
+        } catch (err) {
+          if (err instanceof ProfileError && err.message.startsWith('This profile changed elsewhere')) {
+            throw new ToolError(staleUpdate);
+          }
+          throw new ToolError(checkProfile);
+        }
+        if (!readBack || readBack.cid !== written.cid || !recordsEqual(readBack.record, update.candidate)) {
+          throw new ToolError(checkProfile);
+        }
+        profileIndex.upsert({ did, handle: readBack.handle, record: readBack.record, cid: readBack.cid });
+        logger.info(`Profile update published in client for ${did}`);
+        return { published: true, profileUrl: publicProfileUrl(did), cid: readBack.cid };
       },
     },
     {
@@ -181,6 +253,19 @@ export function buildAccountTools({ identity, auth, pending, publicBaseUrl, logg
         const { id, expiresAt } = pending.create({ did: ctx.did, action: 'unpublish', candidate: null, expectedCid: checkCid(expectedCid) });
         logger.info(`Pending unpublish created for ${ctx.did}`);
         return { confirmUrl: confirmUrl(id), expiresAt };
+      },
+    },
+    {
+      name: 'profile_revoke_publishing',
+      description: 'Remove publishing permission for the signed-in connection and invalidate its drafts. Keep the connection signed in for reads, drafts and browser-confirmed updates.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { readOnlyHint: false },
+      requiresAuth: true,
+      async handler(args, ctx) {
+        if (!await auth.revokeProfileUpdates?.(ctx)) {
+          throw new ToolError('Could not confirm this connection’s publishing permission was revoked. Check the current connection and try again.');
+        }
+        return { publishingRevoked: true };
       },
     },
     {

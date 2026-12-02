@@ -3,7 +3,7 @@
 The hosted server behind `mcp.itfti.org`. It does two things for ItF impact profiles (`org.itfti.profile` records in people's own ATProto accounts):
 
 - **Public profile index.** It collects published profiles from the network so they can be listed and searched.
-- **Profile MCP.** Coding agents can read, prepare and publish a person's profile after they sign in with their own Bluesky account. Every publish or unpublish needs the person to confirm the exact change on a page at `mcp.itfti.org`.
+- **Profile MCP.** Coding agents can read, prepare and publish a person's profile after they sign in with their own Bluesky account. Browser confirmation is the default. A person can opt in to approving updates to their existing profile in their MCP client.
 
 Profiles stay in each person's own account. The server keeps an index of public records and the sign-in sessions people create through the MCP. It never stores private evidence.
 
@@ -19,7 +19,7 @@ Related:
 
 ## The MCP tools
 
-The in-tree MCP endpoint implements **`2025-11-25`** at `POST /mcp` (JSON-RPC over HTTP, no streaming). There are six tools.
+The in-tree MCP endpoint implements **`2025-11-25`** at `POST /mcp` (JSON-RPC over HTTP, no streaming).
 
 Initialization can omit the protocol-version header. Subsequent requests must send:
 
@@ -38,19 +38,31 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | --- | --- | --- |
 | `profile_get` | No | Reads one published profile by Bluesky handle or DID. |
 | `profile_search` | No | Searches the public index by text. |
-| `profile_prepare_update` | Yes | Builds a candidate record from the changes given and returns it with a field-by-field diff and the `expectedCid` of the current profile. Does not write to the account. |
+| `profile_prepare_update` | Yes | Builds a candidate record and returns the signed-in profile, exact diff and current `expectedCid`. With a publishing grant and an existing record, a changed draft also gets a one-use `updateId`. Does not write to the account. |
+| `profile_publish_update` | Yes, plus a publishing grant | Publishes the exact reviewed `updateId`. Returns a public profile link after reading the write back. |
 | `profile_publish` | Yes | Stores a pending action for a prepared candidate and returns a `confirmUrl`. The person must confirm before anything is written to their account. |
 | `profile_unpublish` | Yes | Takes the `expectedCid` of the profile to remove, stores a pending action and returns a `confirmUrl`. The person must confirm before removal. |
+| `profile_revoke_publishing` | Yes | Revokes publishing permission for this connection while leaving it signed in. |
 | `profile_sign_out` | Yes | Revokes this server's access to the person's account and deletes the stored session. |
 
-How a write is confirmed:
+### Approve an update in OpenCode
+
+At sign-in, choose **Allow updates in this connection** if you trust the client to show the account and exact changes, then wait for your explicit approval. Signing in with **Allow with browser confirmation** keeps the browser flow. Existing connections need fresh consent before they can publish an update from chat.
+
+Review the diff in OpenCode and say **publish** when it matches what you want. The client uses the `updateId` from the draft. That ID expires after ten minutes and can be used once, by the connection that prepared it. If the profile has changed, review a newly prepared draft before publishing. An uncertain save should be checked by reading the profile before making another attempt.
+
+The publishing grant delegates write authority to the client. The server can verify the grant, the exact prepared draft and the profile revision; it relies on the client to ask the person before calling the tool. To remove the grant, ask OpenCode to call `profile_revoke_publishing`. Full sign-out also removes grants from all connections for that account.
+
+### Confirm a write in the browser
+
+First publication and removal still use browser confirmation. This path is also available for updates.
 
 1. The agent calls `profile_publish` or `profile_unpublish`. The server stores a pending action and returns a `confirmUrl`. The link works once and expires after 10 minutes.
 2. The person opens the link in their browser. If they are not signed in, they sign in with Bluesky. It must be the same account the change was prepared for. Otherwise the page says so and offers a way to sign in with another account.
 3. The page shows the account, the account server, the current version, the field-level changes and the full record.
 4. The person clicks Confirm. The server checks that the profile has not changed since it was prepared, writes it to the person's own account server with their session, reads it back and checks it.
 
-An agent cannot confirm for the person: the confirm step needs the browser session, not the agent's token.
+These confirmation links require the person's browser session.
 
 ## Environment variables
 

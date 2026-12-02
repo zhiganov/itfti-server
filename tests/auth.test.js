@@ -116,7 +116,7 @@ const flowCookie = (res) => res.headers.getSetCookie().find((c) => c.startsWith(
 
 // Registers (unless a client is given), walks authorize -> consent -> handle, and
 // returns the state the ATProto callback would carry. The sign-in itself is the fake client's.
-async function startMcpFlow(t, fake, { client: existing, state = 'client-state' } = {}) {
+async function startMcpFlow(t, fake, { client: existing, state = 'client-state', decision = 'allow' } = {}) {
   const client = existing || (await register(t.url)).body;
   const { verifier, challenge } = pkce();
   const page = await fetch(authorizeUrl(t.url, {
@@ -126,7 +126,7 @@ async function startMcpFlow(t, fake, { client: existing, state = 'client-state' 
   assert.equal(page.status, 200);
   const cookie = flowCookie(page);
   const consentId = (await page.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
-  const allowed = await fetch(`${t.url}/mcp/consent`, form({ consent_id: consentId, decision: 'allow' }, { cookie }));
+  const allowed = await fetch(`${t.url}/mcp/consent`, form({ consent_id: consentId, decision }, { cookie }));
   assert.equal(allowed.status, 200);
   const flowId = (await allowed.text()).match(/name="flow_id" value="([0-9a-f]+)"/)[1];
   const res = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle: 'someone.example.test' }, { cookie }));
@@ -338,6 +338,51 @@ test('a correct exchange returns bearer and refresh tokens bound to the signed-i
       body: new URLSearchParams({ grant_type: 'refresh_token', client_id: client.client_id, refresh_token: tokens.refresh_token }),
     });
     assert.equal(again.status, 400, 'the old refresh token no longer works');
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('profile publishing consent applies only to newly authorized tokens and revocation survives refresh', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    async function signIn(options) {
+      const flow = await startMcpFlow(t, fake, options);
+      const code = new URL(await t.auth.tryMcpCallback(flow.internalState, USER)).searchParams.get('code');
+      const response = await exchange(t.url, flow.client, flow.verifier, code);
+      assert.equal(response.status, 200);
+      return { client: flow.client, tokens: await response.json() };
+    }
+    const ordinary = await signIn();
+    const verify = (tokens) => t.auth.verifyMcpToken(tokens.access_token);
+    assert.equal(t.auth.canPublishProfileUpdate(verify(ordinary.tokens)), false);
+
+    const granted = await signIn({ client: ordinary.client, decision: 'allow_profile_updates' });
+    const other = await signIn({ decision: 'allow_profile_updates' });
+    const ctx = verify(granted.tokens);
+    assert.equal(t.auth.canPublishProfileUpdate(ctx), true);
+    assert.equal(t.auth.canPublishProfileUpdate(verify(ordinary.tokens)), false, 'older access tokens cannot inherit a grant');
+
+    const unfinished = await startMcpFlow(t, fake, { client: granted.client, decision: 'allow_profile_updates' });
+    const unfinishedCode = new URL(await t.auth.tryMcpCallback(unfinished.internalState, USER)).searchParams.get('code');
+    const save = t.store.saveNow;
+    t.store.saveNow = async () => false;
+    assert.equal(await t.auth.revokeProfileUpdates(ctx), false, 'a failed save cannot report confirmed revocation');
+    t.store.saveNow = save;
+    assert.equal(await t.auth.revokeProfileUpdates(ctx), true);
+    await t.store.load();
+    assert.equal(t.auth.canPublishProfileUpdate(ctx), false, 'cached request context cannot write after revocation');
+    assert.equal(t.auth.canPublishProfileUpdate(verify(other.tokens)), true, 'the other connection keeps its grant');
+    assert.equal((await exchange(t.url, unfinished.client, unfinished.verifier, unfinishedCode)).status, 400);
+
+    const refreshed = await fetch(`${t.url}/mcp/token`, form({
+      grant_type: 'refresh_token', client_id: granted.client.client_id, refresh_token: granted.tokens.refresh_token,
+    }));
+    assert.equal(refreshed.status, 200);
+    const refreshedCtx = verify(await refreshed.json());
+    assert.equal(refreshedCtx.did, USER);
+    assert.equal(t.auth.canPublishProfileUpdate(refreshedCtx), false);
   } finally {
     await t.cleanup();
   }
