@@ -85,7 +85,12 @@ function consentPage({ clientName, redirectUri, consentId }) {
   return `${PAGE_HEAD}
 <h2>Connect an app to your ItFtI profile</h2>
 <p><strong>${escapeHtml(clientName?.trim() || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
-<p>Browser confirmation is the default. If you trust this connection to ask before publishing, you can review and approve updates to your existing profile in the app instead. You can take away this permission later without signing out.</p>
+<p>Choose how to approve updates to your existing profile:</p>
+<ul>
+  <li><strong>In your browser (default):</strong> Leave the box unchecked to review and confirm each update in your browser.</li>
+  <li><strong>In the connected app:</strong> Check the box to let the app publish updates. The app is responsible for asking for your approval before it publishes.</li>
+</ul>
+<p>Publishing your profile for the first time or removing it always requires browser confirmation. You can revoke the app’s publishing permission without signing out.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
   <label class="publish-permission">
