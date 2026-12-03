@@ -1564,6 +1564,32 @@ test('the consent, handle and login pages link to the source code, and the conse
   }
 });
 
+test('the MCP sign-in stylesheet and its three local fonts are served', async () => {
+  const t = await setup({ atprotoClient: fakeAtprotoClient() });
+  try {
+    const { handleHtml } = await openMcpHandle(t);
+    const path = handleHtml.match(/<link rel="stylesheet" href="([^"]+)">/)?.[1];
+    assert.equal(path, '/assets/itfti-sign-in/sign-in.css');
+    const stylesheet = new URL(path, t.url);
+    const response = await fetch(stylesheet);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^text\/css/);
+
+    const css = await response.text();
+    const sources = [...css.matchAll(/src: url\("([^"]+\.woff2)"\)/g)];
+    assert.equal(sources.length, 3);
+    for (const [, source] of sources) {
+      const url = new URL(source, stylesheet);
+      assert.equal(url.origin, stylesheet.origin);
+      const font = await fetch(url);
+      assert.equal(font.status, 200);
+      assert.equal(Buffer.from(await font.arrayBuffer()).toString('ascii', 0, 4), 'wOF2');
+    }
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('a leading @ and surrounding spaces are stripped from the handle at /auth/login and /mcp/handle', async () => {
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });

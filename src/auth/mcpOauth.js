@@ -5,6 +5,7 @@
 import { Router } from 'express';
 import express from 'express';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { SCOPE } from '../rules/config.js';
 import { createClientRegistry } from './clients.js';
 import { signToken, verifyToken } from './jwt.js';
@@ -50,17 +51,23 @@ function sweep(map, ttl, now) {
   for (const [key, val] of map) if (!val?.createdAt || val.createdAt < cutoff) map.delete(key);
 }
 
+const SIGN_IN_ASSETS = '/assets/itfti-sign-in';
 const PAGE_HEAD = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to ItFtI</title>
-<style>body{font-family:system-ui;max-width:400px;margin:100px auto;padding:20px}
-input[type="text"]{width:100%;padding:8px;margin:8px 0;box-sizing:border-box;border:1px solid #d6d3d1;border-radius:4px}
-.publish-permission{display:flex;align-items:flex-start;gap:10px;min-height:44px;line-height:1.4;margin-bottom:12px;cursor:pointer}
-.publish-permission input{flex:none;width:1.125rem;height:1.125rem;margin:.125rem 0 0;accent-color:#1c1917}
-button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;width:100%;margin:4px 0}
-button.deny{background:white;color:#1c1917;border:1px solid #d6d3d1}</style>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#890405">
+  <title>Sign in to ItFtI</title>
+  <link rel="stylesheet" href="${SIGN_IN_ASSETS}/sign-in.css">
 </head>
-<body>`;
+<body>
+<main>`;
+
+const PAGE_END = `</main>
+<footer>${SOURCE_FOOTER}</footer>
+</body>
+</html>`;
 
 // Sign-in pages are never framed or cached, and send no Referer off-site.
 export function sendPage(res, html, { csp = "frame-ancestors 'none'" } = {}) {
@@ -75,12 +82,10 @@ export function sendPage(res, html, { csp = "frame-ancestors 'none'" } = {}) {
 
 export function sendSignInRestart(res, message = 'This sign-in has expired or already ended.', status = 400) {
   return sendPage(res.status(status), `${PAGE_HEAD}
-<h2>Start sign-in again</h2>
+<h1>Start sign-in again</h1>
 <p>${escapeHtml(message)}</p>
 <p>Return to the app or page where you started sign-in and try again.</p>
-${SOURCE_FOOTER}
-</body>
-</html>`);
+${PAGE_END}`);
 }
 
 // Non-https targets show their scheme too, so a private-use scheme such as
@@ -93,9 +98,9 @@ const redirectTarget = (redirectUri) => {
 
 function consentPage({ clientName, redirectUri, consentId }) {
   return `${PAGE_HEAD}
-<h2>Connect an app to your ItFtI profile</h2>
+<h1>Connect an app to your ItFtI profile</h1>
 <p><strong>${escapeHtml(clientName?.trim() || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
-<p>Choose how to approve updates to your existing profile:</p>
+<p class="permission-intro">Choose how to approve updates to your existing profile:</p>
 <ul>
   <li><strong>In your browser (default):</strong> Leave the box unchecked to review and confirm each update in your browser.</li>
   <li><strong>In the connected app:</strong> Check the box to let the app publish updates. The app is responsible for asking for your approval before it publishes.</li>
@@ -108,12 +113,12 @@ function consentPage({ clientName, redirectUri, consentId }) {
     <input type="checkbox" name="allow_profile_updates" value="yes">
     <span>Allow this app to publish updates to my ItFtI profile</span>
   </label>
-  <button type="submit" name="decision" value="allow">Continue</button>
-  <button type="submit" name="decision" value="deny" class="deny">Cancel</button>
+  <div class="actions">
+    <button type="submit" name="decision" value="allow">Continue</button>
+    <button type="submit" name="decision" value="deny" class="deny">Cancel</button>
+  </div>
 </form>
-${SOURCE_FOOTER}
-</body>
-</html>`;
+${PAGE_END}`;
 }
 
 function handlePage({ flowId, allowProfileUpdates, handle = '', error }) {
@@ -122,7 +127,7 @@ function handlePage({ flowId, allowProfileUpdates, handle = '', error }) {
     : 'You review and confirm updates in your browser.';
   const description = error ? 'handle-error bluesky-handle-example' : 'bluesky-handle-example';
   return `${PAGE_HEAD}
-<h2>Sign in to ItFtI</h2>
+<h1>Sign in to ItFtI</h1>
 <p>After you sign in on Bluesky, you’ll return to the connected app.</p>
 <p><strong>Profile updates:</strong> ${updatePermission}</p>
 ${error ? `<p id="handle-error" role="alert">${escapeHtml(error)}</p>` : ''}
@@ -130,13 +135,13 @@ ${error ? `<p id="handle-error" role="alert">${escapeHtml(error)}</p>` : ''}
   <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">
   <label for="bluesky-handle"><strong>Bluesky handle</strong></label>
   <div id="bluesky-handle-example">Example: yourname.bsky.social</div>
-  <input type="text" id="bluesky-handle" name="handle" aria-describedby="${description}" value="${escapeHtml(handle)}" required autofocus>
-  <button type="submit">Sign in with Bluesky</button>
-  <button type="submit" name="decision" value="deny" class="deny" formnovalidate>Cancel</button>
+  <input type="text" id="bluesky-handle" name="handle" aria-describedby="${description}" value="${escapeHtml(handle)}" required${error ? ' autofocus' : ''}>
+  <div class="actions">
+    <button type="submit">Sign in with Bluesky</button>
+    <button type="submit" name="decision" value="deny" class="deny" formnovalidate>Cancel</button>
+  </div>
 </form>
-${SOURCE_FOOTER}
-</body>
-</html>`;
+${PAGE_END}`;
 }
 
 // A grant that was in flight when the person signed out. It answers invalid_grant and mints nothing.
@@ -435,6 +440,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   }
 
   const router = Router();
+  router.use(SIGN_IN_ASSETS, express.static(fileURLToPath(new URL('./sign-in-assets/', import.meta.url)), { index: false }));
 
   router.get('/.well-known/oauth-protected-resource', (req, res) => {
     res.json({
