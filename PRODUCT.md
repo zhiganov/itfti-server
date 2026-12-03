@@ -35,14 +35,6 @@ A published profile is an `org.itfti.profile` record in the owner's ATProto acco
 - The grant applies to one connection. Revoking publishing permission keeps that connection signed in. Signing out revokes the service's access.
 - The service stores an index of public records and the state needed for sign-in and pending actions. Private evidence stays out of the service.
 
-## Personal Profiles and Project Pages
-
-Personal profiles describe the account owner's contributions and link to the projects' own public work. The current `org.itfti.profile` record is a person's self-published account of their impact.
-
-- **Open Facilitation Library (OFL):** Pilot an account-owned project page once its maintainers agree who controls the account and who can publish on its behalf. The page must identify OFL as the project and tell readers who speaks for it. Use the pilot to see whether readers can understand and follow OFL's work independently of any one contributor.
-- **SENRI:** Describe Artem's role in starting the initiative on his personal profile and link to the [public dashboard prototype](https://senri-dashboard.netlify.app). Consider a separate page once stewardship is agreed and the group has public material it is ready to stand behind.
-- **ItFtI:** Keep [itfti.org](https://itfti.org) as the project home. Artem's profile already explains his role. Revisit an account-owned ItFtI page after the OFL pilot.
-
 ## Brand Commitments
 
 Use **ItFtI** for the product, **Bluesky** for sign-in, and **connected app** for the app that started the flow. The [ItFtI website](https://itfti.org) is the existing brand reference. The server's browser pages link to the source code under its AGPL license.
