@@ -54,6 +54,8 @@ function sweep(map, ttl, now) {
 }
 
 const SIGN_IN_ASSETS = '/assets/itfti-sign-in';
+const HANDLE_DIRECTORY = 'https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead';
+const HANDLE_PAGE_CSP = `frame-ancestors 'none'; default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src ${HANDLE_DIRECTORY}; base-uri 'none'`;
 const PAGE_HEAD = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -140,12 +142,12 @@ ${did ? `<p><strong>Signed in as:</strong> ${escapeHtml(did)}</p>` : ''}
 ${PAGE_END}`;
 }
 
-function handlePage({ flowId, allowProfileUpdates, resource, handle = '', error }) {
+function sendHandlePage(res, { flowId, allowProfileUpdates, resource, handle = '', error }) {
   const updatePermission = allowProfileUpdates
     ? 'The connected app can publish updates to your existing profile. It is responsible for asking for your approval before it publishes.'
     : 'You review and confirm updates in your browser.';
   const description = error ? 'handle-error bluesky-handle-example' : 'bluesky-handle-example';
-  return `${PAGE_HEAD}
+  return sendPage(res, `${PAGE_HEAD}
 <h1>Sign in to ItFtI</h1>
 <p>After you sign in on Bluesky, you’ll return to the connected app.</p>
 ${resource
@@ -155,14 +157,19 @@ ${error ? `<p id="handle-error" role="alert">${escapeHtml(error)}</p>` : ''}
 <form method="POST" action="/mcp/handle">
   <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">
   <label for="bluesky-handle"><strong>Bluesky handle</strong></label>
-  <div id="bluesky-handle-example">Example: yourname.bsky.social</div>
-  <input type="text" id="bluesky-handle" name="handle" aria-describedby="${description}" value="${escapeHtml(handle)}" required${error ? ' autofocus' : ''}>
+  <div id="bluesky-handle-example">
+    Example: yourname.bsky.social<span id="handle-search-help" hidden><br>Type 3 or more characters to search Bluesky’s public directory.</span>
+  </div>
+  <input type="text" id="bluesky-handle" name="handle" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="${description}" value="${escapeHtml(handle)}" required${error ? ' autofocus' : ''}>
+  <ul id="handle-suggestions" class="handle-suggestions" role="listbox" aria-label="Matching Bluesky accounts" hidden></ul>
+  <p id="handle-search-status" role="status"></p>
   <div class="actions">
     <button type="submit">Sign in with Bluesky</button>
     <button type="submit" name="decision" value="deny" class="deny" formnovalidate>Cancel</button>
   </div>
 </form>
-${PAGE_END}`;
+<script type="module" src="${SIGN_IN_ASSETS}/handle-autocomplete.js" data-directory="${HANDLE_DIRECTORY}" id="handle-autocomplete"></script>
+${PAGE_END}`, { csp: HANDLE_PAGE_CSP });
 }
 
 // A grant that was in flight when the person signed out. It answers invalid_grant and mints nothing.
@@ -470,10 +477,10 @@ export function createMcpOauth({
     if (!pending || !grantMatches(pending, pending.resource)) return sendSignInRestart(res);
     dropPending(appState);
     const flowId = addPending({ ...pending, kind: 'allowed' }, pending.createdAt);
-    return sendPage(res.status(400), handlePage({
+    return sendHandlePage(res.status(400), {
       flowId, allowProfileUpdates: pending.allowProfileUpdates === true, resource: pending.resource,
       error: 'Bluesky sign-in didn’t finish. Enter your handle to try again.',
-    }));
+    });
   }
 
   // If `state` belongs to an MCP flow, issues a one-time code carrying the DID and
@@ -638,7 +645,7 @@ export function createMcpOauth({
     const allowProfileUpdates = !external && (decision === 'allow_profile_updates' || allow_profile_updates === 'yes');
     const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates });
     setFlowCookie(res, pending.nonce);
-    return sendPage(res, handlePage({ flowId, allowProfileUpdates, resource: pending.resource }));
+    return sendHandlePage(res, { flowId, allowProfileUpdates, resource: pending.resource });
   });
 
   // Step 3: cancel or start the ATProto sign-in for the handle given.
@@ -657,9 +664,9 @@ export function createMcpOauth({
     const typed = cleanHandle(handle);
     const retry = (status, error) => {
       if (!peekPending(flow_id, 'allowed')) return sendSignInRestart(res);
-      return sendPage(res.status(status), handlePage({
+      return sendHandlePage(res.status(status), {
         flowId: flow_id, allowProfileUpdates: allowed.allowProfileUpdates === true, resource: allowed.resource, handle: typed, error,
-      }));
+      });
     };
     if (!typed) return retry(400, 'Enter your Bluesky handle to continue.');
     try {
