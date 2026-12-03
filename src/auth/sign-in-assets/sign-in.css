@@ -118,6 +118,50 @@ input[type="text"] {
   font: inherit;
 }
 
+.handle-suggestions {
+  list-style: none;
+  border: 2px solid var(--ink);
+  border-block-start: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.handle-suggestions li {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 48px;
+  padding: .375rem .75rem;
+  cursor: pointer;
+}
+
+.handle-suggestions li + li {
+  border-block-start: 1px solid var(--ink);
+  margin-block-start: 0;
+}
+
+.handle-suggestions li:hover {
+  text-decoration: underline;
+}
+
+.handle-suggestions [aria-selected="true"] {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.handle-suggestions span,
+#handle-search-status {
+  font-size: .875rem;
+}
+
+#handle-search-status {
+  margin: 0;
+}
+
+#handle-search-status:not(:empty) {
+  margin-block-start: .5rem;
+}
+
 #handle-error {
   border-block: 2px solid var(--ink);
   padding-block: .75rem;
