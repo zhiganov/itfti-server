@@ -100,7 +100,8 @@ function consentPage({ clientName, redirectUri, consentId }) {
   <li><strong>In your browser (default):</strong> Leave the box unchecked to review and confirm each update in your browser.</li>
   <li><strong>In the connected app:</strong> Check the box to let the app publish updates. The app is responsible for asking for your approval before it publishes.</li>
 </ul>
-<p>Publishing your profile for the first time or removing it always requires browser confirmation. You can revoke the app’s publishing permission without signing out.</p>
+<p>Publishing your profile for the first time or removing it always requires browser confirmation.</p>
+<p>To revoke publishing permission for this connection, ask the connected app: “Revoke my ItFtI publishing permission.” You’ll stay signed in.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
   <label class="publish-permission">
