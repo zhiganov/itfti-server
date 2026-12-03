@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SCOPE } from '../rules/config.js';
 import { createClientRegistry } from './clients.js';
+import { IDENTITY_SCOPE } from './externalTokens.js';
 import { signToken, verifyToken } from './jwt.js';
 import { isSameOrigin } from './sameOrigin.js';
 import { cleanHandle, escapeHtml, SOURCE_FOOTER } from '../html.js';
@@ -16,6 +17,7 @@ const PENDING_TTL_MS = 10 * 60 * 1000;
 const CODE_TTL_MS = 5 * 60 * 1000;
 const ACCESS_TTL_S = 24 * 60 * 60;
 const REFRESH_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
+const PROFILE_SCOPES = SCOPE.split(' ');
 const MAX_REDIRECT_URIS = 5;
 const MAX_REDIRECT_URI_LENGTH = 2000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
@@ -121,7 +123,24 @@ function consentPage({ clientName, redirectUri, consentId }) {
 ${PAGE_END}`;
 }
 
-function handlePage({ flowId, allowProfileUpdates, handle = '', error }) {
+function identityConsentPage({ clientName, redirectUri, consentId, resource, did }) {
+  return `${PAGE_HEAD}
+<h1>Share your Bluesky identity</h1>
+<p><strong>${escapeHtml(clientName?.trim() || 'An unnamed app')}</strong> wants to sign you in to <strong>${escapeHtml(resource)}</strong>. After sign-in you’ll return to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
+<p>This service will receive your Bluesky account identifier (DID). This sign-in gives it no permission to publish or change your profile.</p>
+${did ? `<p><strong>Signed in as:</strong> ${escapeHtml(did)}</p>` : ''}
+<form method="POST" action="/mcp/consent">
+  <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
+  <div class="actions">
+    <button type="submit" name="decision" value="allow">${did ? 'Share this identity' : 'Continue with Bluesky'}</button>
+    <button type="submit" name="decision" value="deny" class="deny">Cancel</button>
+    ${did ? '<button type="submit" name="decision" value="other_account" class="deny">Use another account</button>' : ''}
+  </div>
+</form>
+${PAGE_END}`;
+}
+
+function handlePage({ flowId, allowProfileUpdates, resource, handle = '', error }) {
   const updatePermission = allowProfileUpdates
     ? 'The connected app can publish updates to your existing profile. It is responsible for asking for your approval before it publishes.'
     : 'You review and confirm updates in your browser.';
@@ -129,7 +148,9 @@ function handlePage({ flowId, allowProfileUpdates, handle = '', error }) {
   return `${PAGE_HEAD}
 <h1>Sign in to ItFtI</h1>
 <p>After you sign in on Bluesky, you’ll return to the connected app.</p>
-<p><strong>Profile updates:</strong> ${updatePermission}</p>
+${resource
+    ? `<p>Signing in shares your Bluesky DID with <strong>${escapeHtml(resource)}</strong>. It gives no permission to publish or change your profile.</p>`
+    : `<p><strong>Profile updates:</strong> ${updatePermission}</p>`}
 ${error ? `<p id="handle-error" role="alert">${escapeHtml(error)}</p>` : ''}
 <form method="POST" action="/mcp/handle">
   <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">
@@ -147,7 +168,10 @@ ${PAGE_END}`;
 // A grant that was in flight when the person signed out. It answers invalid_grant and mints nothing.
 class GrantRevoked extends Error {}
 
-export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = console, getAtprotoClient, limiters = {}, now = Date.now }) {
+export function createMcpOauth({
+  store, publicBaseUrl, jwtSecret, externalTokens, logger = console,
+  getAtprotoClient, getIdentityClient, getBrowserSession, limiters = {}, now = Date.now,
+}) {
   const pass = (req, res, next) => next();
   const limitRegister = limiters.register || pass;
   const limitFlow = limiters.flow || pass;
@@ -162,7 +186,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   // code and is bound to the client only when the code is exchanged.
   const authCodes = new Map();
   store.register('mcp-auth-codes', authCodes, { encrypted: true });
-  const refreshing = new Set();
+  const issuing = new Set(); // one token issuance at a time per client, across both audiences
   // did -> stamp of the person's last sign-out (ms, always rising per DID). An access token carries
   // the stamp that was current when it was minted (claim "so") and is void once the stamp moves on.
   const signedOutAt = new Map();
@@ -171,6 +195,25 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   const signOutCount = new Map();
 
   const refreshHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
+  const profileResource = `${publicBaseUrl}/mcp`;
+  const isProfileResource = (resource) => resource === undefined || resource === profileResource;
+  const isExternalResource = (resource) => externalTokens != null && resource === externalTokens.resource;
+  const hasExternalScope = (scope) => externalTokens != null && typeof scope === 'string' &&
+    scope.split(/\s+/).includes(externalTokens.scope);
+
+  // Legacy profile grants have no stored resource. External grants always carry
+  // the exact resource and scope that were active when the person consented.
+  const grantMatches = (grant, resource) => grant.resource === undefined
+    ? isProfileResource(resource)
+    : isExternalResource(resource) && grant.resource === resource && grant.scope === externalTokens.scope;
+
+  function targetError(resource, scope) {
+    if (isProfileResource(resource)) {
+      return hasExternalScope(scope) || (scope !== undefined && typeof scope !== 'string') ? 'invalid_scope' : null;
+    }
+    if (!isExternalResource(resource)) return 'invalid_target';
+    return scope === undefined || scope === externalTokens.scope ? null : 'invalid_scope';
+  }
 
   function mintAccessToken({ did, clientId, profileUpdateGrant }) {
     return signToken(jwtSecret, {
@@ -180,47 +223,71 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     }, ACCESS_TTL_S);
   }
 
-  async function issueTokens(client, { did, allowProfileUpdates }) {
+  async function issueTokens(client, { did, allowProfileUpdates, resource }) {
+    const external = resource !== undefined;
+    const tokens = external ? externalTokens : null;
+    const externalAccessToken = tokens?.sign({ did, clientId: client.client_id, now: now() });
     const refreshToken = crypto.randomBytes(32).toString('base64url');
     const signOutsBefore = signOutCount.get(did) ?? 0;
+    const previousExternal = client.externalRefresh;
     const previousHash = client.refreshTokenHash;
     const previousExpiry = client.refreshTokenExpiresAt;
     const previousDid = client.refreshDid;
     const newHash = refreshHash(refreshToken);
+    const refresh = {
+      refreshTokenHash: newHash,
+      refreshTokenExpiresAt: now() + REFRESH_LIFETIME_MS,
+      refreshDid: did, // refreshed tokens are minted for this DID only
+    };
+    if (external) {
+      client.externalRefresh = { ...refresh, resource, scope: tokens.scope };
+    } else {
+      Object.assign(client, refresh);
+    }
     // Only a new browser consent can enable publishing. A new grant cannot
     // upgrade access tokens or approve drafts already issued to this client.
-    if (allowProfileUpdates === true) client.profileUpdateGrant = crypto.randomUUID();
-    if (allowProfileUpdates === false) delete client.profileUpdateGrant;
+    if (!external && allowProfileUpdates === true) client.profileUpdateGrant = crypto.randomUUID();
+    if (!external && allowProfileUpdates === false) delete client.profileUpdateGrant;
     const profileUpdateGrant = client.profileUpdateGrant;
-    client.refreshTokenHash = newHash;
-    client.refreshTokenExpiresAt = now() + REFRESH_LIFETIME_MS;
-    client.refreshDid = did; // refreshed tokens are minted for this DID only
     clients.markDirty();
+    const currentHash = () => (external ? client.externalRefresh : client)?.refreshTokenHash;
+    const signedOut = () => (signOutCount.get(did) ?? 0) !== signOutsBefore;
+    issuing.add(client.client_id);
     try {
       await store.saveNow();
     } catch (error) {
-      if (client.refreshTokenHash === newHash) {
-        client.refreshTokenHash = previousHash;
-        client.refreshTokenExpiresAt = previousExpiry;
-        client.refreshDid = previousDid;
-        if (allowProfileUpdates === true && client.profileUpdateGrant === profileUpdateGrant) delete client.profileUpdateGrant;
+      if (signedOut()) throw new GrantRevoked();
+      if (currentHash() === newHash) {
+        if (external) {
+          client.externalRefresh = previousExternal;
+        } else {
+          client.refreshTokenHash = previousHash;
+          client.refreshTokenExpiresAt = previousExpiry;
+          client.refreshDid = previousDid;
+          if (allowProfileUpdates === true && client.profileUpdateGrant === profileUpdateGrant) delete client.profileUpdateGrant;
+        }
         clients.markDirty();
       }
       throw error;
+    } finally {
+      issuing.delete(client.client_id);
     }
     // A sign-out can land while the save above is waiting. It clears the refresh state, so
     // if this grant's state is gone, or a sign-out was counted, mint nothing.
-    if (client.refreshTokenHash !== newHash || client.did !== did || (signOutCount.get(did) ?? 0) !== signOutsBefore) {
+    if (currentHash() !== newHash || client.did !== did || signedOut()) {
       throw new GrantRevoked();
     }
     return {
-      access_token: mintAccessToken({
-        did, clientId: client.client_id,
-        profileUpdateGrant: client.profileUpdateGrant === profileUpdateGrant ? profileUpdateGrant : undefined,
-      }),
+      access_token: external
+        ? externalAccessToken
+        : mintAccessToken({
+          did, clientId: client.client_id,
+          profileUpdateGrant: client.profileUpdateGrant === profileUpdateGrant ? profileUpdateGrant : undefined,
+        }),
       token_type: 'Bearer',
-      expires_in: ACCESS_TTL_S,
+      expires_in: external ? tokens.expiresIn : ACCESS_TTL_S,
       refresh_token: refreshToken,
+      ...(external && { scope: tokens.scope }),
     };
   }
 
@@ -276,7 +343,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     // Cancel unfinished consent flows too, so an older authorization cannot
     // turn publishing back on when it finishes.
     for (const [id, flow] of pendingAuths) {
-      if (flow.mcpClientId === clientId) dropPending(id);
+      if (flow.mcpClientId === clientId && flow.resource === undefined) dropPending(id);
     }
     for (const [code, entry] of authCodes) {
       if (entry.mcpClientId === clientId && entry.allowProfileUpdates) {
@@ -297,10 +364,11 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     store.markDirty('mcp-signed-out');
     const unbound = new Set();
     for (const client of clients.list()) {
-      if (client.did === did || client.refreshDid === did) {
+      if (client.did === did || client.refreshDid === did || client.externalRefresh?.refreshDid === did) {
         delete client.refreshTokenHash;
         delete client.refreshTokenExpiresAt;
         delete client.refreshDid;
+        delete client.externalRefresh;
         if (client.did === did) {
           clients.unbind(client.client_id);
           unbound.add(client.client_id);
@@ -392,18 +460,18 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   function checkMcpCallback(req, appState) {
     if (!isString(appState) || !appState.startsWith(MCP_STATE_PREFIX)) return null;
     const pending = peekPending(appState, 'atproto');
-    if (!pending) return { error: 'sign_in_expired' };
+    if (!pending || !grantMatches(pending, pending.resource)) return { error: 'sign_in_expired' };
     return { error: nonceMatches(req, pending) ? null : 'sign_in_not_started_here' };
   }
 
   // A failed provider return can go back to the handle step for the time left on the flow.
   function retryMcpCallback(res, appState) {
     const pending = peekPending(appState, 'atproto');
-    if (!pending) return sendSignInRestart(res);
+    if (!pending || !grantMatches(pending, pending.resource)) return sendSignInRestart(res);
     dropPending(appState);
     const flowId = addPending({ ...pending, kind: 'allowed' }, pending.createdAt);
     return sendPage(res.status(400), handlePage({
-      flowId, allowProfileUpdates: pending.allowProfileUpdates === true,
+      flowId, allowProfileUpdates: pending.allowProfileUpdates === true, resource: pending.resource,
       error: 'Bluesky sign-in didn’t finish. Enter your handle to try again.',
     }));
   }
@@ -418,7 +486,11 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     if (!pending || pending.kind !== 'atproto') return null;
     dropPending(state);
 
-    if (pending.createdAt < now() - PENDING_TTL_MS) {
+    return finishConsent(pending, did);
+  }
+
+  function finishConsent(pending, did) {
+    if (pending.createdAt < now() - PENDING_TTL_MS || !grantMatches(pending, pending.resource)) {
       return clientRedirect(pending, { error: 'access_denied' });
     }
     if (!clients.get(pending.mcpClientId)) {
@@ -433,6 +505,8 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       codeChallenge: pending.codeChallenge,
       redirectUri: pending.redirectUri,
       allowProfileUpdates: pending.allowProfileUpdates === true,
+      resource: pending.resource,
+      scope: pending.scope,
       createdAt: now(),
     });
     store.markDirty('mcp-auth-codes');
@@ -444,9 +518,10 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
 
   router.get('/.well-known/oauth-protected-resource', (req, res) => {
     res.json({
-      resource: `${publicBaseUrl}/mcp`,
+      resource: profileResource,
       authorization_servers: [publicBaseUrl],
       bearer_methods_supported: ['header'],
+      ...(externalTokens && { scopes_supported: PROFILE_SCOPES }),
     });
   });
 
@@ -460,9 +535,14 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       grant_types_supported: ['authorization_code', 'refresh_token'],
       token_endpoint_auth_methods_supported: ['none'],
       code_challenge_methods_supported: ['S256'],
-      scopes_supported: SCOPE.split(' '),
+      scopes_supported: [...PROFILE_SCOPES, ...(externalTokens ? [externalTokens.scope] : [])],
+      ...(externalTokens && { jwks_uri: `${publicBaseUrl}/.well-known/jwks.json` }),
     });
   });
+
+  if (externalTokens) {
+    router.get('/.well-known/jwks.json', (req, res) => res.json(externalTokens.jwks));
+  }
 
   router.post('/mcp/register', limitRegister, express.json({ limit: '16kb' }), (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -495,7 +575,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
 
   // Step 1: validate, then ask the person whether to let this client sign in.
   router.get('/mcp/authorize', limitFlow, (req, res) => {
-    const { response_type, client_id, redirect_uri, state, code_challenge, code_challenge_method } = req.query;
+    const { response_type, client_id, redirect_uri, state, code_challenge, code_challenge_method, resource, scope } = req.query;
     if (![response_type, client_id, redirect_uri, state, code_challenge].every(isString)) {
       return res.status(400).json({ error: 'Missing required OAuth parameters (response_type, client_id, redirect_uri, state, code_challenge)' });
     }
@@ -512,6 +592,13 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     if (!mcpClient.redirect_uris.includes(redirect_uri)) {
       return res.status(400).json({ error: 'redirect_uri does not match registered URIs' });
     }
+    const error = targetError(resource, scope);
+    if (error) return res.status(400).json({ error });
+    const external = isExternalResource(resource);
+    if (external && code_challenge_method !== 'S256') {
+      return res.status(400).json({ error: 'invalid_request', error_description: 'code_challenge_method=S256 is required' });
+    }
+    const browserDid = external ? getBrowserSession(req)?.did : undefined;
     // One nonce per browser: reuse a valid cookie so concurrent flows in one browser coexist.
     const existing = req.cookies?.[FLOW_COOKIE];
     const nonce = typeof existing === 'string' && /^[A-Za-z0-9_-]{22}$/.test(existing)
@@ -519,9 +606,11 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       : crypto.randomBytes(16).toString('base64url');
     const consentId = addPending({
       kind: 'consent', mcpClientId: client_id, redirectUri: redirect_uri, codeChallenge: code_challenge, clientState: state, nonce,
+      ...(external && { resource, scope: externalTokens.scope, browserDid }),
     });
     setFlowCookie(res, nonce);
-    return sendPage(res, consentPage({ clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId }));
+    const page = { clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId };
+    return sendPage(res, external ? identityConsentPage({ ...page, resource, did: browserDid }) : consentPage(page));
   });
 
   // Step 2: Continue or Cancel. The consent id is a single-use secret from the page above,
@@ -531,14 +620,25 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const pending = boundPending(req, res, consent_id, 'consent');
     if (!pending) return;
     dropPending(consent_id); // single use, whatever the decision
-    if (decision !== 'allow' && decision !== 'allow_profile_updates') {
+    const external = pending.resource !== undefined;
+    if (!grantMatches(pending, pending.resource)) return sendSignInRestart(res);
+    const proceed = external
+      ? decision === 'allow' || (decision === 'other_account' && pending.browserDid)
+      : decision === 'allow' || decision === 'allow_profile_updates';
+    if (!proceed) {
       return res.redirect(clientRedirect(pending, { error: 'access_denied' }));
     }
+    if (external && pending.browserDid && decision === 'allow') {
+      if (getBrowserSession(req)?.did !== pending.browserDid) {
+        return sendSignInRestart(res, 'Your signed-in account changed. Start again to choose which identity to share.');
+      }
+      return res.redirect(finishConsent(pending, pending.browserDid));
+    }
     // An already-open consent page can still send the former explicit opt-in button value.
-    const allowProfileUpdates = decision === 'allow_profile_updates' || allow_profile_updates === 'yes';
+    const allowProfileUpdates = !external && (decision === 'allow_profile_updates' || allow_profile_updates === 'yes');
     const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates });
     setFlowCookie(res, pending.nonce);
-    return sendPage(res, handlePage({ flowId, allowProfileUpdates }));
+    return sendPage(res, handlePage({ flowId, allowProfileUpdates, resource: pending.resource }));
   });
 
   // Step 3: cancel or start the ATProto sign-in for the handle given.
@@ -546,6 +646,10 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const { flow_id, handle, decision } = req.body || {};
     const allowed = boundPending(req, res, flow_id, 'allowed');
     if (!allowed) return;
+    if (!grantMatches(allowed, allowed.resource)) {
+      dropPending(flow_id);
+      return sendSignInRestart(res);
+    }
     if (decision === 'deny') {
       dropPending(flow_id);
       return res.redirect(clientRedirect(allowed, { error: 'access_denied' }));
@@ -554,16 +658,17 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const retry = (status, error) => {
       if (!peekPending(flow_id, 'allowed')) return sendSignInRestart(res);
       return sendPage(res.status(status), handlePage({
-        flowId: flow_id, allowProfileUpdates: allowed.allowProfileUpdates === true, handle: typed, error,
+        flowId: flow_id, allowProfileUpdates: allowed.allowProfileUpdates === true, resource: allowed.resource, handle: typed, error,
       }));
     };
     if (!typed) return retry(400, 'Enter your Bluesky handle to continue.');
     try {
-      const oauthClient = await getAtprotoClient();
+      const external = allowed.resource !== undefined;
+      const oauthClient = await (external ? getIdentityClient() : getAtprotoClient());
       const internalState = addPending({ ...allowed, kind: 'atproto' });
       let authUrl;
       try {
-        authUrl = await oauthClient.authorize(typed, { state: internalState, scope: SCOPE });
+        authUrl = await oauthClient.authorize(typed, { state: internalState, scope: external ? IDENTITY_SCOPE : SCOPE });
       } catch (err) {
         dropPending(internalState);
         logger.warn(`MCP authorize: sign-in could not start (${err.name || 'error'})`);
@@ -583,27 +688,27 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   });
 
   router.post('/mcp/token', express.urlencoded({ extended: false, limit: '16kb' }), async (req, res) => {
+    res.set({ 'Cache-Control': 'no-store', Pragma: 'no-cache' });
     try {
-      const { grant_type, code, client_id, redirect_uri, code_verifier, refresh_token } = req.body || {};
+      const { grant_type, code, client_id, redirect_uri, code_verifier, refresh_token, resource, scope } = req.body || {};
+      const error = targetError(resource, scope);
+      if (error) return res.status(400).json({ error });
 
       if (grant_type === 'refresh_token') {
         const client = clients.get(client_id);
-        if (!client || !client.did || client.refreshDid !== client.did || !isString(refresh_token) ||
-          !client.refreshTokenHash || !Number.isFinite(client.refreshTokenExpiresAt) ||
-          client.refreshTokenExpiresAt <= now() || refreshing.has(client_id)) {
+        const grant = isExternalResource(resource) ? client?.externalRefresh : client;
+        if (!client?.did || !grant || grant.refreshDid !== client.did || !isString(refresh_token) ||
+          !grant.refreshTokenHash || !Number.isFinite(grant.refreshTokenExpiresAt) ||
+          grant.refreshTokenExpiresAt <= now() || issuing.has(client_id)) {
           return res.status(400).json({ error: 'invalid_grant' });
         }
         const presented = Buffer.from(refreshHash(refresh_token), 'hex');
-        const stored = Buffer.from(client.refreshTokenHash, 'hex');
+        const stored = Buffer.from(grant.refreshTokenHash, 'hex');
         if (presented.length !== stored.length || !crypto.timingSafeEqual(presented, stored)) {
           return res.status(400).json({ error: 'invalid_grant' });
         }
-        refreshing.add(client_id);
-        try {
-          return res.json(await issueTokens(client, { did: client.refreshDid }));
-        } finally {
-          refreshing.delete(client_id);
-        }
+        if (!grantMatches(grant, resource)) return res.status(400).json({ error: 'invalid_target' });
+        return res.json(await issueTokens(client, { did: grant.refreshDid, resource: grant.resource }));
       }
 
       if (grant_type !== 'authorization_code') {
@@ -632,8 +737,9 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       if (expected !== authCode.codeChallenge) {
         return res.status(400).json({ error: 'invalid_grant', error_description: 'PKCE verification failed' });
       }
+      if (!grantMatches(authCode, resource)) return res.status(400).json({ error: 'invalid_target' });
       const client = clients.get(client_id);
-      if (!client) return res.status(400).json({ error: 'invalid_grant' });
+      if (!client || issuing.has(client_id)) return res.status(400).json({ error: 'invalid_grant' });
       // Bind on the first exchange; never rebind to a different DID.
       const previousDid = client.did;
       if (previousDid && previousDid !== authCode.did) {
@@ -645,6 +751,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
         return res.json(await issueTokens(client, {
           did: authCode.did,
           allowProfileUpdates: authCode.allowProfileUpdates === true,
+          resource: authCode.resource,
         }));
       } catch (error) {
         if (error instanceof GrantRevoked) throw error; // a sign-out unbound the client: leave it so

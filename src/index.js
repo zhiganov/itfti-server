@@ -59,6 +59,11 @@ async function createAuthFromEnv(store) {
       publicBaseUrl: PUBLIC_BASE_URL,
       privateKeyB64: process.env.ATPROTO_PRIVATE_KEY,
       jwtSecret: process.env.MCP_JWT_SECRET,
+      externalMcp: {
+        resource: process.env.EXTERNAL_MCP_RESOURCE_URL,
+        scope: process.env.EXTERNAL_MCP_SCOPE,
+        privateKeyB64: process.env.EXTERNAL_MCP_SIGNING_KEY,
+      },
     });
   } catch (err) {
     console.error(`Sign-in is disabled: ${err.message}`);
