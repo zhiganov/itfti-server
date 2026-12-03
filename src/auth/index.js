@@ -7,7 +7,7 @@ import rateLimit from 'express-rate-limit';
 import { SCOPE } from '../rules/config.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { BudgetedOAuthClient } from './budgetedOAuthClient.js';
-import { createMcpOauth, sendPage } from './mcpOauth.js';
+import { createMcpOauth, sendPage, sendSignInRestart } from './mcpOauth.js';
 import { cleanHandle, escapeHtml, SOURCE_FOOTER } from '../html.js';
 
 export { bearerFrom } from './bearerAuth.js';
@@ -318,38 +318,38 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     }
   });
 
-  // The one ATProto callback: serves the MCP flow and the browser flow.
-  router.get('/auth/callback', async (req, res) => {
-    const params = new URLSearchParams(req.url.split('?')[1] || '');
-    // Our state is the appState the library stored under its own. Read it here because
-    // callback() returns it only after exchanging the code.
-    const mcpCheck = mcp.checkMcpCallback(req, oauthStates.get(params.get('state'))?.value?.appState);
+  async function completeSignIn(req, res, params, appState) {
+    const mcpCheck = mcp.checkMcpCallback(req, appState);
     if (mcpCheck?.error) {
       logger.warn(`MCP sign-in callback refused: ${mcpCheck.error}`);
-      return res.status(400).json({ error: mcpCheck.error });
+      return mcpCheck.error === 'sign_in_not_started_here'
+        ? sendSignInRestart(res, 'This sign-in didn’t start in this browser.')
+        : sendSignInRestart(res);
     }
     let result;
     try {
       result = await client.callback(params);
     } catch (err) {
       logger.warn(`Sign-in callback failed (${err.name || 'error'})`);
-      return res.status(400).json({ error: 'sign_in_failed' });
+      return mcpCheck
+        ? mcp.retryMcpCallback(res, appState)
+        : sendSignInRestart(res, 'Bluesky sign-in didn’t finish.');
     }
     try {
       const did = result.session.did || result.session.sub;
       if (mcpCheck) {
         const mcpRedirect = await mcp.tryMcpCallback(result.state, did);
-        if (!mcpRedirect) return res.status(400).json({ error: 'sign_in_expired' });
+        if (!mcpRedirect) return sendSignInRestart(res);
         return res.status(302).set('Location', mcpRedirect).end();
       }
 
       const browser = decodeBrowserState(result.state);
-      if (!browser) return res.status(400).json({ error: 'unknown_sign_in' });
+      if (!browser) return sendSignInRestart(res);
       const cookieNonce = req.cookies?.[LOGIN_COOKIE];
       res.clearCookie(LOGIN_COOKIE, { httpOnly: true, secure: true, sameSite: 'lax', path: '/auth' });
       if (typeof cookieNonce !== 'string' || cookieNonce !== browser.nonce) {
         logger.warn('Sign-in callback refused: it was not started in this browser');
-        return res.status(400).json({ error: 'sign_in_not_started_here' });
+        return sendSignInRestart(res, 'This sign-in didn’t start in this browser.');
       }
       res.cookie(SESSION_COOKIE, createBrowserSession(did), {
         httpOnly: true,
@@ -361,8 +361,17 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
       res.redirect(browser.returnPath);
     } catch (err) {
       logger.error(`Sign-in callback error (${err.name || 'error'})`);
-      res.status(500).json({ error: 'server_error' });
+      return sendSignInRestart(res, 'Couldn’t finish signing in with Bluesky.', 500);
     }
+  }
+
+  // The SDK returns appState only after exchanging the code. Read it before the
+  // exchange and finish one callback at a time so a replay cannot replace a live flow.
+  router.get('/auth/callback', (req, res) => {
+    const params = new URLSearchParams(req.url.split('?')[1] || '');
+    const appState = oauthStates.get(params.get('state'))?.value?.appState;
+    const complete = () => completeSignIn(req, res, params, appState);
+    return typeof appState === 'string' ? requestLock(`sign-in-callback:${appState}`, complete) : complete();
   });
 
   router.post('/auth/logout', (req, res) => {

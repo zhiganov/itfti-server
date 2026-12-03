@@ -126,8 +126,11 @@ const post = (t, who, pathname, body) =>
     headers: { 'content-type': 'application/x-www-form-urlencoded', origin: BASE, ...who.header(pathname) },
   }).then(who.keep);
 
-async function allow(t, who, flow) {
-  const page = await post(t, who, '/mcp/consent', { consent_id: flow.consentId, decision: 'allow' });
+async function allow(t, who, flow, { allowProfileUpdates = false } = {}) {
+  const page = await post(t, who, '/mcp/consent', {
+    consent_id: flow.consentId, decision: 'allow',
+    ...(allowProfileUpdates && { allow_profile_updates: 'yes' }),
+  });
   assert.equal(page.status, 200);
   return { ...flow, flowId: (await page.text()).match(/name="flow_id" value="([^"]+)"/)[1] };
 }
@@ -142,22 +145,26 @@ async function goToBluesky(t, who, flow) {
 
 const startSignIn = async (t, who) => goToBluesky(t, who, await allow(t, who, await openConsent(t, who)));
 
-const returnFromBluesky = (t, who, state) =>
-  fetch(`${t.url}/auth/callback?${new URLSearchParams({ iss: ISSUER, state, code: 'fictional-code' })}`, {
+const returnFromBluesky = (t, who, state, result = { code: 'fictional-code' }) =>
+  fetch(`${t.url}/auth/callback?${new URLSearchParams({ iss: ISSUER, state, ...result })}`, {
     redirect: 'manual', headers: who.header('/auth/callback', { crossSite: true }),
   });
 
 const browserSessions = (res) => res.headers.getSetCookie().filter((c) => c.startsWith(`${SESSION_COOKIE}=`));
 
-async function assertRefused(t, res, error) {
+async function assertRefused(t, res, message) {
   assert.equal(res.status, 400);
-  assert.deepEqual(await res.json(), { error });
+  assert.match(res.headers.get('content-type'), /^text\/html/);
+  const html = await res.text();
+  assert.match(html, message);
+  assert.match(html, /Return to the app or page where you started sign-in/);
+  assert.doesNotMatch(html, /name="flow_id"/);
   assert.equal(res.headers.get('location'), null);
   assert.deepEqual(browserSessions(res), []);
   assert.equal(t.net.tokenCalls, 0, 'the Bluesky code must not be exchanged');
 }
 
-async function assertSignedIn(t, flow, res) {
+async function assertSignedIn(t, flow, res, { allowProfileUpdates = false } = {}) {
   assert.equal(res.status, 302);
   const target = new URL(res.headers.get('location'));
   assert.equal(target.origin + target.pathname, REDIRECT);
@@ -171,7 +178,10 @@ async function assertSignedIn(t, flow, res) {
     }),
   });
   assert.equal(tokens.status, 200);
-  assert.deepEqual(t.auth.verifyMcpToken((await tokens.json()).access_token), { did: USER, clientId: flow.client.client_id });
+  const ctx = t.auth.verifyMcpToken((await tokens.json()).access_token);
+  assert.equal(ctx?.did, USER);
+  assert.equal(ctx?.clientId, flow.client.client_id);
+  assert.equal(t.auth.canPublishProfileUpdate(ctx), allowProfileUpdates);
 }
 
 test('the browser that clicked Allow returns to the app with a working code', () => withServer(async (t) => {
@@ -180,10 +190,30 @@ test('the browser that clicked Allow returns to the app with a working code', ()
   await assertSignedIn(t, flow, await returnFromBluesky(t, me, flow.state));
 }));
 
+test('a failed Bluesky return offers a retry with the same publishing permission', () => withServer(async (t) => {
+  const me = browser(t.clock);
+  const opened = await openConsent(t, me);
+  const flow = await goToBluesky(t, me, await allow(t, me, opened, { allowProfileUpdates: true }));
+  const failed = await returnFromBluesky(t, me, flow.state, { error: 'access_denied' });
+  assert.equal(failed.status, 400);
+  assert.match(failed.headers.get('content-type'), /^text\/html/);
+  assert.deepEqual(browserSessions(failed), []);
+  assert.equal(t.net.tokenCalls, 0);
+  const html = await failed.text();
+  assert.match(html, /Enter your handle to try again/);
+  assert.match(html, /The connected app can publish updates/);
+  assert.match(html, /<form method="POST" action="\/mcp\/handle">/);
+  const flowId = html.match(/name="flow_id" value="([^"]+)"/)?.[1];
+  assert.ok(flowId);
+  assert.notEqual(flowId, flow.flowId);
+  const retried = await goToBluesky(t, me, { ...flow, flowId });
+  await assertSignedIn(t, retried, await returnFromBluesky(t, me, retried.state), { allowProfileUpdates: true });
+}));
+
 test('a browser that never saw the Allow page is refused, and the right one can still finish', () => withServer(async (t) => {
   const starter = browser(t.clock);
   const flow = await startSignIn(t, starter);
-  await assertRefused(t, await returnFromBluesky(t, browser(t.clock), flow.state), 'sign_in_not_started_here');
+  await assertRefused(t, await returnFromBluesky(t, browser(t.clock), flow.state), /didn’t start in this browser/);
   await assertSignedIn(t, flow, await returnFromBluesky(t, starter, flow.state));
 }));
 
@@ -192,14 +222,14 @@ test('a browser with its own sign-in under way cannot finish someone else\'s', (
   const other = browser(t.clock);
   const flow = await startSignIn(t, starter);
   await startSignIn(t, other);
-  await assertRefused(t, await returnFromBluesky(t, other, flow.state), 'sign_in_not_started_here');
+  await assertRefused(t, await returnFromBluesky(t, other, flow.state), /didn’t start in this browser/);
 }));
 
 test('an expired MCP sign-in is refused', () => withServer(async (t) => {
   const me = browser(t.clock);
   const flow = await startSignIn(t, me);
   t.clock.t += 11 * MINUTE;
-  await assertRefused(t, await returnFromBluesky(t, me, flow.state), 'sign_in_expired');
+  await assertRefused(t, await returnFromBluesky(t, me, flow.state), /has expired or already ended/);
 }));
 
 test('an expired MCP sign-in is refused after a newer one has cleared its record', () => withServer(async (t) => {
@@ -207,7 +237,7 @@ test('an expired MCP sign-in is refused after a newer one has cleared its record
   const flow = await startSignIn(t, me);
   t.clock.t += 11 * MINUTE;
   await openConsent(t, me);
-  await assertRefused(t, await returnFromBluesky(t, me, flow.state), 'sign_in_expired');
+  await assertRefused(t, await returnFromBluesky(t, me, flow.state), /has expired or already ended/);
 }));
 
 test('a slow sign-in still works: each step has its own ten minutes', () => withServer(async (t) => {
