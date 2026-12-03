@@ -203,6 +203,7 @@ test('a failed Bluesky return offers a retry with the same publishing permission
   assert.match(html, /Enter your handle to try again/);
   assert.match(html, /The connected app can publish updates/);
   assert.match(html, /<form method="POST" action="\/mcp\/handle">/);
+  assert.match(html, /src="\/assets\/itfti-sign-in\/handle-autocomplete\.js"/);
   const flowId = html.match(/name="flow_id" value="([^"]+)"/)?.[1];
   assert.ok(flowId);
   assert.notEqual(flowId, flow.flowId);

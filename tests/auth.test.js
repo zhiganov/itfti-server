@@ -129,7 +129,7 @@ async function openMcpHandle(t, { client: existing, state = 'client-state', cons
   assert.equal(allowed.status, 200);
   const handleHtml = await allowed.text();
   const flowId = handleHtml.match(/name="flow_id" value="([0-9a-f]+)"/)[1];
-  return { client, verifier, challenge, consentId, flowId, cookie, handleHtml };
+  return { client, verifier, challenge, consentId, flowId, cookie, handleHtml, handleHeaders: allowed.headers };
 }
 
 // Submits the handle form and returns the state the fake ATProto callback would carry.
@@ -909,6 +909,7 @@ test('handle errors offer a retry without changing the publishing choice', async
     assert.equal(failed.status, 400);
     const html = await failed.text();
     assert.match(html, /Check your handle and try again/);
+    assert.match(html, /src="\/assets\/itfti-sign-in\/handle-autocomplete\.js"/);
     assert.match(html, /value="mistyped&amp;example\.test"/);
     assert.match(html, /The connected app can publish updates/);
     assert.ok(html.includes(`name="flow_id" value="${flowId}"`));
@@ -1564,10 +1565,23 @@ test('the consent, handle and login pages link to the source code, and the conse
   }
 });
 
-test('the MCP sign-in stylesheet and its three local fonts are served', async () => {
+test('the MCP handle page serves the sign-in styles, fonts and autocomplete script', async () => {
   const t = await setup({ atprotoClient: fakeAtprotoClient() });
   try {
-    const { handleHtml } = await openMcpHandle(t);
+    const { handleHtml, handleHeaders } = await openMcpHandle(t);
+    const script = handleHtml.match(/<script type="module" src="([^"]+)" data-directory="([^"]+)"/);
+    assert.ok(script);
+    assert.equal(script[1], '/assets/itfti-sign-in/handle-autocomplete.js');
+    assert.equal(script[2], 'https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead');
+    const csp = handleHeaders.get('content-security-policy').split('; ');
+    assert.ok(csp.includes("script-src 'self'"));
+    assert.ok(csp.includes(`connect-src ${script[2]}`));
+    const scriptResponse = await fetch(new URL(script[1], t.url));
+    assert.equal(scriptResponse.status, 200);
+    assert.match(scriptResponse.headers.get('content-type'), /^(application|text)\/javascript/);
+    await scriptResponse.body.cancel();
+    assert.match(handleHtml, /id="handle-suggestions"[^>]+role="listbox"[^>]+ hidden/);
+
     const path = handleHtml.match(/<link rel="stylesheet" href="([^"]+)">/)?.[1];
     assert.equal(path, '/assets/itfti-sign-in/sign-in.css');
     const stylesheet = new URL(path, t.url);
