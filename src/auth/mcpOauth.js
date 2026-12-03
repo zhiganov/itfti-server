@@ -105,14 +105,21 @@ ${SOURCE_FOOTER}
 </html>`;
 }
 
-function handlePage(flowId) {
+function handlePage(flowId, allowProfileUpdates) {
+  const updatePermission = allowProfileUpdates
+    ? 'The connected app can publish updates to your existing profile. It is responsible for asking for your approval before it publishes.'
+    : 'You review and confirm updates in your browser.';
   return `${PAGE_HEAD}
 <h2>Sign in to ItFtI</h2>
-<p>Enter your Bluesky handle to continue</p>
+<p>After you sign in on Bluesky, you’ll return to the connected app.</p>
+<p><strong>Profile updates:</strong> ${updatePermission}</p>
 <form method="POST" action="/mcp/handle">
   <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">
-  <input type="text" name="handle" placeholder="yourname.bsky.social" required autofocus>
+  <label for="bluesky-handle"><strong>Bluesky handle</strong></label>
+  <div id="bluesky-handle-example">Example: yourname.bsky.social</div>
+  <input type="text" id="bluesky-handle" name="handle" aria-describedby="bluesky-handle-example" required autofocus>
   <button type="submit">Sign in with Bluesky</button>
+  <button type="submit" name="decision" value="deny" class="deny" formnovalidate>Cancel</button>
 </form>
 ${SOURCE_FOOTER}
 </body>
@@ -303,7 +310,9 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   }
 
   function dropPending(id) {
-    if (pendingAuths.delete(id)) store.markDirty('mcp-pending-auths');
+    if (!pendingAuths.delete(id)) return false;
+    store.markDirty('mcp-pending-auths');
+    return true;
   }
 
   // Looks up a pending record of one kind; expired records are removed.
@@ -498,14 +507,18 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const allowProfileUpdates = decision === 'allow_profile_updates' || allow_profile_updates === 'yes';
     const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates });
     setFlowCookie(res, pending.nonce);
-    return sendPage(res, handlePage(flowId));
+    return sendPage(res, handlePage(flowId, allowProfileUpdates));
   });
 
-  // Step 3: only after Allow, start the ATProto sign-in for the handle given.
+  // Step 3: cancel or start the ATProto sign-in for the handle given.
   router.post('/mcp/handle', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
-    const { flow_id, handle } = req.body || {};
+    const { flow_id, handle, decision } = req.body || {};
     const allowed = boundPending(req, res, flow_id, 'allowed');
     if (!allowed) return;
+    if (decision === 'deny') {
+      dropPending(flow_id);
+      return res.redirect(clientRedirect(allowed, { error: 'access_denied' }));
+    }
     const typed = cleanHandle(handle);
     if (!typed) return res.status(400).json({ error: 'invalid_request' });
     try {
@@ -519,7 +532,11 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
         logger.warn(`MCP authorize: sign-in could not start (${err.name || 'error'})`);
         return res.status(400).json({ error: 'sign_in_failed' });
       }
-      dropPending(flow_id);
+      // Cancel or another sign-in may have already used this flow while authorize was waiting.
+      if (!dropPending(flow_id)) {
+        dropPending(internalState);
+        return res.status(400).json({ error: 'invalid_request' });
+      }
       setFlowCookie(res, allowed.nonce);
       res.redirect(authUrl.toString());
     } catch (err) {

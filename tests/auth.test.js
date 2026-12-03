@@ -114,9 +114,8 @@ const form = (params, { cookie, origin = BASE } = {}) => ({
 
 const flowCookie = (res) => res.headers.getSetCookie().find((c) => c.startsWith('__Host-itfti_mcp_flow=')).split(';')[0];
 
-// Registers (unless a client is given), walks authorize -> consent -> handle, and
-// returns the state the ATProto callback would carry. The sign-in itself is the fake client's.
-async function startMcpFlow(t, fake, { client: existing, state = 'client-state', consent = { decision: 'allow' } } = {}) {
+// Registers (unless a client is given) and continues from consent to the handle form.
+async function openMcpHandle(t, { client: existing, state = 'client-state', consent = { decision: 'allow' } } = {}) {
   const client = existing || (await register(t.url)).body;
   const { verifier, challenge } = pkce();
   const page = await fetch(authorizeUrl(t.url, {
@@ -128,11 +127,18 @@ async function startMcpFlow(t, fake, { client: existing, state = 'client-state',
   const consentId = (await page.text()).match(/name="consent_id" value="([0-9a-f]+)"/)[1];
   const allowed = await fetch(`${t.url}/mcp/consent`, form({ ...consent, consent_id: consentId }, { cookie }));
   assert.equal(allowed.status, 200);
-  const flowId = (await allowed.text()).match(/name="flow_id" value="([0-9a-f]+)"/)[1];
-  const res = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle: 'someone.example.test' }, { cookie }));
+  const handleHtml = await allowed.text();
+  const flowId = handleHtml.match(/name="flow_id" value="([0-9a-f]+)"/)[1];
+  return { client, verifier, challenge, consentId, flowId, cookie, handleHtml };
+}
+
+// Submits the handle form and returns the state the fake ATProto callback would carry.
+async function startMcpFlow(t, fake, options) {
+  const flow = await openMcpHandle(t, options);
+  const res = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flow.flowId, handle: 'someone.example.test' }, { cookie: flow.cookie }));
   assert.equal(res.status, 302);
   const sent = fake.calls.authorize.at(-1);
-  return { client, verifier, challenge, internalState: sent.state, sent, consentId, flowId, cookie };
+  return { ...flow, internalState: sent.state, sent };
 }
 
 // Starts a browser sign-in and scripts the callback result for it.
@@ -352,16 +358,19 @@ test('profile publishing consent applies only to newly authorized tokens and rev
       const code = new URL(await t.auth.tryMcpCallback(flow.internalState, USER)).searchParams.get('code');
       const response = await exchange(t.url, flow.client, flow.verifier, code);
       assert.equal(response.status, 200);
-      return { client: flow.client, tokens: await response.json() };
+      return { client: flow.client, handleHtml: flow.handleHtml, tokens: await response.json() };
     }
     const ordinary = await signIn();
     const verify = (tokens) => t.auth.verifyMcpToken(tokens.access_token);
+    assert.match(ordinary.handleHtml, /After you sign in on Bluesky, you’ll return to the connected app\./);
+    assert.match(ordinary.handleHtml, /<strong>Profile updates:<\/strong> You review and confirm updates in your browser\./);
     assert.equal(t.auth.canPublishProfileUpdate(verify(ordinary.tokens)), false);
 
     const checked = { decision: 'allow', allow_profile_updates: 'yes' };
     const granted = await signIn({ client: ordinary.client, consent: checked });
     const other = await signIn({ consent: { decision: 'allow_profile_updates' } });
     const ctx = verify(granted.tokens);
+    assert.match(granted.handleHtml, /<strong>Profile updates:<\/strong> The connected app can publish updates to your existing profile\./);
     assert.equal(t.auth.canPublishProfileUpdate(ctx), true);
     assert.equal(t.auth.canPublishProfileUpdate(verify(ordinary.tokens)), false, 'older access tokens cannot inherit a grant');
 
@@ -810,6 +819,67 @@ test('authorize alone never reaches the ATProto client, and consent ids are sing
     assert.equal(skip.status, 400, 'a consent id is not a handle-step id');
     assert.equal(fake.calls.authorize.length, 0);
   } finally {
+    await t.cleanup();
+  }
+});
+
+test('Cancel on the handle page returns to the app and ends the flow without a handle', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { flowId, cookie, handleHtml } = await openMcpHandle(t, {
+      state: 'cancelled',
+      consent: { decision: 'allow', allow_profile_updates: 'yes' },
+    });
+    assert.match(handleHtml, /<button\b[^>]* name="decision" value="deny"[^>]*\bformnovalidate>Cancel<\/button>/);
+
+    const response = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, decision: 'deny' }, { cookie }));
+    assert.equal(response.status, 302);
+    const target = new URL(response.headers.get('location'));
+    assert.equal(target.origin + target.pathname, REDIRECT);
+    assert.equal(target.searchParams.get('error'), 'access_denied');
+    assert.equal(target.searchParams.get('state'), 'cancelled');
+    assert.equal(target.searchParams.has('code'), false);
+
+    const retry = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle: 'someone.example.test' }, { cookie }));
+    assert.equal(retry.status, 400);
+    assert.equal(fake.calls.authorize.length, 0);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('Cancel wins if the handle submission is still waiting for Bluesky', async () => {
+  const fake = fakeAtprotoClient();
+  const authorizing = Promise.withResolvers();
+  const finishAuthorization = Promise.withResolvers();
+  const authorize = fake.authorize;
+  fake.authorize = async (handle, options) => {
+    authorizing.resolve();
+    await finishAuthorization.promise;
+    return authorize(handle, options);
+  };
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { flowId, cookie } = await openMcpHandle(t);
+    const signingIn = fetch(`${t.url}/mcp/handle`, {
+      ...form({ flow_id: flowId, handle: 'someone.example.test' }, { cookie }),
+      signal: AbortSignal.timeout(3000),
+    });
+    const started = await Promise.race([
+      authorizing.promise.then(() => true),
+      signingIn.then(() => false),
+    ]);
+    assert.ok(started, 'the handle submission should reach authorization before it answers');
+
+    const cancelled = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, decision: 'deny' }, { cookie }));
+    assert.equal(cancelled.status, 302);
+    assert.equal(new URL(cancelled.headers.get('location')).searchParams.get('error'), 'access_denied');
+    finishAuthorization.resolve();
+    assert.equal((await signingIn).status, 400);
+    assert.equal(await t.auth.tryMcpCallback(fake.calls.authorize.at(-1).state, USER), null);
+  } finally {
+    finishAuthorization.resolve();
     await t.cleanup();
   }
 });
