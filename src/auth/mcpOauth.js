@@ -54,7 +54,9 @@ const PAGE_HEAD = `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to ItFtI</title>
 <style>body{font-family:system-ui;max-width:400px;margin:100px auto;padding:20px}
-input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box;border:1px solid #d6d3d1;border-radius:4px}
+input[type="text"]{width:100%;padding:8px;margin:8px 0;box-sizing:border-box;border:1px solid #d6d3d1;border-radius:4px}
+.publish-permission{display:flex;align-items:flex-start;gap:10px;min-height:44px;line-height:1.4;margin-bottom:12px;cursor:pointer}
+.publish-permission input{flex:none;width:1.125rem;height:1.125rem;margin:.125rem 0 0;accent-color:#1c1917}
 button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;width:100%;margin:4px 0}
 button.deny{background:white;color:#1c1917;border:1px solid #d6d3d1}</style>
 </head>
@@ -83,26 +85,41 @@ function consentPage({ clientName, redirectUri, consentId }) {
   return `${PAGE_HEAD}
 <h2>Connect an app to your ItFtI profile</h2>
 <p><strong>${escapeHtml(clientName?.trim() || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
+<p>Choose how to approve updates to your existing profile:</p>
+<ul>
+  <li><strong>In your browser (default):</strong> Leave the box unchecked to review and confirm each update in your browser.</li>
+  <li><strong>In the connected app:</strong> Check the box to let the app publish updates. The app is responsible for asking for your approval before it publishes.</li>
+</ul>
+<p>Publishing your profile for the first time or removing it always requires browser confirmation. You can revoke the app’s publishing permission without signing out.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
-  <button type="submit" name="decision" value="allow">Allow with browser confirmation</button>
-  <p>If you trust this connection to ask before publishing, you can review and approve updates to your existing profile in the app instead. You can take away this permission later without signing out.</p>
-  <button type="submit" name="decision" value="allow_profile_updates">Allow updates in this connection</button>
-  <button type="submit" name="decision" value="deny" class="deny">Deny</button>
+  <label class="publish-permission">
+    <input type="checkbox" name="allow_profile_updates" value="yes">
+    <span>Allow this app to publish updates to my ItFtI profile</span>
+  </label>
+  <button type="submit" name="decision" value="allow">Continue</button>
+  <button type="submit" name="decision" value="deny" class="deny">Cancel</button>
 </form>
 ${SOURCE_FOOTER}
 </body>
 </html>`;
 }
 
-function handlePage(flowId) {
+function handlePage(flowId, allowProfileUpdates) {
+  const updatePermission = allowProfileUpdates
+    ? 'The connected app can publish updates to your existing profile. It is responsible for asking for your approval before it publishes.'
+    : 'You review and confirm updates in your browser.';
   return `${PAGE_HEAD}
 <h2>Sign in to ItFtI</h2>
-<p>Enter your Bluesky handle to continue</p>
+<p>After you sign in on Bluesky, you’ll return to the connected app.</p>
+<p><strong>Profile updates:</strong> ${updatePermission}</p>
 <form method="POST" action="/mcp/handle">
   <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">
-  <input type="text" name="handle" placeholder="yourname.bsky.social" required autofocus>
+  <label for="bluesky-handle"><strong>Bluesky handle</strong></label>
+  <div id="bluesky-handle-example">Example: yourname.bsky.social</div>
+  <input type="text" id="bluesky-handle" name="handle" aria-describedby="bluesky-handle-example" required autofocus>
   <button type="submit">Sign in with Bluesky</button>
+  <button type="submit" name="decision" value="deny" class="deny" formnovalidate>Cancel</button>
 </form>
 ${SOURCE_FOOTER}
 </body>
@@ -293,7 +310,9 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   }
 
   function dropPending(id) {
-    if (pendingAuths.delete(id)) store.markDirty('mcp-pending-auths');
+    if (!pendingAuths.delete(id)) return false;
+    store.markDirty('mcp-pending-auths');
+    return true;
   }
 
   // Looks up a pending record of one kind; expired records are removed.
@@ -474,26 +493,32 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     return sendPage(res, consentPage({ clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId }));
   });
 
-  // Step 2: Allow or Deny. The consent id is a single-use secret from the page above,
+  // Step 2: Continue or Cancel. The consent id is a single-use secret from the page above,
   // so a cross-site form cannot forge it.
   router.post('/mcp/consent', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
-    const { consent_id, decision } = req.body || {};
+    const { consent_id, decision, allow_profile_updates } = req.body || {};
     const pending = boundPending(req, res, consent_id, 'consent');
     if (!pending) return;
     dropPending(consent_id); // single use, whatever the decision
     if (decision !== 'allow' && decision !== 'allow_profile_updates') {
       return res.redirect(clientRedirect(pending, { error: 'access_denied' }));
     }
-    const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates: decision === 'allow_profile_updates' });
+    // An already-open consent page can still send the former explicit opt-in button value.
+    const allowProfileUpdates = decision === 'allow_profile_updates' || allow_profile_updates === 'yes';
+    const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates });
     setFlowCookie(res, pending.nonce);
-    return sendPage(res, handlePage(flowId));
+    return sendPage(res, handlePage(flowId, allowProfileUpdates));
   });
 
-  // Step 3: only after Allow, start the ATProto sign-in for the handle given.
+  // Step 3: cancel or start the ATProto sign-in for the handle given.
   router.post('/mcp/handle', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
-    const { flow_id, handle } = req.body || {};
+    const { flow_id, handle, decision } = req.body || {};
     const allowed = boundPending(req, res, flow_id, 'allowed');
     if (!allowed) return;
+    if (decision === 'deny') {
+      dropPending(flow_id);
+      return res.redirect(clientRedirect(allowed, { error: 'access_denied' }));
+    }
     const typed = cleanHandle(handle);
     if (!typed) return res.status(400).json({ error: 'invalid_request' });
     try {
@@ -507,7 +532,11 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
         logger.warn(`MCP authorize: sign-in could not start (${err.name || 'error'})`);
         return res.status(400).json({ error: 'sign_in_failed' });
       }
-      dropPending(flow_id);
+      // Cancel or another sign-in may have already used this flow while authorize was waiting.
+      if (!dropPending(flow_id)) {
+        dropPending(internalState);
+        return res.status(400).json({ error: 'invalid_request' });
+      }
       setFlowCookie(res, allowed.nonce);
       res.redirect(authUrl.toString());
     } catch (err) {
