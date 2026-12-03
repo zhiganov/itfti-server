@@ -47,7 +47,7 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 
 ### Approve an update in OpenCode
 
-At sign-in, choose **Allow updates in this connection** if you trust the client to show the account and exact changes, then wait for your explicit approval. Signing in with **Allow with browser confirmation** keeps the browser flow. Existing connections need fresh consent before they can publish an update from chat.
+At sign-in, check **Allow this app to publish updates to my ItFtI profile** if you trust the client to show you the account and exact changes and ask for your approval. Leave the box unchecked to keep browser confirmation. Select **Continue** to sign in. Existing connections need fresh consent before they can publish an update from chat.
 
 Review the diff in OpenCode and say **publish** when it matches what you want. The client uses the `updateId` from the draft. That ID expires after ten minutes and can be used once, by the connection that prepared it. If the profile has changed, review a newly prepared draft before publishing. An uncertain save should be checked by reading the profile before making another attempt.
 

@@ -54,7 +54,9 @@ const PAGE_HEAD = `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to ItFtI</title>
 <style>body{font-family:system-ui;max-width:400px;margin:100px auto;padding:20px}
-input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box;border:1px solid #d6d3d1;border-radius:4px}
+input[type="text"]{width:100%;padding:8px;margin:8px 0;box-sizing:border-box;border:1px solid #d6d3d1;border-radius:4px}
+.publish-permission{display:flex;align-items:flex-start;gap:10px;min-height:44px;line-height:1.4;margin-bottom:12px;cursor:pointer}
+.publish-permission input{flex:none;width:1.125rem;height:1.125rem;margin:.125rem 0 0;accent-color:#1c1917}
 button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;width:100%;margin:4px 0}
 button.deny{background:white;color:#1c1917;border:1px solid #d6d3d1}</style>
 </head>
@@ -83,12 +85,15 @@ function consentPage({ clientName, redirectUri, consentId }) {
   return `${PAGE_HEAD}
 <h2>Connect an app to your ItFtI profile</h2>
 <p><strong>${escapeHtml(clientName?.trim() || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
+<p>Browser confirmation is the default. If you trust this connection to ask before publishing, you can review and approve updates to your existing profile in the app instead. You can take away this permission later without signing out.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
-  <button type="submit" name="decision" value="allow">Allow with browser confirmation</button>
-  <p>If you trust this connection to ask before publishing, you can review and approve updates to your existing profile in the app instead. You can take away this permission later without signing out.</p>
-  <button type="submit" name="decision" value="allow_profile_updates">Allow updates in this connection</button>
-  <button type="submit" name="decision" value="deny" class="deny">Deny</button>
+  <label class="publish-permission">
+    <input type="checkbox" name="allow_profile_updates" value="yes">
+    <span>Allow this app to publish updates to my ItFtI profile</span>
+  </label>
+  <button type="submit" name="decision" value="allow">Continue</button>
+  <button type="submit" name="decision" value="deny" class="deny">Cancel</button>
 </form>
 ${SOURCE_FOOTER}
 </body>
@@ -474,17 +479,19 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     return sendPage(res, consentPage({ clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId }));
   });
 
-  // Step 2: Allow or Deny. The consent id is a single-use secret from the page above,
+  // Step 2: Continue or Cancel. The consent id is a single-use secret from the page above,
   // so a cross-site form cannot forge it.
   router.post('/mcp/consent', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
-    const { consent_id, decision } = req.body || {};
+    const { consent_id, decision, allow_profile_updates } = req.body || {};
     const pending = boundPending(req, res, consent_id, 'consent');
     if (!pending) return;
     dropPending(consent_id); // single use, whatever the decision
     if (decision !== 'allow' && decision !== 'allow_profile_updates') {
       return res.redirect(clientRedirect(pending, { error: 'access_denied' }));
     }
-    const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates: decision === 'allow_profile_updates' });
+    // An already-open consent page can still send the former explicit opt-in button value.
+    const allowProfileUpdates = decision === 'allow_profile_updates' || allow_profile_updates === 'yes';
+    const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates });
     setFlowCookie(res, pending.nonce);
     return sendPage(res, handlePage(flowId));
   });
