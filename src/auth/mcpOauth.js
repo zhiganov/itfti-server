@@ -73,6 +73,16 @@ export function sendPage(res, html, { csp = "frame-ancestors 'none'" } = {}) {
   return res.type('html').send(html);
 }
 
+export function sendSignInRestart(res, message = 'This sign-in has expired or already ended.', status = 400) {
+  return sendPage(res.status(status), `${PAGE_HEAD}
+<h2>Start sign-in again</h2>
+<p>${escapeHtml(message)}</p>
+<p>Return to the app or page where you started sign-in and try again.</p>
+${SOURCE_FOOTER}
+</body>
+</html>`);
+}
+
 // Non-https targets show their scheme too, so a private-use scheme such as
 // com.evil.app://claude.ai cannot pass itself off as claude.ai.
 const redirectTarget = (redirectUri) => {
@@ -105,19 +115,21 @@ ${SOURCE_FOOTER}
 </html>`;
 }
 
-function handlePage(flowId, allowProfileUpdates) {
+function handlePage({ flowId, allowProfileUpdates, handle = '', error }) {
   const updatePermission = allowProfileUpdates
     ? 'The connected app can publish updates to your existing profile. It is responsible for asking for your approval before it publishes.'
     : 'You review and confirm updates in your browser.';
+  const description = error ? 'handle-error bluesky-handle-example' : 'bluesky-handle-example';
   return `${PAGE_HEAD}
 <h2>Sign in to ItFtI</h2>
 <p>After you sign in on Bluesky, you’ll return to the connected app.</p>
 <p><strong>Profile updates:</strong> ${updatePermission}</p>
+${error ? `<p id="handle-error" role="alert">${escapeHtml(error)}</p>` : ''}
 <form method="POST" action="/mcp/handle">
   <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">
   <label for="bluesky-handle"><strong>Bluesky handle</strong></label>
   <div id="bluesky-handle-example">Example: yourname.bsky.social</div>
-  <input type="text" id="bluesky-handle" name="handle" aria-describedby="bluesky-handle-example" required autofocus>
+  <input type="text" id="bluesky-handle" name="handle" aria-describedby="${description}" value="${escapeHtml(handle)}" required autofocus>
   <button type="submit">Sign in with Bluesky</button>
   <button type="submit" name="decision" value="deny" class="deny" formnovalidate>Cancel</button>
 </form>
@@ -301,10 +313,10 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     await store.saveNow();
   }
 
-  function addPending(record) {
+  function addPending(record, createdAt = now()) {
     sweep(pendingAuths, PENDING_TTL_MS, now);
     const id = (record.kind === 'atproto' ? MCP_STATE_PREFIX : '') + crypto.randomBytes(16).toString('hex');
-    pendingAuths.set(id, { ...record, createdAt: now() });
+    pendingAuths.set(id, { ...record, createdAt });
     store.markDirty('mcp-pending-auths');
     return id;
   }
@@ -349,12 +361,12 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
   // Returns the pending record when the request is bound to it, else answers 403/400.
   function boundPending(req, res, id, kind) {
     if (!sameOrigin(req)) {
-      res.status(403).json({ error: 'invalid_origin' });
+      sendSignInRestart(res, 'This page couldn’t continue sign-in.', 403);
       return null;
     }
     const pending = peekPending(id, kind);
     if (!pending || !nonceMatches(req, pending)) {
-      res.status(400).json({ error: kind === 'consent' ? 'invalid_consent' : 'invalid_request' });
+      sendSignInRestart(res, 'This sign-in has expired or was opened in another browser.');
       return null;
     }
     return pending;
@@ -376,6 +388,18 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const pending = peekPending(appState, 'atproto');
     if (!pending) return { error: 'sign_in_expired' };
     return { error: nonceMatches(req, pending) ? null : 'sign_in_not_started_here' };
+  }
+
+  // A failed provider return can go back to the handle step for the time left on the flow.
+  function retryMcpCallback(res, appState) {
+    const pending = peekPending(appState, 'atproto');
+    if (!pending) return sendSignInRestart(res);
+    dropPending(appState);
+    const flowId = addPending({ ...pending, kind: 'allowed' }, pending.createdAt);
+    return sendPage(res.status(400), handlePage({
+      flowId, allowProfileUpdates: pending.allowProfileUpdates === true,
+      error: 'Bluesky sign-in didn’t finish. Enter your handle to try again.',
+    }));
   }
 
   // If `state` belongs to an MCP flow, issues a one-time code carrying the DID and
@@ -507,7 +531,7 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     const allowProfileUpdates = decision === 'allow_profile_updates' || allow_profile_updates === 'yes';
     const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates });
     setFlowCookie(res, pending.nonce);
-    return sendPage(res, handlePage(flowId, allowProfileUpdates));
+    return sendPage(res, handlePage({ flowId, allowProfileUpdates }));
   });
 
   // Step 3: cancel or start the ATProto sign-in for the handle given.
@@ -520,7 +544,13 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       return res.redirect(clientRedirect(allowed, { error: 'access_denied' }));
     }
     const typed = cleanHandle(handle);
-    if (!typed) return res.status(400).json({ error: 'invalid_request' });
+    const retry = (status, error) => {
+      if (!peekPending(flow_id, 'allowed')) return sendSignInRestart(res);
+      return sendPage(res.status(status), handlePage({
+        flowId: flow_id, allowProfileUpdates: allowed.allowProfileUpdates === true, handle: typed, error,
+      }));
+    };
+    if (!typed) return retry(400, 'Enter your Bluesky handle to continue.');
     try {
       const oauthClient = await getAtprotoClient();
       const internalState = addPending({ ...allowed, kind: 'atproto' });
@@ -530,18 +560,18 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
       } catch (err) {
         dropPending(internalState);
         logger.warn(`MCP authorize: sign-in could not start (${err.name || 'error'})`);
-        return res.status(400).json({ error: 'sign_in_failed' });
+        return retry(400, 'Couldn’t start Bluesky sign-in. Check your handle and try again.');
       }
       // Cancel or another sign-in may have already used this flow while authorize was waiting.
       if (!dropPending(flow_id)) {
         dropPending(internalState);
-        return res.status(400).json({ error: 'invalid_request' });
+        return sendSignInRestart(res);
       }
       setFlowCookie(res, allowed.nonce);
       res.redirect(authUrl.toString());
     } catch (err) {
       logger.error(`MCP authorize error: ${err.name || 'error'}`);
-      res.status(500).json({ error: 'server_error' });
+      return retry(500, 'Sign-in is temporarily unavailable. Try again in a moment.');
     }
   });
 
@@ -622,5 +652,5 @@ export function createMcpOauth({ store, publicBaseUrl, jwtSecret, logger = conso
     }
   });
 
-  return { router, checkMcpCallback, tryMcpCallback, verifyMcpToken, revokeDid, canPublishProfileUpdate, revokeProfileUpdates };
+  return { router, checkMcpCallback, retryMcpCallback, tryMcpCallback, verifyMcpToken, revokeDid, canPublishProfileUpdate, revokeProfileUpdates };
 }

@@ -884,6 +884,68 @@ test('Cancel wins if the handle submission is still waiting for Bluesky', async 
   }
 });
 
+test('handle errors offer a retry without changing the publishing choice', async () => {
+  const fake = fakeAtprotoClient();
+  const authorize = fake.authorize;
+  fake.authorize = async (handle, options) => {
+    if (handle === 'mistyped&example.test') throw new Error('upstream diagnostic');
+    return authorize(handle, options);
+  };
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { client, verifier, flowId, cookie } = await openMcpHandle(t, {
+      consent: { decision: 'allow', allow_profile_updates: 'yes' },
+    });
+    const submit = (handle) => fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle }, { cookie }));
+    const blank = await submit(' @ ');
+    assert.equal(blank.status, 400);
+    assert.match(blank.headers.get('content-type'), /^text\/html/);
+    const blankHtml = await blank.text();
+    assert.match(blankHtml, /Enter your Bluesky handle to continue/);
+    assert.match(blankHtml, /aria-describedby="handle-error bluesky-handle-example"/);
+    assert.equal(fake.calls.authorize.length, 0);
+
+    const failed = await submit('mistyped&example.test');
+    assert.equal(failed.status, 400);
+    const html = await failed.text();
+    assert.match(html, /Check your handle and try again/);
+    assert.match(html, /value="mistyped&amp;example\.test"/);
+    assert.match(html, /The connected app can publish updates/);
+    assert.ok(html.includes(`name="flow_id" value="${flowId}"`));
+    assert.match(html, /<button type="submit">Sign in with Bluesky<\/button>/);
+    assert.doesNotMatch(html, /upstream diagnostic/);
+
+    assert.equal((await submit('someone.example.test')).status, 302);
+    const code = new URL(await t.auth.tryMcpCallback(fake.calls.authorize.at(-1).state, USER)).searchParams.get('code');
+    const tokens = await exchange(t.url, client, verifier, code);
+    assert.equal(tokens.status, 200);
+    const ctx = t.auth.verifyMcpToken((await tokens.json()).access_token);
+    assert.equal(t.auth.canPublishProfileUpdate(ctx), true);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('an expired handle form asks people to restart from their app', async () => {
+  const fake = fakeAtprotoClient();
+  const clock = { t: Date.parse('2026-12-01T00:00:00Z') };
+  const t = await setup({ atprotoClient: fake, now: () => clock.t });
+  try {
+    const { flowId, cookie } = await openMcpHandle(t);
+    clock.t += 11 * MINUTE;
+    const res = await fetch(`${t.url}/mcp/handle`, form({ flow_id: flowId, handle: 'someone.example.test' }, { cookie }));
+    assert.equal(res.status, 400);
+    assert.match(res.headers.get('content-type'), /^text\/html/);
+    const html = await res.text();
+    assert.match(html, /Start sign-in again/);
+    assert.match(html, /Return to the app or page where you started sign-in/);
+    assert.doesNotMatch(html, /name="flow_id"/);
+    assert.equal(fake.calls.authorize.length, 0);
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('the consent page shows an unchecked publishing choice, Continue, and Cancel', async () => {
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
