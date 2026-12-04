@@ -5,7 +5,9 @@
     {
       "upstream": "app/src/profile.js",
       "local": "src/rules/profile.js",
-      "sha256": "2b8b1b3a307d46301ffcba945aebcc736f6516fcb126df96f4db1abd3e782be5"
+      "sha256": "4afe2caf417899dd2a6c07648a4cdbf971d7f40e772c6a0d2d85f3bb86a3ded3",
+      "upstreamSha256": "2b8b1b3a307d46301ffcba945aebcc736f6516fcb126df96f4db1abd3e782be5",
+      "localChanges": "Server-first areas of impact: shared normalization and normalized, deduplicated record writes."
     },
     {
       "upstream": "app/src/config.js",
@@ -15,7 +17,9 @@
     {
       "upstream": "app/src/draft.js",
       "local": "src/rules/draft.js",
-      "sha256": "5be6e0c8358508118de96b45529591a09cf40a79ed5bbecfdd5adcaeb1c69389"
+      "sha256": "cc40ac9a269561c68bc1edf5bb0db483f21b861fdac7583da5784e7b8d31cb5c",
+      "upstreamSha256": "5be6e0c8358508118de96b45529591a09cf40a79ed5bbecfdd5adcaeb1c69389",
+      "localChanges": "Server-first areas of impact: updated error label and preserved draft tag boundaries before normalization."
     },
     {
       "upstream": "app/src/moderation.js",

@@ -19,6 +19,16 @@ test('vendored files match the SHA-256 recorded in SOURCE.json', () => {
   }
 });
 
+test('any server-local rule changes retain an upstream hash and a reason', () => {
+  for (const file of source.files) {
+    if (file.upstreamSha256 === undefined && file.localChanges === undefined) continue;
+    assert.match(file.upstreamSha256, /^[0-9a-f]{64}$/);
+    assert.equal(typeof file.localChanges, 'string');
+    assert.ok(file.localChanges.trim());
+    assert.notEqual(file.sha256, file.upstreamSha256);
+  }
+});
+
 test('the fictional draft example becomes a valid record', () => {
   const text = readFileSync(new URL('tests/fixtures/profile-draft-fictional.json', root), 'utf8');
   const changes = parseProfileDraft(text);

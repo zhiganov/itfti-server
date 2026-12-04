@@ -35,7 +35,7 @@ export function parseProfileDraft(text) {
   const changes = {};
   if ('summary' in draft.changes) changes.summary = string(draft.changes.summary, 'The summary');
   if ('areas' in draft.changes) {
-    if (!Array.isArray(draft.changes.areas)) throw new Error('Areas of work must be an array of strings.');
+    if (!Array.isArray(draft.changes.areas)) throw new Error('Areas of impact must be an array of strings.');
     changes.areas = draft.changes.areas.map((area, index) => string(area, `Area ${index + 1}`));
   }
   for (const [name, label] of [['supportProfile', 'Support profile'], ['badge', 'Impact card']]) {
@@ -55,7 +55,10 @@ export function parseProfileDraft(text) {
 export function applyProfileDraft(fields, changes) {
   const next = { ...fields, reports: structuredClone(fields.reports || []) };
   if ('summary' in changes) next.summary = changes.summary;
-  if ('areas' in changes) next.areas = changes.areas.join('\n');
+  if ('areas' in changes) {
+    // LF separates the form's area lines. Keep each draft item on one line.
+    next.areas = changes.areas.map((area) => area.replaceAll('\n', ' ')).join('\n');
+  }
   for (const name of ['supportProfile', 'badge']) {
     if (name in changes) next[name] = changes[name];
   }

@@ -1,7 +1,16 @@
 import { suppressedDids } from '../rules/moderation.js';
+import { normaliseArea } from '../rules/profile.js';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
+const MAX_AREAS = 500;
+
+const recordAreas = (record) => new Set(
+  (Array.isArray(record?.areas) ? record.areas : [])
+    .filter((area) => typeof area === 'string')
+    .map(normaliseArea)
+    .filter(Boolean),
+);
 
 const encodeCursor = (offset) => Buffer.from(String(offset)).toString('base64url');
 
@@ -58,15 +67,20 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
     return found ? publicView(found) : null;
   }
 
-  function search({ q, limit, cursor } = {}) {
+  function search({ q, area, limit, cursor } = {}) {
     const needle = typeof q === 'string' ? q.trim().toLowerCase() : '';
+    const areaNeedle = typeof area === 'string' ? normaliseArea(area) : '';
+    const areaText = typeof q === 'string' ? normaliseArea(q) : '';
     const max = clampLimit(limit);
     const offset = decodeCursor(cursor);
     const matches = [...profiles.values()].filter((e) => {
       if (suppressed.has(e.did)) return false;
+      const areas = recordAreas(e.record);
+      if (areaNeedle && !areas.has(areaNeedle)) return false;
       if (!needle) return true;
-      const haystack = [e.handle, e.displayName, e.record?.summary, ...(e.record?.areas || [])];
-      return haystack.some((s) => typeof s === 'string' && s.toLowerCase().includes(needle));
+      const haystack = [e.handle, e.displayName, e.record?.summary];
+      return haystack.some((s) => typeof s === 'string' && s.toLowerCase().includes(needle))
+        || [...areas].some((tag) => tag.includes(areaText));
     });
     matches.sort((a, b) => {
       const ka = sortKey(a);
@@ -79,6 +93,17 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
     return { profiles: page, cursor: next };
   }
 
+  function listAreas() {
+    const counts = new Map();
+    for (const entry of profiles.values()) {
+      if (suppressed.has(entry.did)) continue;
+      for (const area of recordAreas(entry.record)) counts.set(area, (counts.get(area) || 0) + 1);
+    }
+    return [...counts].map(([area, count]) => ({ area, count }))
+      .sort((a, b) => b.count - a.count || (a.area < b.area ? -1 : a.area > b.area ? 1 : 0))
+      .slice(0, MAX_AREAS);
+  }
+
   // Every indexed DID, suppressed or not, so a backfill can drop stale entries.
   const dids = () => [...profiles.keys()];
 
@@ -86,5 +111,5 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
   const version = (did) => touched.get(did) || 0;
   const seq = () => stamp;
 
-  return { upsert, remove, get, search, dids, version, seq };
+  return { upsert, remove, get, search, listAreas, dids, version, seq };
 }

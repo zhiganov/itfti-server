@@ -37,7 +37,7 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | Tool | Needs sign-in | What it does |
 | --- | --- | --- |
 | `profile_get` | No | Reads one published profile by Bluesky handle or DID, with the person's Bluesky display name. |
-| `profile_search` | No | Searches the public index by text, including display names. |
+| `profile_search` | No | Searches the public index by text, including display names, and areas of impact. |
 | `profile_prepare_update` | Yes | Builds a candidate record and returns the signed-in profile, exact diff and current `expectedCid`. With a publishing grant and an existing record, a changed draft also gets a one-use `updateId`. Does not write to the account. |
 | `profile_publish_update` | Yes, plus a publishing grant | Publishes the exact reviewed `updateId`. Returns a public profile link after reading the write back. |
 | `profile_publish` | Yes | Stores a pending action for a prepared candidate and returns a `confirmUrl`. The person must confirm before anything is written to their account. |
@@ -63,6 +63,44 @@ First publication and removal still use browser confirmation. This path is also 
 4. The person clicks Confirm. The server checks that the profile has not changed since it was prepared, writes it to the person's own account server with their session, reads it back and checks it.
 
 These confirmation links require the person's browser session.
+
+## Areas of impact
+
+The record field is still `areas`. When areas are supplied, the server applies
+Unicode NFC, trims each tag, collapses whitespace to one space, then lowercases
+it with `toLowerCase()`. Empty tags are dropped. Duplicates keep their first position.
+The existing limits apply after normalization: up to 8 tags, each at most
+80 graphemes and 800 UTF-8 bytes. Oversized tags are rejected.
+
+Existing records keep their original text. Reads normalize tags for matching
+without changing the stored record. Agent updates that omit `areas` preserve
+the current area array. Supplying `areas: []` clears it.
+
+- `GET /api/profiles?area=Access%20to%20services` filters by the whole normalized
+  tag, rather than a substring. Combine `area` with `q`, `limit` and `cursor`.
+  A blank area filter is ignored.
+- `profile_search` accepts the same optional `area` string alongside `q` and
+  `limit`.
+- `GET /api/areas` lists tags across indexed, non-suppressed profiles. Each
+  profile counts once per tag, even if its old record repeats the tag.
+  Counts are highest first, then names ascending. At most 500 tags are returned.
+
+A fictional tag-list response:
+
+```json
+{
+  "areas": [
+    { "area": "access to services", "count": 2 },
+    { "area": "repair", "count": 1 }
+  ]
+}
+```
+
+Both public endpoints use open CORS and the same ETag-based conditional GET
+behavior. Suppressed accounts never contribute to the filter or tag list.
+
+Projects are not indexed yet. When they are, `area` and `/api/areas` must cover
+them with the same rule.
 
 ## Environment variables
 
@@ -117,7 +155,7 @@ DATA_DIR=./data PORT=3000 PUBLIC_BASE_URL=http://localhost:3000 node src/index.j
 
 Node 22.12 or newer is needed. The tests use fictional accounts and make no network calls.
 
-Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did` and the two read tools. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
+Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/areas` and the two read tools. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
 
 ## Deploying
 
@@ -150,7 +188,7 @@ For profiles omitted by the relay that cannot be read, the existing safeguard st
 The server can hide a DID without touching the person's account. A hidden DID is not added to the index, not listed and not served by the API, and `profile_get` answers as if it had no profile. If the profile was saved before it was hidden, that copy stays in `profiles.json` until the profile changes or a re-check removes it. Re-checks can remove nothing if the relay cannot be reached.
 
 1. Add the DID to `suppressedDids` in `app/src/moderation.js` in [itfti-website](https://github.com/zhiganov/itfti-website). Do this only after the takedown request has been reviewed.
-2. Here, run `node scripts/sync-rules.mjs <full commit sha of that change>`. It copies the rules byte for byte and records the commit in `src/rules/SOURCE.json`. Do not edit `src/rules` or `src/lexicons` by hand.
+2. Here, run `node scripts/sync-rules.mjs <full commit sha of that change>`. It copies the rules byte for byte and records the commit in `src/rules/SOURCE.json`. The server-first areas brief adds local changes to `profile.js` and `draft.js`; their upstream hashes and local changes are recorded there too. A sync overwrites those changes. Make sure the app source includes them, or reapply them and update the local hashes before delivery. Keep the other vendored files byte-for-byte copies.
 3. Run `npm test`, commit, and redeploy.
 
 ## What is stored, and where
