@@ -4,7 +4,7 @@ import { createApp } from '../src/index.js';
 import { did, listen, stubLogger, MCP_HEADERS } from './helpers.js';
 
 const alice = did('a');
-const profile = { did: alice, handle: 'alice.example.test', record: { $type: 'org.itfti.profile', summary: 'Repair guides' }, cid: 'cid-a', source: 'pds' };
+const profile = { did: alice, handle: 'alice.example.test', displayName: 'Alice Example', record: { $type: 'org.itfti.profile', summary: 'Repair guides' }, cid: 'cid-a', source: 'pds' };
 
 function fakes({ verifyMcpToken = async () => null, tools, suppressed, rateLimits, publicBaseUrl = 'https://mcp.example.test' } = {}) {
   const logger = stubLogger();
@@ -28,6 +28,7 @@ function fakes({ verifyMcpToken = async () => null, tools, suppressed, rateLimit
           {
             did: alice,
             handle: 'alice.example.test',
+            displayName: 'Alice Example',
             record: { summary: 'Repair guides', areas: ['Repair'], updatedAt: '2026-02-01T00:00:00Z', createdAt: '2026-01-01T00:00:00Z', report: 'x'.repeat(5000) },
             cid: 'cid-a',
           },
@@ -250,7 +251,7 @@ test('profile_search clamps limit and returns the reduced shape', async () => {
     assert.equal(calls.search[0].limit, 100);
     assert.equal(calls.search[0].q, 'repair');
     assert.deepEqual(payload(j), {
-      profiles: [{ did: alice, handle: 'alice.example.test', summary: 'Repair guides', areas: ['Repair'], updatedAt: '2026-02-01T00:00:00Z' }],
+      profiles: [{ did: alice, handle: 'alice.example.test', displayName: 'Alice Example', summary: 'Repair guides', areas: ['Repair'], updatedAt: '2026-02-01T00:00:00Z' }],
     });
     await call(base, 'profile_search', {});
     assert.equal(calls.search[1].limit, 20);

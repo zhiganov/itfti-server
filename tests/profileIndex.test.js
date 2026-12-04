@@ -89,11 +89,11 @@ test('suppressed DIDs are never stored, found or served, even if added later', (
   assert.equal(index.dids().includes(did('a')), true, 'dids() still lists it so backfill can remove it');
 });
 
-test('results expose only did, handle, record and cid', () => {
+test('results expose only did, handle, displayName, record and cid', () => {
   const { index } = make();
   index.upsert(entry('a'));
-  assert.deepEqual(Object.keys(index.get(did('a'))).sort(), ['cid', 'did', 'handle', 'record']);
-  assert.deepEqual(Object.keys(index.search({}).profiles[0]).sort(), ['cid', 'did', 'handle', 'record']);
+  assert.deepEqual(Object.keys(index.get(did('a'))).sort(), ['cid', 'did', 'displayName', 'handle', 'record']);
+  assert.deepEqual(Object.keys(index.search({}).profiles[0]).sort(), ['cid', 'did', 'displayName', 'handle', 'record']);
 });
 
 test('the index survives a restart through the store', async () => {
@@ -111,4 +111,15 @@ test('the index survives a restart through the store', async () => {
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('search matches the display name, and entries saved without one read back empty', () => {
+  const { index } = make();
+  index.upsert(entry('a', { displayName: 'Alice Weaver' }));
+  index.upsert(entry('b'));
+  assert.deepEqual(index.search({ q: 'weaver' }).profiles.map((p) => p.did), [did('a')]);
+  assert.equal(index.get(did('a')).displayName, 'Alice Weaver');
+  const { displayName, ...old } = entry('c');
+  index.upsert(old);
+  assert.equal(index.get(did('c')).displayName, '');
 });

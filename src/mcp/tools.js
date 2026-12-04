@@ -65,8 +65,8 @@ export function buildReadTools({ identity, profileIndex, suppressed = suppressed
         if (suppressed.has(did)) return `No published ItF profile for ${wanted}.`;
         const found = await identity.readProfile(did);
         if (!found) return `No published ItF profile for ${wanted}.`;
-        const { handle, record, cid, source } = found;
-        return { did: found.did, handle, record, cid, source };
+        const { handle, displayName, record, cid, source } = found;
+        return { did: found.did, handle, displayName, record, cid, source };
       },
     },
     {
@@ -75,7 +75,7 @@ export function buildReadTools({ identity, profileIndex, suppressed = suppressed
       inputSchema: {
         type: 'object',
         properties: {
-          q: { type: 'string', maxLength: MAX_QUERY, description: 'Optional text matched against handle, summary and areas.' },
+          q: { type: 'string', maxLength: MAX_QUERY, description: 'Optional text matched against handle, display name, summary and areas.' },
           limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `Results to return, 1 to ${MAX_LIMIT} (default ${DEFAULT_LIMIT}).` },
         },
       },
@@ -88,6 +88,7 @@ export function buildReadTools({ identity, profileIndex, suppressed = suppressed
           profiles: profiles.map((p) => ({
             did: p.did,
             handle: p.handle,
+            displayName: p.displayName,
             summary: p.record?.summary,
             areas: p.record?.areas ?? [],
             updatedAt: p.record?.updatedAt ?? p.record?.createdAt,

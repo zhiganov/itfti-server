@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeRecord } from '../src/rules/profile.js';
-import { createIdentity, guardFetcher, InvalidProfileError, isBlockedAddress } from '../src/atproto/identity.js';
+import { cleanDisplayName, createIdentity, guardFetcher, InvalidProfileError, isBlockedAddress } from '../src/atproto/identity.js';
 import { did } from './helpers.js';
 
 const ALICE = did('a');
@@ -35,7 +35,7 @@ function fakeFetcher({ record, identityStatus = 200, calls = [], pdsReply } = {}
     }
     if (u.pathname.endsWith('com.atproto.identity.resolveHandle')) return json(200, { did: ALICE });
     if (u.pathname.endsWith('app.bsky.actor.getProfile')) {
-      return identityStatus === 200 ? json(200, { did: ALICE, handle: 'alice.example.test' }) : json(identityStatus, {});
+      return identityStatus === 200 ? json(200, { did: ALICE, handle: 'alice.example.test', displayName: '  Alice\nExample ', description: 'Not returned.' }) : json(identityStatus, {});
     }
     return json(404, {});
   };
@@ -58,6 +58,8 @@ test('readProfile returns the validated record with handle and cid', async () =>
   const found = await readProfile(ALICE);
   assert.equal(found.did, ALICE);
   assert.equal(found.handle, 'alice.example.test');
+  assert.equal(found.displayName, 'Alice Example');
+  assert.equal('description' in found, false);
   assert.equal(found.cid, CID);
   assert.equal(found.record.summary, 'Fictional repair work.');
   assert.equal(found.source, SOURCE);
@@ -75,7 +77,17 @@ test('a missing Bluesky profile falls back to the DID as the handle', async () =
   const { readProfile } = ident({ fetcher: fakeFetcher({ record: validRecord(), identityStatus: 400 }) });
   const found = await readProfile(ALICE);
   assert.equal(found.handle, ALICE);
+  assert.equal(found.displayName, '');
   assert.equal(found.record.summary, 'Fictional repair work.');
+});
+
+test('cleanDisplayName keeps a name, flattens control characters and drops anything else', () => {
+  assert.equal(cleanDisplayName('Alice Example'), 'Alice Example');
+  assert.equal(cleanDisplayName(' Alice\tExample\u0000 '), 'Alice Example');
+  assert.equal(cleanDisplayName(undefined), '');
+  assert.equal(cleanDisplayName(42), '');
+  assert.equal(cleanDisplayName('a'.repeat(640)), 'a'.repeat(640));
+  assert.equal(cleanDisplayName('a'.repeat(641)), '');
 });
 
 test('a canonical PDS reply with a valid CID and an invalid profile raises InvalidProfileError', async () => {

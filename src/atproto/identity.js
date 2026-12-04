@@ -6,6 +6,15 @@ import { guardFetcher } from './safeFetch.js';
 
 export { guardFetcher, isBlockedAddress } from './safeFetch.js';
 
+// The name comes from the person's Bluesky profile, not the ItF record, so it
+// has one owner. Bluesky caps it at 640 bytes; anything else is not a name.
+const MAX_DISPLAY_NAME = 640;
+export function cleanDisplayName(value) {
+  if (typeof value !== 'string') return '';
+  const clean = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  return Buffer.byteLength(clean) > MAX_DISPLAY_NAME ? '' : clean;
+}
+
 export class InvalidProfileError extends Error {
   constructor(options) {
     super('The published impact profile is invalid.', options);
@@ -80,12 +89,15 @@ export function createIdentity({ fetcher, lookup } = {}) {
     const { record, cid, source } = await readRecord(did);
     if (!record) return null;
     let handle = did;
+    let displayName = '';
     try {
-      handle = (await api.readIdentity(did)).handle;
+      const found = await api.readIdentity(did);
+      handle = found.handle;
+      displayName = cleanDisplayName(found.displayName);
     } catch {
       // A missing Bluesky profile must not hide an index entry.
     }
-    return { did, handle, record, cid, source };
+    return { did, handle, displayName, record, cid, source };
   }
 
   // Like readProfile, but also answers for a person with no record yet: { record: null, cid: null, source }.
