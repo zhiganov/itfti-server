@@ -39,33 +39,37 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | --- | --- | --- |
 | `profile_get` | No | Reads one published profile by Bluesky handle or DID, with the person's Bluesky display name. |
 | `profile_search` | No | Searches the public index by text, including display names, and areas of impact. |
-| `profile_prepare_update` | Yes | Builds a candidate record and returns the signed-in profile, exact diff and current `expectedCid`. With a publishing grant and an existing record, a changed draft also gets a one-use `updateId`. Does not write to the account. |
+| `profile_prepare_update` | Yes | Returns the account, candidate, exact diff and current `expectedCid`. A connection with text publishing can receive a one-use `updateId` for first publication or an edit. Legacy grants still cover edits. Does not write. |
 | `profile_publish_update` | Yes, plus a publishing grant | Publishes the exact reviewed `updateId`. Returns a public profile link after reading the write back. |
 | `profile_publish` | Yes | Stores a pending action for a prepared candidate and returns a `confirmUrl`. The person must confirm before anything is written to their account. |
-| `profile_unpublish` | Yes | Takes the `expectedCid` of the profile to remove, stores a pending action and returns a `confirmUrl`. The person must confirm before removal. |
+| `profile_unpublish` | Yes | Prepares removal by `expectedCid`. Returns the removal diff and an `approvalId` for a connection with text publishing, or a browser `confirmUrl`. |
+| `profile_confirm_removal` | Yes, plus a text publishing grant | Removes the reviewed profile after the person explicitly approves its `approvalId` in chat. |
 | `profile_revoke_publishing` | Yes | Revokes publishing permission for this connection while leaving it signed in. |
 | `profile_sign_out` | Yes | Revokes this server's access to the person's account and deletes the stored session. |
 | `project_list` | Yes | Lists projects held in your account and their theory versions, with current CIDs. Unclaimed projects include inferred theories. |
-| `project_publish` | Yes | Validates a local project draft and returns its account, fields or diff, theory text, `pendingId` and `confirmUrl`. Does not write. |
+| `project_publish` | Yes | Validates a local project draft and returns its account, fields or diff and theory text. Returns an `approvalId` for eligible text changes or a browser `pendingId` and `confirmUrl`. Does not write. |
 | `project_unpublish` | Yes | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove the listed theories too. Does not write. |
 | `theory_unpublish` | Yes | Prepares removal of a listed theory by `key` and `expectedCid`. Does not write. |
+| `project_confirm` | Yes, plus a text publishing grant | Applies a reviewed text-only publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
 | `project_publish_wait` | Yes | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
 
 ### Publish a project from an agent
 
 Sign-in asks for `atproto`, `repo:org.itfti.profile`, `repo:org.itfti.project`
-and `repo:org.itfti.theoryOfChange`. Existing profile-only sessions still work
-with profile tools. The project confirmation page asks the person to sign in
-again if their current session lacks the wider permission. The optional
-profile publishing grant never approves a project write.
+and `repo:org.itfti.theoryOfChange`. To approve text-only writes in chat,
+choose **Allow this app to publish or remove text-only ItFtI records** at
+sign-in. Connections with the earlier grant retain permission to edit an
+existing profile. A session that lacks project scopes must sign in again.
 
 Call `project_publish` with a `draft` object in the
 `itf.project-draft/0.1-local` format. It can include project fields, a
 `theoryOfChange`, or both. Use `projectUri` to edit a project in the signed-in
 account. A theory without project fields needs an existing `projectUri`.
-Show the returned account and exact preview before the person opens
-`confirmUrl`. Edits preserve `contributors`, `readings`, `movedTo` and
-`createdAt`, which a draft cannot carry.
+Show the returned account and exact preview. If an `approvalId` is returned,
+ask the person to approve in chat before calling `project_confirm`. If a
+`confirmUrl` is returned, the person approves in their browser. A draft with a
+new theory-of-change diagram uses this browser path. Edits preserve
+`contributors`, `readings`, `movedTo` and `createdAt`, which a draft cannot carry.
 
 Use `project.unclaimed: true` for a project you don't run. The draft can then
 include a theory with `view: "inferred"`. A theory-only draft can point to an

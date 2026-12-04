@@ -5,6 +5,7 @@ import { allowsTheoryView, PROJECT, THEORY, recordRef, validRkey, validateProjec
 import { recordsEqual } from './rules/profile.js';
 import { diffRecords } from './confirm/diff.js';
 import { tocToText } from './rules/toc-mermaid.mjs';
+import { guardedSession } from './auth/guarded-session.js';
 
 const managed = ['contributors', 'readings', 'movedTo', 'createdAt'];
 export const projectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
@@ -12,17 +13,6 @@ const uriFor = (did, collection, key) => `at://${did}/${collection}/${key}`;
 const changed = () => new ProjectWriteError('This record changed elsewhere. Ask your agent to prepare it again.', { code: 'InvalidSwap' });
 const matchingTheories = (theories, uri, project) => theories.filter(({ record }) =>
   record.project.uri === uri && allowsTheoryView(record.view, project));
-const guardedSession = (session, canWrite) => ({
-  sub: session.sub,
-  getTokenInfo: (...args) => session.getTokenInfo(...args),
-  fetchHandler(...args) {
-    // The app API may refresh scope asynchronously. Check the live claim at
-    // dispatch too, so revocation during that refresh cannot start a write.
-    if (!canWrite()) throw new Error('This confirmation ended before the write.');
-    return session.fetchHandler(...args);
-  },
-});
-
 // Reads and writes use the app's pinned API, with the server's destination guard.
 // The API is injectable so tests never need a real account.
 export function createProjects({ api = createApi(guardFetcher()), now = () => new Date().toISOString(), newKey = newProjectKey } = {}) {

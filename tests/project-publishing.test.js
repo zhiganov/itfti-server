@@ -6,14 +6,73 @@ import { projectWorld, withProjectServer, call, payload, post, OWNER, OTHER, KEY
 
 const inferred = { ...DRAFT.theoryOfChange, view: 'inferred' };
 
-test('all five project tools require sign-in and expose browser-only approval', async () => {
+test('project tools require sign-in and keep browser approval without a text grant', async () => {
   await withProjectServer(projectWorld(), async (base) => {
-    for (const name of ['project_list', 'project_publish', 'project_unpublish', 'theory_unpublish', 'project_publish_wait']) {
+    for (const name of ['project_list', 'project_publish', 'project_unpublish', 'theory_unpublish', 'project_publish_wait', 'project_confirm']) {
       assert.equal((await call(base, name, {}, null)).status, 401, name);
     }
     const response = await call(base, 'project_publish', { draft: DRAFT });
     assert.equal(response.status, 200);
     assert.ok(payload(response).pendingId);
+  });
+});
+
+test('text-only project creation, edit and removal use one exact chat approval', async () => {
+  const w = projectWorld({ textPublishing: true });
+  const draft = { format: DRAFT.format, project: DRAFT.project };
+  await withProjectServer(w, async (base) => {
+    const first = payload(await call(base, 'project_publish', { draft }));
+    assert.equal(first.account.handle, 'maple-desk.example.test');
+    assert.ok(first.approvalId);
+    assert.equal(first.confirmUrl, undefined);
+    for (const token of ['other-client', 'other-owner']) {
+      assert.equal((await call(base, 'project_confirm', { approvalId: first.approvalId }, token)).body.result.isError, true);
+    }
+    assert.equal(w.writes.length, 0);
+    const saved = payload(await call(base, 'project_confirm', { approvalId: first.approvalId, project: { name: 'Unreviewed' } }));
+    assert.equal(saved.status, 'approved');
+    assert.deepEqual(w.writes[0].body.record, first.project);
+    assert.equal((await call(base, 'project_confirm', { approvalId: first.approvalId })).body.result.isError, true);
+
+    const projectUri = saved.uris[0];
+    const same = payload(await call(base, 'project_publish', { draft: { ...draft, projectUri } }));
+    assert.equal(same.unchanged, true);
+    assert.equal(same.approvalId, undefined);
+    const edit = payload(await call(base, 'project_publish', { draft: { ...draft, projectUri, project: { ...draft.project, name: 'Reviewed name' } } }));
+    assert.deepEqual(edit.diff, [{ field: 'name', before: draft.project.name, after: 'Reviewed name' }]);
+    const beforeCid = w.records.get(projectUri).cid;
+    assert.equal(payload(await call(base, 'project_confirm', { approvalId: edit.approvalId })).status, 'approved');
+    assert.equal(w.writes[1].body.swapRecord, beforeCid);
+
+    const updatedCid = w.records.get(projectUri).cid;
+    const removal = payload(await call(base, 'project_unpublish', {
+      key: projectUri.split('/').at(-1), expectedCid: updatedCid, includeTheories: false,
+    }));
+    assert.deepEqual(removal.deletions, [{ uri: projectUri, cid: updatedCid, title: 'Reviewed name' }]);
+    assert.equal(removal.confirmUrl, undefined);
+    assert.equal(payload(await call(base, 'project_confirm', { approvalId: removal.approvalId })).status, 'approved');
+    assert.equal(w.records.has(projectUri), false);
+    assert.equal(w.writes.length, 3);
+  });
+});
+
+test('a theory diagram still needs a browser and revocation stops a text approval', async () => {
+  const w = projectWorld({ textPublishing: true });
+  await withProjectServer(w, async (base) => {
+    const diagram = payload(await call(base, 'project_publish', { draft: DRAFT }));
+    assert.ok(diagram.confirmUrl);
+    assert.equal(diagram.approvalId, undefined);
+    assert.equal((await call(base, 'project_confirm', { approvalId: diagram.pendingId })).body.result.isError, true);
+
+    const draft = { format: DRAFT.format, project: DRAFT.project };
+    const text = payload(await call(base, 'project_publish', { draft }));
+    let scopeChecks = 0;
+    w.state.beforeScope = () => {
+      if (++scopeChecks === 2) w.state.textPublishing = false;
+    };
+    assert.equal((await call(base, 'project_confirm', { approvalId: text.approvalId })).body.result.isError, true);
+    assert.equal(scopeChecks, 2);
+    assert.equal(w.writes.length, 0);
   });
 });
 

@@ -364,18 +364,27 @@ test('profile publishing consent applies only to newly authorized tokens and rev
     const ordinary = await signIn();
     const verify = (tokens) => t.auth.verifyMcpToken(tokens.access_token);
     assert.match(ordinary.handleHtml, /After you sign in on Bluesky, you’ll return to the connected app\./);
-    assert.match(ordinary.handleHtml, /<strong>Profile updates:<\/strong> You review and confirm updates in your browser\./);
+    assert.match(ordinary.handleHtml, /<strong>Publishing approvals:<\/strong> You review and confirm updates in your browser\./);
     assert.equal(t.auth.canPublishProfileUpdate(verify(ordinary.tokens)), false);
 
     const checked = { decision: 'allow', allow_profile_updates: 'yes' };
     const granted = await signIn({ client: ordinary.client, consent: checked });
     const other = await signIn({ consent: { decision: 'allow_profile_updates' } });
-    const ctx = verify(granted.tokens);
-    assert.match(granted.handleHtml, /<strong>Profile updates:<\/strong> The connected app can publish updates to your existing profile\./);
-    assert.equal(t.auth.canPublishProfileUpdate(ctx), true);
+    const legacy = verify(granted.tokens);
+    assert.match(granted.handleHtml, /The connected app can publish updates to your existing profile\./);
+    assert.equal(t.auth.canPublishProfileUpdate(legacy), true);
+    assert.equal(t.auth.canPublishText(legacy), false);
     assert.equal(t.auth.canPublishProfileUpdate(verify(ordinary.tokens)), false, 'older access tokens cannot inherit a grant');
 
-    const unfinished = await startMcpFlow(t, fake, { client: granted.client, consent: checked });
+    const textConsent = { decision: 'allow', allow_text_publishing: 'yes' };
+    const terminal = await signIn({ client: granted.client, consent: textConsent });
+    const ctx = verify(terminal.tokens);
+    assert.match(terminal.handleHtml, /The connected app can publish or remove text-only ItFtI records/);
+    assert.equal(t.auth.canPublishText(ctx), true);
+    assert.equal(t.auth.canPublishText(legacy), false, 'a legacy token does not inherit the wider permission');
+    assert.equal(t.auth.canPublishText(verify(other.tokens)), false, 'the other connection remains edit-only');
+
+    const unfinished = await startMcpFlow(t, fake, { client: granted.client, consent: textConsent });
     const unfinishedCode = new URL(await t.auth.tryMcpCallback(unfinished.internalState, USER)).searchParams.get('code');
     const save = t.store.saveNow;
     t.store.saveNow = async () => false;
@@ -384,16 +393,18 @@ test('profile publishing consent applies only to newly authorized tokens and rev
     assert.equal(await t.auth.revokeProfileUpdates(ctx), true);
     await t.store.load();
     assert.equal(t.auth.canPublishProfileUpdate(ctx), false, 'cached request context cannot write after revocation');
+    assert.equal(t.auth.canPublishText(ctx), false);
     assert.equal(t.auth.canPublishProfileUpdate(verify(other.tokens)), true, 'the other connection keeps its grant');
     assert.equal((await exchange(t.url, unfinished.client, unfinished.verifier, unfinishedCode)).status, 400);
 
     const refreshed = await fetch(`${t.url}/mcp/token`, form({
-      grant_type: 'refresh_token', client_id: granted.client.client_id, refresh_token: granted.tokens.refresh_token,
+      grant_type: 'refresh_token', client_id: terminal.client.client_id, refresh_token: terminal.tokens.refresh_token,
     }));
     assert.equal(refreshed.status, 200);
     const refreshedCtx = verify(await refreshed.json());
     assert.equal(refreshedCtx.did, USER);
     assert.equal(t.auth.canPublishProfileUpdate(refreshedCtx), false);
+    assert.equal(t.auth.canPublishText(refreshedCtx), false);
   } finally {
     await t.cleanup();
   }
@@ -1007,7 +1018,8 @@ test('the consent page shows an unchecked publishing choice, Continue, and Cance
     assert.doesNotMatch(html, /<script>alert/);
     assert.match(html, /&lt;script&gt;/);
     assert.match(html, /app\.example\.test/);
-    assert.match(html, /<label\b[^>]*>\s*<input type="checkbox" name="allow_profile_updates" value="yes">\s*<span>Allow this app to publish updates to my ItFtI profile<\/span>\s*<\/label>/);
+    assert.match(html, /<label\b[^>]*>\s*<input type="checkbox" name="allow_text_publishing" value="yes">\s*<span>Allow this app to publish or remove text-only ItFtI records<\/span>\s*<\/label>/);
+    assert.match(html, /New theory-of-change diagrams still need browser approval/);
     const buttons = [...html.matchAll(/<button\b[^>]* name="decision" value="([^"]+)"[^>]*>([^<]+)<\/button>/g)];
     assert.deepEqual(buttons.map(([, value, label]) => [value, label]), [['allow', 'Continue'], ['deny', 'Cancel']]);
   } finally {
