@@ -17,7 +17,8 @@ export function createClientRegistry({ map, store, name = 'mcp-clients', now = D
     let removed = 0;
     for (const [id, c] of map) {
       const unbound = !c.did && Math.max(Date.parse(c.createdAt) || 0, c.unboundAt || 0) < at - UNBOUND_TTL_MS;
-      const lapsed = c.did && Number.isFinite(c.refreshTokenExpiresAt) && c.refreshTokenExpiresAt <= at;
+      const expiries = [c.refreshTokenExpiresAt, c.externalRefresh?.refreshTokenExpiresAt].filter(Number.isFinite);
+      const lapsed = c.did && expiries.length > 0 && expiries.every((expiry) => expiry <= at);
       if (unbound || lapsed) {
         map.delete(id);
         removed++;

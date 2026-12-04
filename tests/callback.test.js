@@ -10,8 +10,9 @@ import path from 'node:path';
 import { createApp } from '../src/index.js';
 import { createStore } from '../src/store.js';
 import { createAuth, SESSION_COOKIE } from '../src/auth/index.js';
+import { createProfileIndex } from '../src/index/profileIndex.js';
 import { SCOPE } from '../src/rules/config.js';
-import { did, listen, stubLogger } from './helpers.js';
+import { did, listen, MCP_HEADERS, stubLogger } from './helpers.js';
 
 const BASE = 'https://mcp.example.test';
 const REDIRECT = 'http://127.0.0.1:9999/callback';
@@ -19,12 +20,14 @@ const PDS = 'https://pds.example.test';
 const ISSUER = 'https://issuer.example.test';
 const USER = did('a');
 const MINUTE = 60 * 1000;
+const RESOURCE = 'https://service.example.test/api/mcp';
+const EXTERNAL_SCOPE = 'example:sign-in';
 
 const json = (value) => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
 
 // The account server. `sentState` is the state it was given; `tokenCalls` counts code exchanges.
 function fakeNetwork() {
-  const net = { sentState: null, tokenCalls: 0 };
+  const net = { sentState: null, pars: [], tokenCalls: 0 };
   net.fetch = async (input, init) => {
     const request = new Request(input, init);
     switch (request.url) {
@@ -39,12 +42,18 @@ function fakeNetwork() {
           dpop_signing_alg_values_supported: ['ES256'], response_types_supported: ['code'],
           code_challenge_methods_supported: ['S256'], client_id_metadata_document_supported: true,
         });
-      case `${ISSUER}/par`:
-        net.sentState = new URLSearchParams(await request.text()).get('state');
+      case `${ISSUER}/par`: {
+        const params = new URLSearchParams(await request.text());
+        net.pars.push(params);
+        net.sentState = params.get('state');
         return json({ request_uri: 'urn:ietf:params:oauth:request_uri:fictional', expires_in: 60 });
+      }
       case `${ISSUER}/token`:
         net.tokenCalls++;
-        return json({ token_type: 'DPoP', sub: USER, scope: SCOPE, expires_in: 3600, access_token: 'fictional-access', refresh_token: 'fictional-refresh' });
+        return json({
+          token_type: 'DPoP', sub: USER, scope: net.returnedScope ?? net.pars.at(-1).get('scope'),
+          expires_in: 3600, access_token: 'fictional-access', refresh_token: 'fictional-refresh',
+        });
       case `https://plc.directory/${encodeURIComponent(USER)}`:
         return json({
           '@context': 'https://www.w3.org/ns/did/v1', id: USER, alsoKnownAs: ['at://someone.example.test'],
@@ -57,21 +66,32 @@ function fakeNetwork() {
   return net;
 }
 
-async function withServer(fn) {
+function throwawayKey(kid) {
+  const jwk = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' });
+  return Buffer.from(JSON.stringify({ ...jwk, kid, alg: 'ES256', use: 'sig' })).toString('base64');
+}
+
+async function withServer(fn, { external = false, ...overrides } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'itfti-callback-'));
   const logger = stubLogger();
   const net = fakeNetwork();
   const clock = { t: Date.now() };
-  const jwk = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' });
+  const privateKeyB64 = throwawayKey('test-key');
   const store = createStore({ dir, key: crypto.randomBytes(32).toString('base64'), logger });
+  const profileIndex = createProfileIndex({ store });
   const auth = await createAuth({
     store, logger, publicBaseUrl: BASE, jwtSecret: 'a-throwaway-secret-that-is-long-enough-for-tests',
-    privateKeyB64: Buffer.from(JSON.stringify({ ...jwk, kid: 'test-key', alg: 'ES256', use: 'sig' })).toString('base64'),
+    privateKeyB64,
+    ...(external && { externalMcp: {
+      resource: RESOURCE, scope: EXTERNAL_SCOPE, privateKeyB64: throwawayKey('external-test-key'),
+      ...overrides,
+      ...(overrides.privateKeyB64 === 'same-key' && { privateKeyB64 }),
+    } }),
     fetch: net.fetch, lookup: async () => [{ address: '93.184.216.34', family: 4 }], now: () => clock.t,
   });
-  const server = await listen(createApp({ auth, logger }));
+  const server = await listen(createApp({ auth, store, logger, identity: {}, profileIndex, publicBaseUrl: BASE }));
   try {
-    await fn({ auth, net, clock, url: `http://127.0.0.1:${server.address().port}` });
+    await fn({ auth, net, clock, logger, url: `http://127.0.0.1:${server.address().port}` });
   } finally {
     server.close();
     server.closeAllConnections();
@@ -105,8 +125,8 @@ function browser(clock) {
   };
 }
 
-async function openConsent(t, who) {
-  const client = await (await fetch(`${t.url}/mcp/register`, {
+async function openConsent(t, who, { client, ...params } = {}) {
+  client ??= await (await fetch(`${t.url}/mcp/register`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ redirect_uris: [REDIRECT], client_name: 'Test client' }),
   })).json();
@@ -114,10 +134,13 @@ async function openConsent(t, who) {
   const query = new URLSearchParams({
     response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: `state-${client.client_id}`,
     code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+    ...params,
   });
   const page = who.keep(await fetch(`${t.url}/mcp/authorize?${query}`, { headers: who.header('/mcp/authorize') }));
-  const consentId = (await page.text()).match(/name="consent_id" value="([^"]+)"/)[1];
-  return { client, verifier, consentId };
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  const consentId = html.match(/name="consent_id" value="([^"]+)"/)[1];
+  return { client, verifier, consentId, html, query };
 }
 
 const post = (t, who, pathname, body) =>
@@ -132,7 +155,8 @@ async function allow(t, who, flow, { allowProfileUpdates = false } = {}) {
     ...(allowProfileUpdates && { allow_profile_updates: 'yes' }),
   });
   assert.equal(page.status, 200);
-  return { ...flow, flowId: (await page.text()).match(/name="flow_id" value="([^"]+)"/)[1] };
+  const handleHtml = await page.text();
+  return { ...flow, flowId: handleHtml.match(/name="flow_id" value="([^"]+)"/)[1], handleHtml };
 }
 
 // The library resolves an account server address like a handle, without DNS.
@@ -152,7 +176,7 @@ const returnFromBluesky = (t, who, state, result = { code: 'fictional-code' }) =
 
 const browserSessions = (res) => res.headers.getSetCookie().filter((c) => c.startsWith(`${SESSION_COOKIE}=`));
 
-async function assertRefused(t, res, message) {
+async function assertRefused(t, res, message, tokenCalls = 0) {
   assert.equal(res.status, 400);
   assert.match(res.headers.get('content-type'), /^text\/html/);
   const html = await res.text();
@@ -161,27 +185,42 @@ async function assertRefused(t, res, message) {
   assert.doesNotMatch(html, /name="flow_id"/);
   assert.equal(res.headers.get('location'), null);
   assert.deepEqual(browserSessions(res), []);
-  assert.equal(t.net.tokenCalls, 0, 'the Bluesky code must not be exchanged');
+  assert.equal(t.net.tokenCalls, tokenCalls, 'the Bluesky code must not be exchanged');
 }
 
-async function assertSignedIn(t, flow, res, { allowProfileUpdates = false } = {}) {
+function returnedCode(flow, res) {
   assert.equal(res.status, 302);
   const target = new URL(res.headers.get('location'));
   assert.equal(target.origin + target.pathname, REDIRECT);
   assert.equal(target.searchParams.get('state'), `state-${flow.client.client_id}`);
   assert.deepEqual(browserSessions(res), [], 'an MCP sign-in does not start a browser session');
-  const tokens = await fetch(`${t.url}/mcp/token`, {
-    method: 'POST',
-    body: new URLSearchParams({
-      grant_type: 'authorization_code', code: target.searchParams.get('code'), client_id: flow.client.client_id,
-      redirect_uri: REDIRECT, code_verifier: flow.verifier,
-    }),
-  });
-  assert.equal(tokens.status, 200);
-  const ctx = t.auth.verifyMcpToken((await tokens.json()).access_token);
+  const code = target.searchParams.get('code');
+  assert.ok(code);
+  return code;
+}
+
+function token(t, client, params) {
+  const body = new URLSearchParams(params);
+  body.set('client_id', client.client_id);
+  return fetch(`${t.url}/mcp/token`, { method: 'POST', body, redirect: 'manual' });
+}
+
+const exchange = (t, flow, code, params) => token(t, flow.client, {
+  grant_type: 'authorization_code', code, redirect_uri: REDIRECT, code_verifier: flow.verifier, ...params,
+});
+
+const refresh = (t, client, refreshToken, params) =>
+  token(t, client, { grant_type: 'refresh_token', refresh_token: refreshToken, ...params });
+
+async function assertSignedIn(t, flow, res, { allowProfileUpdates = false } = {}) {
+  const response = await exchange(t, flow, returnedCode(flow, res));
+  assert.equal(response.status, 200);
+  const tokens = await response.json();
+  const ctx = t.auth.verifyMcpToken(tokens.access_token);
   assert.equal(ctx?.did, USER);
   assert.equal(ctx?.clientId, flow.client.client_id);
   assert.equal(t.auth.canPublishProfileUpdate(ctx), allowProfileUpdates);
+  return tokens;
 }
 
 test('the browser that clicked Allow returns to the app with a working code', () => withServer(async (t) => {
@@ -284,4 +323,204 @@ test('browser sign-in still works, also with an MCP sign-in under way', () => wi
   assert.equal(res.headers.get('location'), '/confirm/abc');
   const cookie = browserSessions(res)[0].split(';')[0];
   assert.deepEqual(t.auth.getBrowserSession({ headers: { cookie } }), { did: USER });
+}));
+
+const externalServer = (fn) => withServer(fn, { external: true });
+const get = (t, route) => fetch(`${t.url}${route}`, { redirect: 'manual' });
+
+function verifyExternal(jwt, jwk) {
+  const [header, payload, signature] = jwt.split('.');
+  assert.deepEqual(JSON.parse(Buffer.from(header, 'base64url')), { alg: 'ES256', typ: 'at+jwt', kid: jwk.kid });
+  const key = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+  assert.equal(crypto.verify('sha256', Buffer.from(`${header}.${payload}`),
+    { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')), true);
+  return JSON.parse(Buffer.from(payload, 'base64url'));
+}
+
+test('external issuance publishes only the external public key and advertises its discovery URL', () => externalServer(async (t) => {
+  const metadata = await (await get(t, '/.well-known/oauth-authorization-server')).json();
+  assert.equal(metadata.issuer, BASE);
+  assert.equal(metadata.jwks_uri, `${BASE}/.well-known/jwks.json`);
+  assert.deepEqual(metadata.scopes_supported, [...SCOPE.split(' '), EXTERNAL_SCOPE]);
+  const profileResource = await (await get(t, '/.well-known/oauth-protected-resource')).json();
+  assert.deepEqual(profileResource.scopes_supported, SCOPE.split(' '));
+  const { keys: [key] } = await (await get(t, '/.well-known/jwks.json')).json();
+  assert.deepEqual(Object.keys(key).sort(), ['alg', 'crv', 'kid', 'kty', 'use', 'x', 'y']);
+  assert.equal(key.kid, 'external-test-key');
+  const upstream = await (await get(t, '/jwks.json')).json();
+  assert.notEqual(key.x, upstream.keys[0].x);
+  const profile = await (await get(t, '/client-metadata.json')).json();
+  const identityOnly = await (await get(t, '/identity-client-metadata.json')).json();
+  assert.equal(profile.scope, SCOPE);
+  assert.equal(identityOnly.scope, 'atproto');
+  assert.notEqual(profile.client_id, identityOnly.client_id);
+  assert.equal(identityOnly.jwks_uri, profile.jwks_uri);
+}));
+
+test('disabled or malformed external configuration never advertises or issues external tokens', async () => {
+  for (const options of [
+    {}, { external: true, resource: 'http://service.example.test/mcp' },
+    { external: true, resource: `${BASE}/MCP/?q=1` }, { external: true, scope: 'atproto' },
+    { external: true, scope: 'example:sign-in\n' }, { external: true, scope: undefined },
+    { external: true, privateKeyB64: 'invalid' }, { external: true, privateKeyB64: 'same-key' },
+    { external: true, privateKeyB64: throwawayKey('k'.repeat(129)) },
+  ]) {
+    await withServer(async (t) => {
+      const metadata = await (await get(t, '/.well-known/oauth-authorization-server')).json();
+      assert.equal(metadata.jwks_uri, undefined);
+      assert.deepEqual(metadata.scopes_supported, SCOPE.split(' '));
+      assert.equal((await get(t, '/.well-known/jwks.json')).status, 404);
+      assert.equal((await get(t, '/identity-client-metadata.json')).status, 404);
+      const flow = await openConsent(t, browser(t.clock));
+      flow.query.set('resource', RESOURCE);
+      assert.deepEqual(await (await get(t, `/mcp/authorize?${flow.query}`)).json(), { error: 'invalid_target' });
+      assert.equal(t.logger.logs.warn.some((line) => line.includes('External MCP token issuance is disabled')), !!options.external);
+    }, options);
+  }
+});
+
+test('identity-only consent and tokens cannot replace or use the profile grant on the same client', () => externalServer(async (t) => {
+  const profileBrowser = browser(t.clock);
+  const profile = await goToBluesky(t, profileBrowser, await allow(t, profileBrowser,
+    await openConsent(t, profileBrowser, { resource: `${BASE}/mcp` }), { allowProfileUpdates: true }));
+  const profileTokens = await assertSignedIn(t, profile, await returnFromBluesky(t, profileBrowser, profile.state), { allowProfileUpdates: true });
+
+  const me = browser(t.clock);
+  const opened = await openConsent(t, me, { client: profile.client, resource: RESOURCE });
+  assert.match(opened.html, /Share your Bluesky identity/);
+  assert.ok(opened.html.includes(RESOURCE));
+  assert.match(opened.html, /account identifier \(DID\)/);
+  assert.doesNotMatch(opened.html, /allow_profile_updates/);
+  const allowed = await allow(t, me, opened, { allowProfileUpdates: true }); // forged publishing input
+  assert.match(allowed.handleHtml, /gives no permission to publish/);
+  const flow = await goToBluesky(t, me, allowed);
+  assert.equal(t.net.pars.at(-1).get('scope'), 'atproto');
+  assert.equal(t.net.pars.at(-1).get('client_id'), `${BASE}/identity-client-metadata.json`);
+  await assertRefused(t, await returnFromBluesky(t, browser(t.clock), flow.state), /didn’t start in this browser/, 1);
+  const code = returnedCode(flow, await returnFromBluesky(t, me, flow.state));
+  const res = await exchange(t, flow, code, { resource: RESOURCE, scope: EXTERNAL_SCOPE });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const tokens = await res.json();
+  assert.equal(tokens.scope, EXTERNAL_SCOPE);
+  assert.equal(tokens.expires_in, 1800);
+  const { keys: [key] } = await (await get(t, '/.well-known/jwks.json')).json();
+  const claims = verifyExternal(tokens.access_token, key);
+  const iat = Math.floor(t.clock.t / 1000);
+  assert.ok(claims.jti);
+  assert.deepEqual(claims, {
+    iss: BASE, aud: RESOURCE, sub: USER, iat, exp: iat + 1800, jti: claims.jti, client_id: flow.client.client_id, scope: EXTERNAL_SCOPE,
+  });
+  for (const [bearer, status] of [[tokens.access_token, 401], [profileTokens.access_token, 200]]) {
+    const reply = await fetch(`${t.url}/mcp`, {
+      method: 'POST',
+      headers: { ...MCP_HEADERS, authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    assert.equal(reply.status, status);
+  }
+  assert.equal(t.auth.verifyMcpToken(tokens.access_token), null);
+  assert.equal(t.auth.canPublishProfileUpdate(t.auth.verifyMcpToken(profileTokens.access_token)), true);
+  assert.equal((await (await t.auth.restoreSession(USER)).getTokenInfo()).scope, SCOPE);
+
+  assert.equal((await refresh(t, flow.client, tokens.refresh_token)).status, 400);
+  assert.equal((await refresh(t, flow.client, profileTokens.refresh_token, { resource: RESOURCE })).status, 400);
+  const local = await refresh(t, flow.client, profileTokens.refresh_token, { resource: `${BASE}/mcp` });
+  assert.equal(local.status, 200);
+  assert.equal(t.auth.canPublishProfileUpdate(t.auth.verifyMcpToken((await local.json()).access_token)), true);
+  const renewed = await refresh(t, flow.client, tokens.refresh_token, { resource: RESOURCE });
+  assert.equal(renewed.status, 200);
+  const newTokens = await renewed.json();
+  assert.notEqual(verifyExternal(newTokens.access_token, key).jti, claims.jti);
+  assert.equal((await refresh(t, flow.client, tokens.refresh_token, { resource: RESOURCE })).status, 400);
+  await t.auth.signOut(USER);
+  assert.equal((await refresh(t, flow.client, newTokens.refresh_token, { resource: RESOURCE })).status, 400);
+}));
+
+test('resource and scope mixups are refused at authorization, code exchange and refresh', () => externalServer(async (t) => {
+  const me = browser(t.clock);
+  const flow = await openConsent(t, me, { resource: RESOURCE, scope: EXTERNAL_SCOPE });
+  for (const [resource, scope, error] of [
+    [`${RESOURCE}/`, EXTERNAL_SCOPE, 'invalid_target'],
+    [undefined, EXTERNAL_SCOPE, 'invalid_scope'],
+    [RESOURCE, SCOPE, 'invalid_scope'],
+    [RESOURCE, `${EXTERNAL_SCOPE} atproto`, 'invalid_scope'],
+  ]) {
+    const query = new URLSearchParams(flow.query);
+    if (resource === undefined) query.delete('resource');
+    else query.set('resource', resource);
+    query.set('scope', scope);
+    const res = await get(t, `/mcp/authorize?${query}`);
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error, error);
+  }
+  const duplicate = await get(t, `/mcp/authorize?${flow.query}&resource=${encodeURIComponent(RESOURCE)}`);
+  assert.equal((await duplicate.json()).error, 'invalid_target');
+  const withoutMethod = new URLSearchParams(flow.query);
+  withoutMethod.delete('code_challenge_method');
+  assert.equal((await (await get(t, `/mcp/authorize?${withoutMethod}`)).json()).error, 'invalid_request');
+
+  async function exchangeFor(resource, params) {
+    const opened = await openConsent(t, me, { client: flow.client, ...(resource && { resource }) });
+    const allowed = await goToBluesky(t, me, await allow(t, me, opened));
+    return exchange(t, allowed, returnedCode(allowed, await returnFromBluesky(t, me, allowed.state)), params);
+  }
+
+  for (const [resource, params, error] of [
+    [RESOURCE, {}, 'invalid_target'],
+    [RESOURCE, { resource: `${BASE}/mcp` }, 'invalid_target'],
+    [undefined, { resource: RESOURCE }, 'invalid_target'],
+    [RESOURCE, { resource: RESOURCE, scope: SCOPE }, 'invalid_scope'],
+    [RESOURCE, { resource: RESOURCE, code_verifier: 'wrong-verifier' }, 'invalid_grant'],
+  ]) {
+    const res = await exchangeFor(resource, params);
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error, error);
+  }
+  const response = await exchangeFor(RESOURCE, { resource: RESOURCE });
+  const tokens = await response.json();
+  assert.equal(response.status, 200);
+  for (const [params, error] of [
+    [{ resource: `${RESOURCE}/` }, 'invalid_target'],
+    [{ resource: RESOURCE, scope: SCOPE }, 'invalid_scope'],
+  ]) {
+    assert.equal((await (await refresh(t, flow.client, tokens.refresh_token, params)).json()).error, error);
+  }
+  const duplicateToken = await token(t, flow.client, [
+    ['grant_type', 'refresh_token'], ['refresh_token', tokens.refresh_token], ['resource', RESOURCE], ['resource', RESOURCE],
+  ]);
+  assert.equal((await duplicateToken.json()).error, 'invalid_target');
+  assert.equal((await refresh(t, flow.client, tokens.refresh_token, { resource: RESOURCE })).status, 200);
+}));
+
+test('a signed-in browser can share only the DID shown on the consent page', () => externalServer(async (t) => {
+  const signedIn = browser(t.clock);
+  const query = new URLSearchParams({ return: '/confirm/example', handle: PDS });
+  signedIn.keep(await get(t, `/auth/login?${query}`));
+  signedIn.keep(await returnFromBluesky(t, signedIn, t.net.sentState));
+  const flow = await openConsent(t, signedIn, { resource: RESOURCE });
+  assert.ok(flow.html.includes(USER));
+  assert.match(flow.html, /Share this identity/);
+  const consent = await post(t, signedIn, '/mcp/consent', { consent_id: flow.consentId, decision: 'allow' });
+  const response = await exchange(t, flow, returnedCode(flow, consent), { resource: RESOURCE });
+  assert.equal(response.status, 200);
+  assert.equal(t.net.pars.length, 1, 'the identity flow did not ask Bluesky for another grant');
+
+  const stale = await openConsent(t, signedIn, { resource: RESOURCE });
+  await post(t, signedIn, '/auth/logout', {});
+  const refused = await post(t, signedIn, '/mcp/consent', { consent_id: stale.consentId, decision: 'allow' });
+  assert.equal(refused.status, 400);
+  assert.match(await refused.text(), /signed-in account changed/);
+}));
+
+test('an upstream identity response with broader scope does not finish sign-in', () => externalServer(async (t) => {
+  const me = browser(t.clock);
+  const opened = await openConsent(t, me, { resource: RESOURCE });
+  const flow = await goToBluesky(t, me, await allow(t, me, opened));
+  t.net.returnedScope = SCOPE;
+  const refused = await returnFromBluesky(t, me, flow.state);
+  assert.equal(refused.status, 400);
+  assert.equal(refused.headers.get('location'), null);
+  assert.match(await refused.text(), /gives no permission to publish/);
+  assert.equal(t.net.tokenCalls, 1);
 }));

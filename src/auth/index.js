@@ -7,6 +7,7 @@ import rateLimit from 'express-rate-limit';
 import { SCOPE } from '../rules/config.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { BudgetedOAuthClient } from './budgetedOAuthClient.js';
+import { createExternalTokens, IDENTITY_SCOPE } from './externalTokens.js';
 import { createMcpOauth, sendPage, sendSignInRestart } from './mcpOauth.js';
 import { cleanHandle, escapeHtml, SOURCE_FOOTER } from '../html.js';
 
@@ -117,7 +118,10 @@ ${SOURCE_FOOTER}
  * `atprotoClient` replaces the real OAuth client; `lookup` replaces DNS; `rateLimits`
  * overrides per-IP request limits per hour; `now` is the clock for expiries. All are test seams.
  */
-export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecret, logger = console, fetch = globalThis.fetch, lookup, atprotoClient, rateLimits = {}, now = Date.now } = {}) {
+export async function createAuth({
+  store, publicBaseUrl, privateKeyB64, jwtSecret, externalMcp = {}, logger = console,
+  fetch = globalThis.fetch, lookup, atprotoClient, rateLimits = {}, now = Date.now,
+} = {}) {
   if (!store) throw new Error('createAuth needs a store');
   if (!publicBaseUrl || new URL(publicBaseUrl).origin !== publicBaseUrl) {
     throw new Error('publicBaseUrl must be an origin such as https://mcp.example.org');
@@ -136,11 +140,35 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
   store.register('browser-sessions', browserSessions, { encrypted: true });
 
   const requestLock = createLock();
-  const client = atprotoClient || new BudgetedOAuthClient({
+  const key = atprotoClient ? null : await parseKey(privateKeyB64);
+  const profileSessionStore = {
+    async set(sub, value) {
+      oauthSessions.set(sub, value);
+      store.markDirty('atproto-sessions');
+    },
+    async get(sub) {
+      return oauthSessions.get(sub);
+    },
+    async del(sub) {
+      oauthSessions.delete(sub);
+      store.markDirty('atproto-sessions');
+    },
+  };
+  // The SDK checks the returned DID against the upstream issuer. This flow needs
+  // only that verified DID, and never retains credentials for an upstream session.
+  const identitySessionStore = {
+    async set(sub, { tokenSet }) {
+      if (tokenSet.scope !== IDENTITY_SCOPE) throw new Error('Unexpected scope on identity-only sign-in');
+    },
+    async get() {},
+    async del() {},
+  };
+
+  const buildAtprotoClient = (identityOnly) => new BudgetedOAuthClient({
     fetch: guardFetcher(fetch, lookup),
     clientMetadata: {
-      client_id: `${publicBaseUrl}/client-metadata.json`,
-      client_name: 'ItFtI impact profiles',
+      client_id: `${publicBaseUrl}/${identityOnly ? 'identity-client-metadata.json' : 'client-metadata.json'}`,
+      client_name: identityOnly ? 'ItFtI identity sign-in' : 'ItFtI impact profiles',
       client_uri: publicBaseUrl,
       redirect_uris: [`${publicBaseUrl}/auth/callback`],
       grant_types: ['authorization_code', 'refresh_token'],
@@ -149,43 +177,45 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
       token_endpoint_auth_method: 'private_key_jwt',
       token_endpoint_auth_signing_alg: 'ES256',
       dpop_bound_access_tokens: true,
-      scope: SCOPE,
+      scope: identityOnly ? IDENTITY_SCOPE : SCOPE,
       jwks_uri: `${publicBaseUrl}/jwks.json`,
     },
-    keyset: [await parseKey(privateKeyB64)],
+    keyset: [key],
     requestLock,
     stateStore: {
       async set(k, value) {
         const cutoff = now() - OAUTH_STATE_TTL_MS;
         for (const [existing, entry] of oauthStates) if (entry.at < cutoff) oauthStates.delete(existing);
-        oauthStates.set(k, { at: now(), value });
+        oauthStates.set(k, { at: now(), value, identityOnly });
         store.markDirty('atproto-states');
       },
       async get(k) {
         const entry = oauthStates.get(k);
-        return entry && entry.at >= now() - OAUTH_STATE_TTL_MS ? entry.value : undefined;
+        // Older states belong to the profile client.
+        return entry && !!entry.identityOnly === identityOnly && entry.at >= now() - OAUTH_STATE_TTL_MS
+          ? entry.value
+          : undefined;
       },
       async del(k) {
         oauthStates.delete(k);
         store.markDirty('atproto-states');
       },
     },
-    sessionStore: {
-      async set(sub, value) {
-        oauthSessions.set(sub, value);
-        store.markDirty('atproto-sessions');
-      },
-      async get(sub) {
-        return oauthSessions.get(sub);
-      },
-      async del(sub) {
-        oauthSessions.delete(sub);
-        store.markDirty('atproto-sessions');
-      },
-    },
+    sessionStore: identityOnly ? identitySessionStore : profileSessionStore,
   });
 
+  const client = atprotoClient || buildAtprotoClient(false);
+  let externalTokens;
+  let identityClient;
+  try {
+    externalTokens = createExternalTokens(externalMcp, { issuer: publicBaseUrl, upstreamJwks: client.jwks });
+    if (externalTokens) identityClient = atprotoClient || buildAtprotoClient(true);
+  } catch (err) {
+    externalTokens = null;
+    logger.warn(`External MCP token issuance is disabled: ${err.message}`);
+  }
   const getAtprotoClient = async () => client;
+  const getIdentityClient = async () => identityClient;
 
   // Rebuilds the live OAuth session for a DID. Request paths only, never startup.
   async function restoreSession(did) {
@@ -233,7 +263,9 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     login: limit(rateLimits.login ?? 30),
   };
 
-  const mcp = createMcpOauth({ store, publicBaseUrl, jwtSecret, logger, getAtprotoClient, limiters, now });
+  const mcp = createMcpOauth({
+    store, publicBaseUrl, jwtSecret, externalTokens, logger, getAtprotoClient, getIdentityClient, getBrowserSession, limiters, now,
+  });
 
   // --- Browser sessions (cookie -> DID) ---
 
@@ -290,6 +322,10 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     }
   });
 
+  if (identityClient) {
+    router.get('/identity-client-metadata.json', (req, res) => res.json(identityClient.clientMetadata));
+  }
+
   router.get('/jwks.json', (req, res) => {
     try {
       res.json(client.jwks);
@@ -318,7 +354,8 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     }
   });
 
-  async function completeSignIn(req, res, params, appState) {
+  async function completeSignIn(req, res, params, appState, callbackClient) {
+    if (!callbackClient) return sendSignInRestart(res);
     const mcpCheck = mcp.checkMcpCallback(req, appState);
     if (mcpCheck?.error) {
       logger.warn(`MCP sign-in callback refused: ${mcpCheck.error}`);
@@ -328,7 +365,7 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     }
     let result;
     try {
-      result = await client.callback(params);
+      result = await callbackClient.callback(params);
     } catch (err) {
       logger.warn(`Sign-in callback failed (${err.name || 'error'})`);
       return mcpCheck
@@ -338,6 +375,7 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
     try {
       const did = result.session.did || result.session.sub;
       if (mcpCheck) {
+        if (result.state !== appState) return sendSignInRestart(res);
         const mcpRedirect = await mcp.tryMcpCallback(result.state, did);
         if (!mcpRedirect) return sendSignInRestart(res);
         return res.status(302).set('Location', mcpRedirect).end();
@@ -369,8 +407,10 @@ export async function createAuth({ store, publicBaseUrl, privateKeyB64, jwtSecre
   // exchange and finish one callback at a time so a replay cannot replace a live flow.
   router.get('/auth/callback', (req, res) => {
     const params = new URLSearchParams(req.url.split('?')[1] || '');
-    const appState = oauthStates.get(params.get('state'))?.value?.appState;
-    const complete = () => completeSignIn(req, res, params, appState);
+    const providerState = oauthStates.get(params.get('state'));
+    const appState = providerState?.value?.appState;
+    const callbackClient = providerState?.identityOnly ? identityClient : client;
+    const complete = () => completeSignIn(req, res, params, appState, callbackClient);
     return typeof appState === 'string' ? requestLock(`sign-in-callback:${appState}`, complete) : complete();
   });
 
