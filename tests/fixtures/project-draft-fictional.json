@@ -5,7 +5,17 @@
     "summary": "Fictional weekly workshops for residents who need help with council forms.",
     "areas": ["access to services"],
     "status": "active",
-    "links": [{"label": "Fictional website", "url": "https://maple.example.test"}]
+    "links": [{"label": "Fictional website", "url": "https://maple.example.test"}],
+    "reports": [{
+      "id": "maple-learning",
+      "title": "What we learned at Maple Desk",
+      "url": "https://maple.example.test/learning",
+      "revision": "1",
+      "provenance": "self-report",
+      "state": "current",
+      "period": "A fictional six-month review"
+    }],
+    "supportProfile": "https://maple.example.test/support"
   },
   "theoryOfChange": {
     "view": "stated",

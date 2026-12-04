@@ -32,10 +32,14 @@ export function validateProjectRecord(collection, record) {
     if (record?.$type !== collection) throw new Error('The record has the wrong type.');
     if (collection === PROJECT && typeof record.name === 'string' && !record.name.trim()) throw new Error('Enter a project name.');
     const checked = lexicons.validate(collection, record);
-    if (!checked.success) throw checked.error;
+    if (!checked.success) {
+      throw new Error(checked.error.message
+        .replace('Record/areas', 'Areas of impact')
+        .replace('Record/supportProfile', 'The support link'));
+    }
     if (collection === PROJECT) {
       if (record.movedTo && !recordRef(record.movedTo, PROJECT)) throw new Error('The replacement project address is invalid.');
-      if (record.supportProfile) httpsUrl(record.supportProfile, 'Support profile');
+      if (record.supportProfile) httpsUrl(record.supportProfile, 'The support link');
       for (const entry of record.links || []) httpsUrl(entry.url, 'Project link');
       for (const report of record.reports || []) {
         httpsUrl(report.url, 'Report link');

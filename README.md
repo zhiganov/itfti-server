@@ -67,8 +67,10 @@ Show the returned account and exact preview before the person opens
 `confirmUrl`. Edits preserve `contributors`, `readings`, `movedTo` and
 `createdAt`, which a draft cannot carry.
 
-The confirmation page shows the text list, uncertainty and support-label
-qualification before the diagram. It offers approval, cancellation and an
+The confirmation page leads with the public project preview and shows edits
+as plain Before and After values. The theory text, uncertainty and support-label
+qualification come before the diagram. A collapsed **Exact record** section
+below the controls keeps the full audit data. The page offers approval, cancellation and an
 **Ask for changes** note of up to 1,000 characters. Requesting changes closes
 the action without writing.
 
@@ -109,8 +111,8 @@ OAuth pages keep their own stricter style policy.
 
 Project rules, lexicons and the text/diagram generator are pinned from
 `itfti-website`. `src/rules/SOURCE.json` records each file's hash and any
-per-file upstream commit that differs from its default pin. Profile and draft
-rules are now exact upstream copies, including area normalization.
+per-file upstream commit that differs from its default pin. Profile, draft,
+project and project-draft rules are exact upstream copies, including area normalization.
 
 ### Approve an update in OpenCode
 

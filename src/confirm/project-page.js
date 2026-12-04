@@ -1,6 +1,7 @@
 import express, { Router } from 'express';
 import { escapeHtml, SOURCE_FOOTER } from '../html.js';
 import { tocToMermaid, tocToText } from '../rules/toc-mermaid.mjs';
+import { httpsUrl, provenanceLabel, stateLabel, flaggedState } from '../rules/profile.js';
 import { PROJECT_ASSET_ROOT, PROJECT_ASSET_URL } from './assets/paths.js';
 
 export const PROJECT_CONFIRM_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -28,13 +29,23 @@ function shell(title, body) {
 <title>${escapeHtml(title)}</title>
 <style>
 body{font-family:system-ui;max-width:720px;margin:40px auto;padding:20px;color:#1c1917}
-h1{font-size:1.5rem;margin-top:0}h2{font-size:1.17rem;margin-top:1.75rem}h3{font-size:1rem}
+h1{font-size:1.5rem;margin-top:0}h2{font-size:1.17rem;margin-top:1.75rem}h3{font-size:1rem}h4{font-size:1rem;margin-bottom:.5rem}
 dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px}
 dt,label{font-weight:600}dd{margin:0}
 p,dd,li,summary,h1,h2,h3{overflow-wrap:anywhere}
 li+li{margin-top:.5rem}
 pre{background:#f5f5f4;padding:12px;border-radius:4px;white-space:pre-wrap;overflow-wrap:anywhere}
 .multiline{white-space:pre-wrap}
+.account{margin-bottom:.5rem}.account small{display:block;margin-top:.3rem;font-size:.875rem}
+.expiry{font-size:.9375rem}.project-name{font-size:1.75rem;margin-bottom:.65rem}
+.project-summary{font-size:1.125rem;line-height:1.5}
+.areas{display:flex;flex-wrap:wrap;gap:.4rem 1rem;list-style:none;padding:0}
+.areas li+li{margin-top:0}.areas li{background:#f5f5f4;padding:.3rem .55rem;border-radius:4px}
+.change-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.5rem}
+.change-values p{margin-top:0}.report-context,.report-period{font-size:.9375rem}
+.report-flag{font-weight:600}.exact-record{margin-top:1.75rem;border-top:1px solid #d6d3d1;padding-top:1rem}
+.exact-record summary{cursor:pointer;font-weight:600}.exact-record dl{margin-top:1rem}
+a{color:#1c1917;text-underline-offset:.15em}a:hover{text-decoration-thickness:2px}
 .diagram-box{max-height:32rem;overflow:auto;border:1px solid #d6d3d1;border-radius:4px;padding:12px}
 .diagram-box svg{display:block;max-width:none}
 form{margin-top:1.75rem;padding-top:1rem;border-top:1px solid #d6d3d1}
@@ -44,7 +55,7 @@ button{background:#1c1917;color:white;border:1px solid #1c1917;padding:10px 20px
 button.secondary{background:white;color:#1c1917;border-color:#78716c}
 button:hover{background:#44403c}button.secondary:hover{background:#f5f5f4}
 :focus-visible{outline:2px solid #292524;outline-offset:3px}
-@media(max-width:480px){body{margin:20px auto}dl{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:.5rem}}
+@media(max-width:480px){body{margin:20px auto}dl,.change-values{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:.5rem}.change-values{gap:0}}
 </style>
 </head>
 <body>
@@ -87,55 +98,125 @@ function theoryDiagram(theory) {
 <script type="module" src="${PROJECT_ASSET_URL}/diagram.js"></script>`;
 }
 
-function publicationPreview(candidate) {
-  const { projectKey, projectUri, project, current, theory, theoryKey, diff } = candidate;
-  const target = details([
-    ['Project key', projectKey],
-    ['Project record URI', projectUri],
-    ...(theory ? [['Theory key', theoryKey]] : []),
-  ]);
-  let projectPreview = '<p>This adds a new theory of change to the project. The project record will stay as it is.</p>';
-  if (project) {
-    const changes = diff.map(({ field, before, after }) =>
-      `<h3>${escapeHtml(field)}</h3><p>Before</p>${record(before)}<p>After</p>${record(after)}`).join('\n');
-    const diffPreview = current ? `<h2>What changes</h2>\n${changes || '<p>No project field changes.</p>'}` : '';
-    projectPreview = `${diffPreview}\n<h2>The full project record that will be published</h2>\n${record(project)}`;
+function userLink(url, label) {
+  try {
+    return `<a href="${escapeHtml(httpsUrl(url))}" target="_blank" rel="nofollow noopener noreferrer ugc">${escapeHtml(label)}</a>`;
+  } catch {
+    return `<span>${escapeHtml(label)}</span>`;
   }
-  return `${target}\n${projectPreview}\n${theory ? theoryPreview(theory) : ''}`;
 }
 
-function theoryRemoval({ key, uri, cid, record: value }) {
-  return `<h3>${escapeHtml(value.title || 'Theory of change')}</h3>
-${details([['Theory key', key], ['Theory record URI', uri], ['Version', cid]])}
-${record(value)}`;
+function reportsPreview(reports) {
+  return `<ul class="reports">${reports.map((report) => {
+    const flagged = flaggedState(report.state);
+    const status = report.statusUrl ? `<p>${userLink(report.statusUrl, 'Check report status')}</p>` : '';
+    return `<li>
+${flagged ? `<p class="report-flag">${escapeHtml(report.state === 'withdrawn' ? 'Withdrawn' : 'Corrected')}</p>${status}` : ''}
+${userLink(report.url, report.title || report.id)}
+<p class="report-context">${escapeHtml(provenanceLabel(report.provenance))} · ${escapeHtml(stateLabel(report.state))} · revision ${escapeHtml(report.revision)}</p>
+${report.period ? `<p class="report-period">${escapeHtml(report.period)}</p>` : ''}
+${flagged ? '' : status}
+</li>`;
+  }).join('\n')}</ul>`;
 }
 
-function removalPreview(action, candidate, currentCid) {
-  const { projectKey, projectUri, current, theories } = candidate;
+const fieldLabels = {
+  name: 'Project name', summary: 'Summary', areas: 'Areas of impact', status: 'Status',
+  links: 'Project links', reports: 'Reports & learning', supportProfile: 'How to support this project',
+  label: 'Label', url: 'URL', id: 'Report ID', title: 'Title', revision: 'Revision',
+  provenance: 'Report basis', state: 'State', period: 'Period', published: 'Published',
+  statusUrl: 'Report status URL',
+};
+const fieldLabel = (field) => Object.hasOwn(fieldLabels, field) ? fieldLabels[field] : field.replace(/([a-z])([A-Z])/g, '$1 $2');
+
+function plainValue(value, field) {
+  if (value == null || (Array.isArray(value) && !value.length)) return '<p>Not set.</p>';
+  if (Array.isArray(value)) {
+    return `<ul>${value.map((entry) => `<li>${typeof entry === 'object' && entry !== null ? plainValue(entry) : escapeHtml(entry)}</li>`).join('')}</ul>`;
+  }
+  if (typeof value === 'object') {
+    return `<dl>${Object.entries(value).map(([key, item]) => `<dt>${escapeHtml(fieldLabel(key))}</dt><dd>${plainValue(item, key)}</dd>`).join('')}</dl>`;
+  }
+  return `<p class="multiline">${escapeHtml(value)}</p>`;
+}
+
+function projectPreview(project) {
+  if (!project) return '';
+  return `<section aria-label="Project preview">
+<h2 class="project-name">${escapeHtml(project.name)}</h2>
+${project.summary ? `<p class="project-summary multiline">${escapeHtml(project.summary)}</p>` : ''}
+${project.areas?.length ? `<h3>Areas of impact</h3><ul class="areas">${project.areas.map((area) => `<li>${escapeHtml(area)}</li>`).join('')}</ul>` : ''}
+${project.status ? `<p><strong>Status:</strong> ${escapeHtml(project.status)}</p>` : ''}
+${project.links?.length ? `<h3>Project links</h3><ul>${project.links.map((entry) => `<li>${userLink(entry.url, entry.label)}</li>`).join('')}</ul>` : ''}
+${project.reports?.length ? `<h3>Reports &amp; learning</h3><p>Report bases are declared by the author; see each report for its review.</p>${reportsPreview(project.reports)}` : ''}
+${project.supportProfile ? `<h3>Support</h3><p>${userLink(project.supportProfile, 'How to support this project')}</p>` : ''}
+</section>`;
+}
+
+function publicationPreview(candidate) {
+  const { project, current, theory, diff } = candidate;
+  const changes = current && project ? `<section aria-label="Project changes"><h2>What changes</h2>
+${diff.map(({ field, before, after }) =>
+    `<h3>${escapeHtml(fieldLabel(field))}</h3><div class="change-values"><div><h4>Before</h4>${plainValue(before, field)}</div><div><h4>After</h4>${plainValue(after, field)}</div></div>`).join('\n') || '<p>No project field changes.</p>'}
+</section>` : '';
+  const unchanged = !project ? '<p>This adds a new theory of change to the project. The project record will stay as it is.</p>' : '';
+  return `${projectPreview(project || current)}\n${unchanged}\n${changes}\n${theory ? theoryPreview(theory) : ''}`;
+}
+
+function theoryRemoval({ record: value }) {
+  return `<li><h3>${escapeHtml(value.title || 'Theory of change')}</h3>
+${value.createdAt ? `<p>Published ${escapeHtml(value.createdAt.replace('T', ' ').replace(/Z$/, ' UTC'))}</p>` : ''}
+<p class="multiline">${escapeHtml(tocToText(value))}</p>
+${value.uncertainty ? `<p><strong>Uncertainty:</strong> ${escapeHtml(value.uncertainty)}</p>` : ''}
+<p>Support labels are judgements with reasons, not measurements.</p></li>`;
+}
+
+function removalPreview(action, candidate) {
+  const { current, theories } = candidate;
   const deletingProject = action === 'project_unpublish';
   const project = deletingProject
-    ? `<h2>Project record to remove</h2>${details([['Project key', projectKey], ['Project record URI', projectUri], ['Version', currentCid]])}${record(current)}`
+    ? `<h2>Project to remove</h2>${projectPreview(current)}`
     : '<p>This does not remove the project record.</p>';
   const theoryRecords = theories.length
-    ? `<h2>Records to remove: theories of change</h2>${theories.map(theoryRemoval).join('\n')}`
+    ? `<h2>Theories of change to remove</h2><ul>${theories.map(theoryRemoval).join('\n')}</ul>`
     : '<p>No theory of change records will be removed.</p>';
   return `${project}\n${theoryRecords}\n<p>Readings in other people’s accounts will stay untouched.</p>`;
 }
 
-export function projectConfirmPage({ id, action, handle, did, pds, currentCid, candidate, expiresAt }) {
+function expiryText(expiresAt, now) {
+  const at = Date.parse(expiresAt);
+  if (!Number.isFinite(at)) return 'Link expiry is unavailable.';
+  const time = `${new Date(at).toISOString().slice(11, 16)} UTC`;
+  const minutes = Math.ceil((at - now) / 60000);
+  return minutes > 0
+    ? `This link expires at ${time} (in ${minutes} minute${minutes === 1 ? '' : 's'}).`
+    : `This link expired at ${time}.`;
+}
+
+function exactRecord({ action, currentCid, candidate, expiresAt }) {
+  return `<details class="exact-record"><summary>Exact record</summary>
+${details([
+    ['Project key', candidate.projectKey],
+    ['Project record URI', candidate.projectUri],
+    ...(candidate.theoryKey ? [['Theory key', candidate.theoryKey]] : []),
+    ['Current CID', currentCid || 'None yet'],
+  ])}
+${record({ action, currentCid, expiresAt, candidate })}
+</details>`;
+}
+
+export function projectConfirmPage({ id, action, handle, did, pds, currentCid, candidate, expiresAt, now = Date.now() }) {
   let [title, approve] = actions[action];
   if (action === 'project_publish') {
     if (!candidate.project) [title, approve] = actions.theory_retry;
     else if (candidate.current) [title, approve] = ['Publish changes to your ItFtI project', 'Publish changes'];
   }
-  const account = details([
-    ['Account', handle && handle !== did ? `${handle} (${did})` : did],
-    ['Link expires', expiresAt],
-    ['Account server', pds || 'Unknown'],
-    ['Current version', currentCid || 'None yet'],
-  ]);
+  const account = `<p class="account">Account: <strong>${escapeHtml(handle || did)}</strong>
+<small>${escapeHtml(did)}</small></p>
+<p class="expiry">${escapeHtml(expiryText(expiresAt, now))}</p>
+${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
   const preview = action === 'project_unpublish' || action === 'theory_unpublish'
-    ? removalPreview(action, candidate, currentCid)
+    ? removalPreview(action, candidate)
     : publicationPreview(candidate);
   return shell(title, `${account}
 ${preview}
@@ -146,7 +227,8 @@ ${preview}
   <p id="project-note-help">To ask for changes, say what you want your agent to revise.</p>
   <textarea id="project-note" name="note" rows="3" maxlength="1000" aria-describedby="project-note-help"></textarea>
   <button type="submit" name="decision" value="changes_requested" class="secondary">Ask for changes</button>
-</form>`);
+</form>
+${exactRecord({ action, currentCid, candidate, expiresAt })}`);
 }
 
 function localRetryPath(url) {

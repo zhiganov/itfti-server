@@ -4,6 +4,7 @@ import theory from '../lexicons/org.itfti.theoryOfChange.json' with { type: 'jso
 import definitions from '../lexicons/org.itfti.defs.json' with { type: 'json' };
 import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type: 'json' };
 import { DRAFT_MAX_BYTES } from './draft.js';
+import { normaliseArea } from './profile.js';
 import { validateProjectRecord } from './projects.js';
 import { tocToMermaid } from './toc-mermaid.mjs';
 
@@ -69,6 +70,14 @@ export function parseProjectDraft(text) {
       }
     }
     const candidate = { ...part, $type: schema.id, createdAt: placeholderDate };
+    if (name === 'project' && Object.hasOwn(part, 'areas')) {
+      if (!Array.isArray(part.areas) || !part.areas.every((area) => typeof area === 'string')) {
+        problems.push('project: Areas of impact must be an array of strings.');
+        continue;
+      }
+      candidate.areas = [...new Set(part.areas.map(normaliseArea).filter(Boolean))];
+      part.areas = candidate.areas;
+    }
     if (name === 'theoryOfChange') candidate.project = placeholderProject;
     try {
       if (name === 'project') validateProjectRecord(schema.id, candidate);
