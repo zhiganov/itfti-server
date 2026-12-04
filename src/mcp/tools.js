@@ -71,19 +71,20 @@ export function buildReadTools({ identity, profileIndex, suppressed = suppressed
     },
     {
       name: 'profile_search',
-      description: 'Search the public index of ItF profiles. No sign-in needed.',
+      description: 'Search the public index of ItF profiles by text and areas of impact. No sign-in needed.',
       inputSchema: {
         type: 'object',
         properties: {
-          q: { type: 'string', maxLength: MAX_QUERY, description: 'Optional text matched against handle, display name, summary and areas.' },
+          q: { type: 'string', maxLength: MAX_QUERY, description: 'Optional text matched against handle, display name, summary and areas of impact.' },
+          area: { type: 'string', maxLength: 800, description: 'Optional exact area of impact tag. Case, whitespace and Unicode NFC are normalised.' },
           limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `Results to return, 1 to ${MAX_LIMIT} (default ${DEFAULT_LIMIT}).` },
         },
       },
       annotations: { readOnlyHint: true },
       requiresAuth: false,
-      async handler({ q, limit }) {
+      async handler({ q, area, limit }) {
         const max = Math.min(MAX_LIMIT, Math.max(1, limit ?? DEFAULT_LIMIT));
-        const { profiles } = profileIndex.search({ q: q ?? '', limit: max });
+        const { profiles } = profileIndex.search({ q: q ?? '', ...(area !== undefined ? { area } : {}), limit: max });
         return {
           profiles: profiles.map((p) => ({
             did: p.did,
@@ -125,7 +126,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
       inputSchema: {
         type: 'object',
         properties: {
-          changes: { type: 'object', description: 'Fields to change: summary (up to 300 graphemes), areas (array of strings), supportProfile, badge, reports (array). Fields left out stay as they are.' },
+          changes: { type: 'object', description: 'Fields to change: summary (up to 300 graphemes), areas (areas of impact, array of strings), supportProfile, badge, reports (array). Fields left out stay as they are.' },
         },
         required: ['changes'],
       },
@@ -142,7 +143,14 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         try {
           const parsed = parseProfileDraft(JSON.stringify({ format: DRAFT_FORMAT, changes }));
           const fields = applyProfileDraft(fieldsFrom(current?.record ?? null), parsed);
+          const preserveAreas = !Object.hasOwn(parsed, 'areas') && current?.record && Object.hasOwn(current.record, 'areas');
+          if (preserveAreas) fields.areas = '';
           candidate = makeRecord(fields, current?.record ?? null);
+          // An unrelated update must not rewrite areas the person left out.
+          if (preserveAreas) {
+            candidate.areas = structuredClone(current.record.areas);
+            validateRecord(candidate);
+          }
         } catch (err) {
           throw recordProblem(err);
         }

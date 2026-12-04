@@ -5,20 +5,25 @@ import { validDid } from '../rules/profile.js';
 export function createIndexRoutes({ profileIndex }) {
   const router = Router();
 
-  router.use('/api/profiles', (req, res, next) => {
+  router.use(['/api/profiles', '/api/areas'], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     next();
   });
 
   router.get('/api/profiles', (req, res) => {
-    const { q, limit, cursor } = req.query;
+    const { q, area, limit, cursor } = req.query;
     res.json(
       profileIndex.search({
         q: typeof q === 'string' ? q : '',
+        area: typeof area === 'string' ? area : undefined,
         limit: typeof limit === 'string' ? limit : undefined,
         cursor: typeof cursor === 'string' ? cursor : undefined,
       }),
     );
+  });
+
+  router.get('/api/areas', (req, res) => {
+    res.json({ areas: profileIndex.listAreas() });
   });
 
   router.get('/api/profiles/:did', (req, res) => {

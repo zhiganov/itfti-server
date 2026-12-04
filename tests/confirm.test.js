@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/index.js';
+import { validateRecord } from '../src/rules/profile.js';
 import { createPending, MAX_PENDING_PER_DID } from '../src/confirm/pending.js';
 import { did, listen, stubLogger, fakeStore, MCP_HEADERS } from './helpers.js';
 
@@ -147,11 +148,47 @@ test('prepare_update returns candidate, diff and expectedCid and writes nothing'
     const p = await prepared(base, { summary: 'New summary', areas: ['Repair'] });
     assert.equal(p.expectedCid, 'cid-1');
     assert.equal(p.candidate.summary, 'New summary');
-    assert.deepEqual(p.candidate.areas, ['Repair']);
+    assert.deepEqual(p.candidate.areas, ['repair']);
     assert.deepEqual(p.diff.map((d) => d.field).sort(), ['areas', 'summary']);
     assert.deepEqual(p.diff.find((d) => d.field === 'summary'), { field: 'summary', before: 'Old summary', after: 'New summary' });
+    assert.deepEqual(p.diff.find((d) => d.field === 'areas').after, ['repair']);
     assert.equal(w.writes.length, 0);
   });
+});
+
+test('prepare_update preserves omitted legacy areas and normalizes only explicit area changes', async () => {
+  const areas = Object.freeze(['Access to services', 'ACCESS TO SERVICES', 'Cafe\u0301']);
+  const record = Object.freeze({ ...existing, areas });
+  const w = world({ record });
+  await withServer(w.app, async (base) => {
+    const summaryOnly = await prepared(base, { summary: 'A summary-only edit' });
+    assert.deepEqual(summaryOnly.candidate.areas, areas);
+    assert.deepEqual(summaryOnly.diff.map((change) => change.field), ['summary']);
+    const explicit = await prepared(base, { areas: [' ACCESS \n TO SERVICES ', 'access to services'] });
+    assert.deepEqual(explicit.candidate.areas, ['access to services']);
+    assert.deepEqual(explicit.diff.find((change) => change.field === 'areas'), {
+      field: 'areas', before: areas, after: ['access to services'],
+    });
+    const cleared = await prepared(base, { areas: [] });
+    assert.equal(Object.hasOwn(cleared.candidate, 'areas'), false);
+    assert.deepEqual(w.repo.get(alice).record, record);
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+test('omitted legacy tags are not flattened or case-folded before validation', async () => {
+  for (const area of ['a\nb\nc\nd\ne\nf\ng\nh\ni', (`İ${'\u0300'.repeat(4)}`).repeat(80)]) {
+    const record = { ...existing, areas: [area] };
+    assert.equal(validateRecord(record), record);
+    const w = world({ record });
+    await withServer(w.app, async (base) => {
+      const draft = await prepared(base, { summary: 'Keep the old areas' });
+      assert.deepEqual(draft.candidate.areas, [area]);
+      assert.deepEqual(draft.diff.map((change) => change.field), ['summary']);
+      assert.deepEqual(w.repo.get(alice).record, record);
+      assert.equal(w.writes.length, 0);
+    });
+  }
 });
 
 test('initialize tells the client to ask for approval of the exact draft', async () => {

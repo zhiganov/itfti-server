@@ -19,6 +19,10 @@ export const flaggedState = (value) => ['withdrawn', 'corrected'].includes(value
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 export const graphemes = (text) => [...segmenter.segment(text)].length;
 
+export function normaliseArea(area) {
+  return area.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 export function httpsUrl(value, label = 'Link') {
   if (typeof value !== 'string' || value.length > 2048) throw new Error(`${label} must be an HTTPS URL of at most 2,048 characters.`);
   let url;
@@ -84,7 +88,8 @@ export function makeRecord(fields, previous = null, now = new Date().toISOString
     if (value) record[name] = httpsUrl(value, name === 'badge' ? 'Impact card' : 'Support profile');
     else delete record[name];
   }
-  const areas = fields.areas.split('\n').map((s) => s.trim()).filter(Boolean);
+  const areaTags = fields.areas.split('\n').map(normaliseArea);
+  const areas = [...new Set(areaTags.filter(Boolean))];
   if (areas.length) record.areas = areas;
   else delete record.areas;
   const reports = (fields.reports || []).map((report) =>
