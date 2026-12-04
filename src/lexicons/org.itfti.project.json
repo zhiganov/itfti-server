@@ -1,0 +1,105 @@
+{
+  "lexicon": 1,
+  "id": "org.itfti.project",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One project, held in a person's account, a project account or a group. Contributors agreed to be named; their own contribution records confirm their role.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["name", "createdAt"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxGraphemes": 120,
+            "maxLength": 1200
+          },
+          "summary": {
+            "type": "string",
+            "maxGraphemes": 300,
+            "maxLength": 3000
+          },
+          "areas": {
+            "type": "array",
+            "maxLength": 8,
+            "items": {
+              "type": "string",
+              "maxGraphemes": 80,
+              "maxLength": 800
+            }
+          },
+          "links": {
+            "type": "array",
+            "maxLength": 8,
+            "items": {
+              "type": "ref",
+              "ref": "org.itfti.project#link"
+            }
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 32,
+            "knownValues": ["active", "paused", "ended"]
+          },
+          "contributors": {
+            "type": "array",
+            "maxLength": 50,
+            "items": {
+              "type": "string",
+              "format": "did"
+            }
+          },
+          "reports": {
+            "type": "array",
+            "maxLength": 10,
+            "items": {
+              "type": "ref",
+              "ref": "org.itfti.defs#reportLink"
+            }
+          },
+          "supportProfile": {
+            "type": "string",
+            "format": "uri"
+          },
+          "readings": {
+            "type": "array",
+            "maxLength": 10,
+            "items": {
+              "type": "ref",
+              "ref": "com.atproto.repo.strongRef"
+            },
+            "description": "Inferred theories of change by others that the project owner chooses to show."
+          },
+          "movedTo": {
+            "type": "string",
+            "format": "at-uri"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime"
+          }
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": ["label", "url"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxGraphemes": 60,
+          "maxLength": 600
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    }
+  }
+}

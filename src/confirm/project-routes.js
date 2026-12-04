@@ -1,0 +1,119 @@
+import express, { Router } from 'express';
+import { hasProjectScope } from '../rules/api.js';
+import { isSameOrigin } from '../auth/sameOrigin.js';
+import { sendPage } from '../auth/mcpOauth.js';
+import { validPendingId } from './pending.js';
+import { differentAccountPage, GONE_MESSAGE } from './page.js';
+import { projectConfirmPage, projectMessagePage, PROJECT_CONFIRM_CSP } from './project-page.js';
+
+const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry']);
+const page = (res, status, html) => sendPage(res.status(status), html, { csp: PROJECT_CONFIRM_CSP });
+const message = (res, status, title, text, extra = {}) => page(res, status, projectMessagePage({ title, message: text, ...extra }));
+
+export function createProjectConfirmRoutes({ auth, projects, pending, store, publicBaseUrl, logger = console }) {
+  const router = Router();
+  const restore = (did) => Promise.resolve().then(() => auth.restoreSession(did)).catch(() => null);
+  const signIn = (res, id) => message(res, 401, 'Sign in again',
+    'Projects need permission to write project and theory-of-change records. Sign in again, then review this change.',
+    { retryUrl: `/auth/login?return=/confirm/${id}` });
+
+  router.get('/confirm/:id', async (req, res, next) => {
+    const action = pending.peek(req.params.id);
+    if (!action || !actions.has(action.action)) return next();
+    const { id } = req.params;
+    const browser = auth.getBrowserSession(req);
+    if (!browser) return res.redirect(`/auth/login?return=/confirm/${id}`);
+    if (browser.did !== action.did) return page(res, 403, differentAccountPage(id));
+    const session = await restore(action.did);
+    if (!session || session.sub !== action.did || !await hasProjectScope(session)) return signIn(res, id);
+    try {
+      await projects.assertCurrent(action.did, action.action, action.candidate, action.expectedCid);
+      const account = await projects.account(action.did);
+      return page(res, 200, projectConfirmPage({
+        id, action: action.action, handle: account.handle, did: action.did, pds: null,
+        currentCid: action.expectedCid, candidate: action.candidate,
+        expiresAt: new Date(action.expiresAt).toISOString(),
+      }));
+    } catch (error) {
+      return message(res, error.code === 'InvalidSwap' ? 409 : 502, 'Could not prepare confirmation',
+        error.code === 'InvalidSwap' ? error.message : 'Your account server could not be checked. Nothing was changed. Open this link again.');
+    }
+  });
+
+  // The project router runs before the unchanged profile routes. A missing project
+  // action falls through, so a used link is handled by the common expiry page.
+  async function decide(req, res, next) {
+    const { id } = req.params;
+    const waiting = pending.peek(id);
+    if (!waiting || !actions.has(waiting.action)) return next();
+    if (!isSameOrigin(req, publicBaseUrl)) return message(res, 403, 'Refused', 'This request did not come from the confirmation page. Nothing was changed.');
+    const browser = auth.getBrowserSession(req);
+    if (!browser) return res.redirect(`/auth/login?return=/confirm/${id}`);
+    if (browser.did !== waiting.did) return page(res, 403, differentAccountPage(id));
+    const { decision, note = '' } = req.body ?? {};
+    if (!['confirm', 'cancel', 'changes_requested'].includes(decision)) return message(res, 400, 'Choose an action', 'Approve, cancel or ask for changes.');
+    if (typeof note !== 'string' || [...note].length > 1000) return message(res, 400, 'Note too long', 'Use at most 1,000 characters.');
+    if (decision === 'changes_requested' && !note.trim()) return message(res, 400, 'Add a note', 'Tell your agent what you would like to change.');
+
+    // Check permission before claiming. A scope upgrade may return to the same preview.
+    let session;
+    if (decision === 'confirm') {
+      session = await restore(waiting.did);
+      if (!session || session.sub !== waiting.did || !await hasProjectScope(session)) return signIn(res, id);
+    }
+    if (!validPendingId(id)) return message(res, 404, 'Link not found', GONE_MESSAGE);
+    const action = pending.claim(id);
+    if (!action) return message(res, 404, 'Link not found', GONE_MESSAGE);
+    const finish = async (result) => {
+      pending.settle(id, result);
+      if (store && await store.saveNow() !== true) logger.warn('Project confirmation outcome could not be persisted.');
+    };
+    if (decision !== 'confirm') {
+      await finish(decision === 'cancel' ? { status: 'cancelled' } : { status: 'changes_requested', note });
+      return message(res, 200, decision === 'cancel' ? 'Cancelled' : 'Changes requested',
+        decision === 'cancel' ? 'Nothing was changed.' : 'Nothing was published. Your note is available to the connected app.', { note: decision === 'changes_requested' ? note : undefined });
+    }
+    try {
+      // Persist the consumed approval before any external write can begin.
+      if (store && await store.saveNow() !== true) throw new Error('Confirmation could not be saved.');
+      const canWrite = () => pending.isClaimed(id);
+      if (!canWrite()) throw new Error('This confirmation ended.');
+      const result = action.action === 'project_unpublish' || action.action === 'theory_unpublish'
+        ? await projects.remove(session, action.action, action.candidate, action.expectedCid, { canWrite })
+        : await projects.publish(session, action.action, action.candidate, action.expectedCid, { canWrite });
+      let retryUrl;
+      if (result.retryCandidate && pending.isClaimed(id)) {
+        const retry = pending.create({
+          did: action.did, action: 'theory_retry', candidate: result.retryCandidate,
+          expectedCid: result.projectCid, binding: action.binding,
+        });
+        retryUrl = `${publicBaseUrl}/confirm/${retry.id}`;
+        result.retryPendingId = retry.id;
+        result.retryConfirmUrl = retryUrl;
+      }
+      delete result.retryCandidate;
+      delete result.projectCid;
+      await finish(result);
+      logger.info(`Confirm ${action.action} for ${action.did}: ${result.status}`);
+      return message(res, result.status === 'partial' ? 502 : 200,
+        result.status === 'partial' ? 'Change partly confirmed' : 'Change confirmed',
+        result.message ?? 'Your account was read back to confirm the change.',
+        { publicUrl: action.action === 'project_unpublish' ? undefined : result.publicUrl, retryUrl });
+    } catch (error) {
+      const stale = error.code === 'InvalidSwap';
+      const text = stale ? 'This record changed elsewhere. Ask your agent to prepare it again. Nothing was overwritten.'
+        : 'The change could not be confirmed. Check your project before preparing another change.';
+      await finish({ status: 'cancelled', message: text });
+      logger.info(`Confirm ${action.action} for ${action.did}: ${stale ? 'changed elsewhere' : 'not confirmed'}`);
+      return message(res, stale ? 409 : 502, stale ? 'Changed elsewhere' : 'Check your project', text);
+    }
+  }
+  const parseProjectForm = express.urlencoded({ extended: false, limit: '16kb' });
+  router.post('/confirm/:id', (req, res, next) => {
+    // Do not consume or enlarge profile forms. Their original 2 KB parser owns them.
+    const waiting = pending.peek(req.params.id);
+    if (!waiting || !actions.has(waiting.action)) return next();
+    return parseProjectForm(req, res, (error) => error ? next(error) : decide(req, res, next).catch(next));
+  });
+  return router;
+}

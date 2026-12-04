@@ -74,7 +74,7 @@ const PAGE_END = `</main>
 </html>`;
 
 // Sign-in pages are never framed or cached, and send no Referer off-site.
-export function sendPage(res, html, { csp = "frame-ancestors 'none'" } = {}) {
+export function sendPage(res, html, { csp = "default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" } = {}) {
   res.set({
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'same-origin', // no-referrer would make browsers send Origin: null on form POSTs
@@ -110,6 +110,7 @@ function consentPage({ clientName, redirectUri, consentId }) {
   <li><strong>In the connected app:</strong> Check the box to let the app publish updates. The app is responsible for asking for your approval before it publishes.</li>
 </ul>
 <p>Publishing your profile for the first time or removing it always requires browser confirmation.</p>
+<p>Bluesky sign-in asks for access to your profile, projects and theories of change. Every project or theory change needs approval in your browser. The checkbox below applies only to profile updates.</p>
 <p>To revoke publishing permission for this connection, ask the connected app: “Revoke my ItFtI publishing permission.” You’ll stay signed in.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
@@ -153,6 +154,7 @@ function sendHandlePage(res, { flowId, allowProfileUpdates, resource, handle = '
 ${resource
     ? `<p>Signing in shares your Bluesky DID with <strong>${escapeHtml(resource)}</strong>. It gives no permission to publish or change your profile.</p>`
     : `<p><strong>Profile updates:</strong> ${updatePermission}</p>`}
+${resource ? '' : '<p>Bluesky will ask for access to your profile, projects and theories of change. Project and theory changes always need your approval in the browser.</p>'}
 ${error ? `<p id="handle-error" role="alert">${escapeHtml(error)}</p>` : ''}
 <form method="POST" action="/mcp/handle">
   <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">

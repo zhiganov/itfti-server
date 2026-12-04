@@ -209,7 +209,7 @@ test('client metadata and JWKS describe a confidential client with the profile s
   }
 });
 
-test('well-known documents point at this origin and the profile scope', async () => {
+test('well-known documents point at this origin and the profile and project scopes', async () => {
   const t = await setup();
   try {
     const resource = await (await fetch(`${t.url}/.well-known/oauth-protected-resource`)).json();
@@ -218,7 +218,7 @@ test('well-known documents point at this origin and the profile scope', async ()
     const server = await (await fetch(`${t.url}/.well-known/oauth-authorization-server`)).json();
     assert.equal(server.issuer, BASE);
     assert.equal(server.registration_endpoint, `${BASE}/mcp/register`);
-    assert.deepEqual(server.scopes_supported, ['atproto', 'repo:org.itfti.profile']);
+    assert.deepEqual(server.scopes_supported, ['atproto', 'repo:org.itfti.profile', 'repo:org.itfti.project', 'repo:org.itfti.theoryOfChange']);
     assert.deepEqual(server.code_challenge_methods_supported, ['S256']);
   } finally {
     await t.cleanup();
@@ -1553,13 +1553,17 @@ test('the consent, handle and login pages link to the source code, and the conse
     const consentHtml = await consent.text();
     assert.ok(consentHtml.includes(SOURCE_LINK));
     assert.ok(consentHtml.includes('O&#39;Hara &lt;b&gt;&quot;app&quot;&lt;/b&gt;'), 'apostrophe, tags and quotes are escaped');
-    assert.equal(consent.headers.get('content-security-policy'), "frame-ancestors 'none'");
+    assert.match(consent.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    assert.match(consent.headers.get('content-security-policy'), /style-src 'self'/);
+    assert.ok(!consent.headers.get('content-security-policy').includes('unsafe-inline'));
     const cookie = flowCookie(consent);
     const consentId = consentHtml.match(/name="consent_id" value="([0-9a-f]+)"/)[1];
     const handleHtml = await (await fetch(`${t.url}/mcp/consent`, form({ consent_id: consentId, decision: 'allow' }, { cookie }))).text();
     assert.ok(handleHtml.includes(SOURCE_LINK));
     const loginHtml = await (await fetch(`${t.url}/auth/login`)).text();
     assert.ok(loginHtml.includes(SOURCE_LINK));
+    assert.ok(!loginHtml.includes('<style>'));
+    assert.match(loginHtml, /projects and theories of change/);
   } finally {
     await t.cleanup();
   }

@@ -12,6 +12,10 @@ import { createMcpRouter } from './mcp/handler.js';
 import { buildReadTools, buildAccountTools } from './mcp/tools.js';
 import { createPending } from './confirm/pending.js';
 import { createConfirmRoutes } from './confirm/routes.js';
+import { createProjects } from './projects.js';
+import { buildProjectTools } from './mcp/project-tools.js';
+import { createProjectConfirmRoutes } from './confirm/project-routes.js';
+import { createProjectAssetRoutes } from './confirm/project-page.js';
 
 export function createApp(deps = {}) {
   const app = express();
@@ -20,6 +24,7 @@ export function createApp(deps = {}) {
     res.json({ ok: true });
   });
   if (deps.auth) app.use(deps.auth.router);
+  app.use(createProjectAssetRoutes());
   if (deps.profileIndex) app.use(createIndexRoutes({ profileIndex: deps.profileIndex }));
   if (deps.identity && deps.profileIndex) {
     const publicBaseUrl = deps.publicBaseUrl || PUBLIC_BASE_URL;
@@ -28,10 +33,13 @@ export function createApp(deps = {}) {
     // The account tools and the confirmation page exist only where sign-in does.
     if (deps.auth) {
       const pending = deps.pending || createPending({ store: deps.store });
+      const projects = deps.projects || createProjects();
+      app.use(createProjectConfirmRoutes({ auth: deps.auth, projects, pending, store: deps.store, publicBaseUrl, logger }));
       app.use(createConfirmRoutes({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, pending, publicBaseUrl, logger }));
       tools ||= [
         ...buildReadTools({ identity: deps.identity, profileIndex: deps.profileIndex, suppressed: deps.suppressed }),
         ...buildAccountTools({ identity: deps.identity, auth: deps.auth, profileIndex: deps.profileIndex, pending, publicBaseUrl, logger }),
+        ...buildProjectTools({ projects, pending, publicBaseUrl, waitTimeoutMs: deps.projectWaitTimeoutMs }),
       ];
     }
     app.use(createMcpRouter({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, publicBaseUrl, logger, tools, suppressed: deps.suppressed, rateLimits: deps.rateLimits }));
@@ -91,7 +99,7 @@ async function main() {
   jetstream.start();
   backfill.start();
 
-  createApp({ profileIndex, auth, identity, pending }).listen(PORT, () => {
+  createApp({ profileIndex, auth, identity, pending, store }).listen(PORT, () => {
     console.log(`itfti-server listening on ${PORT}`);
   });
 }

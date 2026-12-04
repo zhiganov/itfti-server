@@ -1,45 +1,86 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "9036917c6aaf197eaf83d5e703c3e52a678faa90",
+  "commit": "5975233e7cd751c883cbd42383145089e4cf65af",
   "files": [
     {
       "upstream": "app/src/profile.js",
       "local": "src/rules/profile.js",
-      "sha256": "4afe2caf417899dd2a6c07648a4cdbf971d7f40e772c6a0d2d85f3bb86a3ded3",
-      "upstreamSha256": "2b8b1b3a307d46301ffcba945aebcc736f6516fcb126df96f4db1abd3e782be5",
-      "localChanges": "Server-first areas of impact: shared normalization and normalized, deduplicated record writes."
+      "sha256": "2c31a0fddfe862cfbfeea2b4bda9aa16d44471aa243d3572788cc59ace87c056"
     },
     {
       "upstream": "app/src/config.js",
       "local": "src/rules/config.js",
-      "sha256": "98492055b6090271048a8a8f13f53f19e8ac53f86ef9d9808a0be27377bf3128"
+      "sha256": "33f68df0ddb7c283123f095159ac1b79815c4f6b85dd70aeb2ac837d9270c78d",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
     },
     {
       "upstream": "app/src/draft.js",
       "local": "src/rules/draft.js",
-      "sha256": "cc40ac9a269561c68bc1edf5bb0db483f21b861fdac7583da5784e7b8d31cb5c",
-      "upstreamSha256": "5be6e0c8358508118de96b45529591a09cf40a79ed5bbecfdd5adcaeb1c69389",
-      "localChanges": "Server-first areas of impact: updated error label and preserved draft tag boundaries before normalization."
+      "sha256": "15222f0754359b9e70d6b3922c8527d8c89b7de76b65472a061106728ae6b317"
     },
     {
       "upstream": "app/src/moderation.js",
       "local": "src/rules/moderation.js",
-      "sha256": "dfd5731f099abf239c2e83cd781ac257f3cfd4804c5b4e36c7ae5c9452372294"
+      "sha256": "dfd5731f099abf239c2e83cd781ac257f3cfd4804c5b4e36c7ae5c9452372294",
+      "commit": "9036917c6aaf197eaf83d5e703c3e52a678faa90"
     },
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "0bf7a3571ff9af85dee86234f174b426a2ad50bfaf155160a80b8c42b5813326"
+      "sha256": "45754ca7a8534b0b737d9d408293c94e328f6ee0bc5e602ce90f2562ff940891",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
     },
     {
       "upstream": "app/src/transport.js",
       "local": "src/rules/transport.js",
-      "sha256": "9fd9c61f50e477cbf963dfe5622352a218febd16cbec26fee6a9b93de5b739d5"
+      "sha256": "9fd9c61f50e477cbf963dfe5622352a218febd16cbec26fee6a9b93de5b739d5",
+      "commit": "9036917c6aaf197eaf83d5e703c3e52a678faa90"
     },
     {
       "upstream": "app/lexicons/org.itfti.profile.json",
       "local": "src/lexicons/org.itfti.profile.json",
-      "sha256": "2d776fa14d0b41ce2afe6eec42b6de231ccf1bfa393ce96d8f3954e996b43751"
+      "sha256": "2d776fa14d0b41ce2afe6eec42b6de231ccf1bfa393ce96d8f3954e996b43751",
+      "commit": "9036917c6aaf197eaf83d5e703c3e52a678faa90"
+    },
+    {
+      "upstream": "app/src/projects.js",
+      "local": "src/rules/projects.js",
+      "sha256": "d55f2faa8f59ba14dc3e0f8118f5bbe14467f2807ff798751a55aea3a0e1eecd"
+    },
+    {
+      "upstream": "app/src/project-draft.js",
+      "local": "src/rules/project-draft.js",
+      "sha256": "e5e88529d27b3006d5c2b29ed6fd3cb10b9f72dbcea10aa81b6fb53a27280da4"
+    },
+    {
+      "upstream": "app/src/toc-mermaid.mjs",
+      "local": "src/rules/toc-mermaid.mjs",
+      "sha256": "3c6848e80fcf480ecfb1503ed218a8a9760ece78aa4aaaaa480257842f12d6a0",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.project.json",
+      "local": "src/lexicons/org.itfti.project.json",
+      "sha256": "cd70c6747521de27d12d73206f6383d26b274749bd15ba2b4f5b3f5d86a45455",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.theoryOfChange.json",
+      "local": "src/lexicons/org.itfti.theoryOfChange.json",
+      "sha256": "2a90bf31baa997c66c9f5e3331da61ba4dc8c7ea2edea302b5e16eaa300fa1ef",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.defs.json",
+      "local": "src/lexicons/org.itfti.defs.json",
+      "sha256": "287a5423c1478f2cf0af4a6b81a15ea7926fe9f0cb7ac656a0793cbaf4613dbd",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/lexicons/com.atproto.repo.strongRef.json",
+      "local": "src/lexicons/com.atproto.repo.strongRef.json",
+      "sha256": "2d27ecc2a09a86b5065c36e36b987ef726a814023c5e198a1eda8e4c283714e0",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
     }
   ]
 }

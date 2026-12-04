@@ -25,8 +25,12 @@ export function normaliseArea(area) {
 
 export function httpsUrl(value, label = 'Link') {
   if (typeof value !== 'string' || value.length > 2048) throw new Error(`${label} must be an HTTPS URL of at most 2,048 characters.`);
+  const supportLink = label === 'The support link';
   let url;
-  try { url = new URL(value); } catch { throw new Error(`${label} must be a complete HTTPS URL.`); }
+  try { url = new URL(value); } catch {
+    throw new Error(supportLink ? 'The support link must start with https://' : `${label} must be a complete HTTPS URL.`);
+  }
+  if (supportLink && url.protocol !== 'https:') throw new Error('The support link must start with https://');
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error(`${label} must use HTTPS without a username or password.`);
   return url.href;
 }
@@ -58,9 +62,9 @@ export function validateRecord(record) {
   // Bound inputs before sending untrusted content through a schema validator.
   if (JSON.stringify(record).length > 48000) throw new Error('The profile record is too large.');
   const checked = lexicons.validate(COLLECTION, record);
-  if (!checked.success) throw new Error(`Check the profile fields: ${checked.error.message}`);
+  if (!checked.success) throw new Error(`Check the profile fields: ${checked.error.message.replace('Record/supportProfile', 'The support link')}`);
   if (!record.summary.trim()) throw new Error('Describe your work before publishing.');
-  for (const [key, label] of [['supportProfile', 'Support profile'], ['badge', 'Impact card']]) {
+  for (const [key, label] of [['supportProfile', 'The support link'], ['badge', 'Impact card']]) {
     if (record[key] !== undefined) httpsUrl(record[key], label);
   }
   for (const report of record.reports || []) {
@@ -85,7 +89,7 @@ export function makeRecord(fields, previous = null, now = new Date().toISOString
   };
   for (const name of ['supportProfile', 'badge']) {
     const value = fields[name]?.trim();
-    if (value) record[name] = httpsUrl(value, name === 'badge' ? 'Impact card' : 'Support profile');
+    if (value) record[name] = httpsUrl(value, name === 'badge' ? 'Impact card' : 'The support link');
     else delete record[name];
   }
   const areaTags = fields.areas.split('\n').map(normaliseArea);

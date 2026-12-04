@@ -1,12 +1,79 @@
+import { TID } from '@atproto/common-web';
+import { validateCidString } from '@atproto/lex-data';
+import { isValidNsid, isValidTid } from '@atproto/syntax';
 import { APPVIEW, COLLECTION, RECORD_KEY } from './config.js';
 import { httpsUrl, validDid, recordUri, validateRecord } from './profile.js';
 import { boundedFetch } from './transport.js';
+import { InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
   constructor(message, { mustReload = false } = {}) {
     super(message);
     this.mustReload = mustReload;
   }
+}
+
+export class ProjectWriteError extends Error {
+  constructor(message, { code = 'WriteRefused', mustReload = false, uncertain = false } = {}) {
+    super(message);
+    this.code = code;
+    this.mustReload = mustReload;
+    this.uncertain = uncertain;
+  }
+}
+
+export class ProjectPermissionError extends ProjectWriteError {
+  constructor() {
+    super('Projects need a new approval. Sign in again to make this change.', { code: 'ProjectPermissionRequired' });
+  }
+}
+
+const repoActions = ['create', 'update', 'delete'];
+const validCid = (cid) => typeof cid === 'string' && validateCidString(cid);
+
+export function newProjectKey() {
+  return TID.nextStr();
+}
+
+export async function hasProjectScope(session) {
+  let token;
+  try {
+    // OAuthSession.getTokenInfo() uses the current token, refreshing if needed.
+    token = await session?.getTokenInfo();
+  } catch {
+    return false;
+  }
+  if (typeof token?.scope !== 'string' || token.expired || (token.sub && token.sub !== session.sub)) return false;
+
+  const granted = new Map([[PROJECT, new Set()], [THEORY, new Set()]]);
+  for (const scope of token.scope.split(' ')) {
+    const match = /^repo(?::([^?]+))?(?:\?(.*))?$/.exec(scope);
+    if (!match) continue;
+    const [, positional, query] = match;
+    const params = new URLSearchParams(query);
+    if ([...params.keys()].some(key => key !== 'action' && key !== 'collection')) continue;
+    if (positional && params.has('collection')) continue;
+    let collections;
+    try { collections = positional ? [decodeURIComponent(positional)] : params.getAll('collection'); }
+    catch { continue; }
+    if (collections.some(collection => collection !== '*' && !isValidNsid(collection))) continue;
+    const actions = params.has('action') ? params.getAll('action') : repoActions;
+    if (actions.some(action => !repoActions.includes(action))) continue;
+
+    for (const [collection, allowed] of granted) {
+      if (collections.includes(collection) || collections.includes('*')) {
+        for (const action of actions) allowed.add(action);
+      }
+    }
+  }
+  return [...granted.values()].every(actions => actions.size === repoActions.length);
+}
+
+function postRecord(session, action, body) {
+  return session.fetchHandler(`/xrpc/com.atproto.repo.${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body, signal: AbortSignal.timeout(15000),
+  });
 }
 
 export function createApi(fetcher = boundedFetch) {
@@ -76,14 +143,51 @@ export function createApi(fetcher = boundedFetch) {
     };
   }
 
+  async function readProjectRecord(did, collection, rkey) {
+    if (!validRkey(rkey)) throw new InvalidProjectRecord();
+    const pds = await pdsFor(did);
+    const query = new URLSearchParams({ repo: did, collection, rkey });
+    const { response, data } = await read(`${pds}/xrpc/com.atproto.repo.getRecord?${query}`);
+    if ([400, 404].includes(response.status) && data?.error === 'RecordNotFound') return null;
+    if (!response.ok) throw new Error('The account server could not load this record.');
+    if (data?.uri !== `at://${did}/${collection}/${rkey}` || typeof data.cid !== 'string' || !data.cid) {
+      throw new InvalidProjectRecord();
+    }
+    return { record: data.value, cid: data.cid };
+  }
+
+  async function listProjectRecords(did, collection) {
+    const pds = await pdsFor(did);
+    const query = new URLSearchParams({ repo: did, collection, limit: '10' });
+    const seenCursors = new Set();
+    const records = new Map();
+    for (let page = 0; page < 100; page++) {
+      const { response, data } = await read(`${pds}/xrpc/com.atproto.repo.listRecords?${query}`);
+      if (!response.ok || !Array.isArray(data?.records)) throw new Error('The account server could not list these records.');
+      for (const entry of data.records) {
+        const ref = recordRef(entry?.uri, collection);
+        if (ref?.actor !== did || records.has(ref.key)) continue;
+        try {
+          const record = validateProjectRecord(collection, entry.value);
+          const cid = validCid(entry.cid) ? entry.cid : null;
+          records.set(ref.key, { key: ref.key, record, cid });
+        } catch (error) {
+          if (!(error instanceof InvalidProjectRecord)) throw error;
+        }
+      }
+      if (!data.cursor) return [...records.values()];
+      if (typeof data.cursor !== 'string' || seenCursors.has(data.cursor)) break;
+      seenCursors.add(data.cursor);
+      query.set('cursor', data.cursor);
+    }
+    throw new Error('The account server did not return a complete list.');
+  }
+
   async function write(session, action, body) {
     if (!validDid(session?.sub) || body.repo !== session.sub) throw new Error('The signed-in account does not match this profile.');
     let response;
     try {
-      response = await session.fetchHandler(`/xrpc/com.atproto.repo.${action}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
-      });
+      response = await postRecord(session, action, JSON.stringify(body));
     } catch {
       throw new ProfileError('The save outcome is unknown. Reload the record before trying again.', { mustReload: true });
     }
@@ -117,5 +221,70 @@ export function createApi(fetcher = boundedFetch) {
     });
   }
 
-  return { resolveDid, readRecord, readIdentity, publish, unpublish };
+  async function writeProject(session, action, collection, rkey, fields) {
+    const repo = session?.sub;
+    if (!validDid(repo)) throw new ProjectPermissionError();
+    const creating = action === 'createRecord';
+    const deleting = action === 'deleteRecord';
+    if (!(creating ? isValidTid(rkey) : validRkey(rkey))) {
+      throw new InvalidProjectRecord('This record key is invalid.');
+    }
+    if (!creating && !validCid(fields.swapRecord)) {
+      throw new ProjectWriteError('Load the current record before making this change.', { mustReload: true });
+    }
+    if (!deleting) {
+      const { record } = fields;
+      validateProjectRecord(collection, record);
+      if (!creating && !record.updatedAt) throw new InvalidProjectRecord('An edit needs an updatedAt timestamp.');
+      if (collection === THEORY) {
+        if (record.view !== 'stated') throw new InvalidProjectRecord('Only stated theories can be published here.');
+        if (recordRef(record.project.uri, PROJECT)?.actor !== repo) {
+          throw new InvalidProjectRecord('A theory must point to a project in your account.');
+        }
+      }
+    }
+    const body = JSON.stringify({ repo, collection, rkey, ...fields });
+    if (!await hasProjectScope(session)) throw new ProjectPermissionError();
+
+    const uncertain = () => new ProjectWriteError('The account server did not confirm the change. Reload the record before trying again.',
+      { code: 'WriteUncertain', mustReload: true, uncertain: true });
+    let response;
+    try {
+      response = await postRecord(session, action, body);
+    } catch {
+      throw uncertain();
+    }
+    if (!response.ok && (response.status < 400 || response.status >= 500 || response.status === 408)) throw uncertain();
+    if (deleting && response.status === 204) return {};
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      if (data?.error === 'InvalidSwap') {
+        throw new ProjectWriteError('This record changed elsewhere. Reload it before making another change.',
+          { code: 'InvalidSwap', mustReload: true });
+      }
+      if (response.status === 403 && /\berror="insufficient_scope"/.test(response.headers.get('www-authenticate') || '')) {
+        throw new ProjectPermissionError();
+      }
+      throw new ProjectWriteError('The account server refused the change.');
+    }
+    if (deleting) {
+      if (data && typeof data === 'object' && !Array.isArray(data) && !Object.hasOwn(data, 'error')) return data;
+      throw uncertain();
+    }
+    if (data?.uri !== `at://${repo}/${collection}/${rkey}` || !validCid(data.cid)) throw uncertain();
+    return { uri: data.uri, cid: data.cid };
+  }
+
+  return {
+    resolveDid, readRecord, readIdentity, publish, unpublish,
+    readProject: (did, key) => readProjectRecord(did, PROJECT, key),
+    readTheory: (did, key) => readProjectRecord(did, THEORY, key),
+    listProjects: (did) => listProjectRecords(did, PROJECT),
+    listTheories: (did) => listProjectRecords(did, THEORY),
+    createProject: (session, record, key) => writeProject(session, 'createRecord', PROJECT, key, { record }),
+    updateProject: (session, key, record, cid) => writeProject(session, 'putRecord', PROJECT, key, { record, swapRecord: cid }),
+    createTheory: (session, record, key) => writeProject(session, 'createRecord', THEORY, key, { record }),
+    deleteProject: (session, key, cid) => writeProject(session, 'deleteRecord', PROJECT, key, { swapRecord: cid }),
+    deleteTheory: (session, key, cid) => writeProject(session, 'deleteRecord', THEORY, key, { swapRecord: cid }),
+  };
 }

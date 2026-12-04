@@ -114,7 +114,7 @@ async function publishPending(base, changes) {
   return { p, id: idOf(r.confirmUrl), r };
 }
 
-test('tools/list shows the profile tools with the right annotations', async () => {
+test('tools/list retains the profile tools and adds browser-confirmed project tools', async () => {
   const w = world();
   await withServer(w.app, async (base) => {
     const j = await (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
@@ -122,6 +122,7 @@ test('tools/list shows the profile tools with the right annotations', async () =
     assert.deepEqual(Object.keys(tools).sort(), [
       'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
       'profile_revoke_publishing', 'profile_search', 'profile_sign_out', 'profile_unpublish',
+      'project_list', 'project_publish', 'project_publish_wait', 'project_unpublish', 'theory_unpublish',
     ]);
     assert.equal(tools.profile_prepare_update.annotations.readOnlyHint, true);
     for (const n of ['profile_publish', 'profile_publish_update', 'profile_unpublish']) {
@@ -129,6 +130,11 @@ test('tools/list shows the profile tools with the right annotations', async () =
       assert.equal(tools[n].annotations.destructiveHint, true);
     }
     assert.equal(tools.profile_sign_out.annotations.readOnlyHint, false);
+    for (const n of ['project_publish', 'project_unpublish', 'theory_unpublish']) {
+      assert.equal(tools[n].annotations.readOnlyHint, false);
+      assert.match(tools[n].description, /approve in their browser/);
+    }
+    assert.equal(tools.project_publish_wait.annotations.readOnlyHint, true);
   });
 });
 

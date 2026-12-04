@@ -1,0 +1,249 @@
+import express, { Router } from 'express';
+import { escapeHtml, SOURCE_FOOTER } from '../html.js';
+import { tocToMermaid, tocToText } from '../rules/toc-mermaid.mjs';
+import { httpsUrl, provenanceLabel, stateLabel, flaggedState } from '../rules/profile.js';
+import { PROJECT_ASSET_ROOT, PROJECT_ASSET_URL } from './assets/paths.js';
+
+export const PROJECT_CONFIRM_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+export function createProjectAssetRoutes() {
+  const router = Router();
+  router.use(PROJECT_ASSET_URL, express.static(PROJECT_ASSET_ROOT, { index: false, redirect: false }));
+  return router;
+}
+
+const actions = {
+  project_publish: ['Publish your ItFtI project', 'Publish project'],
+  project_unpublish: ['Remove your published ItFtI project', 'Remove project'],
+  theory_unpublish: ['Remove your theory of change', 'Remove theory of change'],
+  theory_retry: ['Publish your theory of change', 'Publish theory of change'],
+};
+
+const record = (value) => `<pre>${escapeHtml(JSON.stringify(value, null, 2) ?? 'Not set')}</pre>`;
+const details = (rows) => `<dl>${rows.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join('')}</dl>`;
+
+function shell(title, body) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>
+body{font-family:system-ui;max-width:720px;margin:40px auto;padding:20px;color:#1c1917}
+h1{font-size:1.5rem;margin-top:0}h2{font-size:1.17rem;margin-top:1.75rem}h3{font-size:1rem}h4{font-size:1rem;margin-bottom:.5rem}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px}
+dt,label{font-weight:600}dd{margin:0}
+p,dd,li,summary,h1,h2,h3{overflow-wrap:anywhere}
+li+li{margin-top:.5rem}
+pre{background:#f5f5f4;padding:12px;border-radius:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.multiline{white-space:pre-wrap}
+.account{margin-bottom:.5rem}.account small{display:block;margin-top:.3rem;font-size:.875rem}
+.expiry{font-size:.9375rem}.project-name{font-size:1.75rem;margin-bottom:.65rem}
+.project-summary{font-size:1.125rem;line-height:1.5}
+.areas{display:flex;flex-wrap:wrap;gap:.4rem 1rem;list-style:none;padding:0}
+.areas li+li{margin-top:0}.areas li{background:#f5f5f4;padding:.3rem .55rem;border-radius:4px}
+.change-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.5rem}
+.change-values p{margin-top:0}.report-context,.report-period{font-size:.9375rem}
+.report-flag{font-weight:600}.exact-record{margin-top:1.75rem;border-top:1px solid #d6d3d1;padding-top:1rem}
+.exact-record summary{cursor:pointer;font-weight:600}.exact-record dl{margin-top:1rem}
+a{color:#1c1917;text-underline-offset:.15em}a:hover{text-decoration-thickness:2px}
+.diagram-box{max-height:32rem;overflow:auto;border:1px solid #d6d3d1;border-radius:4px;padding:12px}
+.diagram-box svg{display:block;max-width:none}
+form{margin-top:1.75rem;padding-top:1rem;border-top:1px solid #d6d3d1}
+label{display:block;margin:1rem 0 .4rem}
+textarea{display:block;box-sizing:border-box;width:100%;max-width:100%;resize:vertical;padding:8px;border:1px solid #78716c;border-radius:4px;font:inherit;color:inherit}
+button{background:#1c1917;color:white;border:1px solid #1c1917;padding:10px 20px;border-radius:4px;cursor:pointer;margin:4px 8px 4px 0;font:inherit}
+button.secondary{background:white;color:#1c1917;border-color:#78716c}
+button:hover{background:#44403c}button.secondary:hover{background:#f5f5f4}
+:focus-visible{outline:2px solid #292524;outline-offset:3px}
+@media(max-width:480px){body{margin:20px auto}dl,.change-values{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:.5rem}.change-values{gap:0}}
+</style>
+</head>
+<body>
+<main>
+<h1>${escapeHtml(title)}</h1>
+${body}
+</main>
+${SOURCE_FOOTER}
+</body>
+</html>`;
+}
+
+function theoryPreview(theory) {
+  const lines = tocToText(theory);
+  const linkList = lines
+    ? `<ul>${lines.split('\n').map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
+    : '<p>No links between steps were provided.</p>';
+  const uncertainty = escapeHtml(theory.uncertainty || 'None stated.');
+  return `<h2>Theory of change</h2>
+<h3>${escapeHtml(theory.title)}</h3>
+${linkList}
+<p class="multiline"><strong>Uncertainty:</strong> ${uncertainty}</p>
+<p>Support labels are judgements with reasons, not measurements.</p>
+${theoryDiagram(theory)}`;
+}
+
+function theoryDiagram(theory) {
+  let source;
+  try {
+    // The app puts its text list below the diagram; this page puts it first.
+    source = tocToMermaid(theory).replace(/^  accDescr:.*$/m, '  accDescr: A theory of change. The text above the diagram describes the links.');
+  } catch {
+    return '<p>The diagram could not be drawn. You can review the theory in the text above.</p>';
+  }
+  return `<h3 id="theory-diagram-title">Theory of change diagram</h3>
+<p id="theory-diagram-description">The list above describes the links. Scroll inside the diagram to see more if it does not fit.</p>
+<p id="theory-diagram-status" role="status">If the diagram does not load, you can review the theory in the text above.</p>
+<div id="theory-diagram-box" class="diagram-box" role="region" aria-labelledby="theory-diagram-title" aria-describedby="theory-diagram-description" tabindex="0" hidden></div>
+<template id="theory-diagram-source">${escapeHtml(source)}</template>
+<script type="module" src="${PROJECT_ASSET_URL}/diagram.js"></script>`;
+}
+
+function userLink(url, label) {
+  try {
+    return `<a href="${escapeHtml(httpsUrl(url))}" target="_blank" rel="nofollow noopener noreferrer ugc">${escapeHtml(label)}</a>`;
+  } catch {
+    return `<span>${escapeHtml(label)}</span>`;
+  }
+}
+
+function reportsPreview(reports) {
+  return `<ul class="reports">${reports.map((report) => {
+    const flagged = flaggedState(report.state);
+    const status = report.statusUrl ? `<p>${userLink(report.statusUrl, 'Check report status')}</p>` : '';
+    return `<li>
+${flagged ? `<p class="report-flag">${escapeHtml(report.state === 'withdrawn' ? 'Withdrawn' : 'Corrected')}</p>${status}` : ''}
+${userLink(report.url, report.title || report.id)}
+<p class="report-context">${escapeHtml(provenanceLabel(report.provenance))} · ${escapeHtml(stateLabel(report.state))} · revision ${escapeHtml(report.revision)}</p>
+${report.period ? `<p class="report-period">${escapeHtml(report.period)}</p>` : ''}
+${flagged ? '' : status}
+</li>`;
+  }).join('\n')}</ul>`;
+}
+
+const fieldLabels = {
+  name: 'Project name', summary: 'Summary', areas: 'Areas of impact', status: 'Status',
+  links: 'Project links', reports: 'Reports & learning', supportProfile: 'How to support this project',
+  label: 'Label', url: 'URL', id: 'Report ID', title: 'Title', revision: 'Revision',
+  provenance: 'Report basis', state: 'State', period: 'Period', published: 'Published',
+  statusUrl: 'Report status URL',
+};
+const fieldLabel = (field) => Object.hasOwn(fieldLabels, field) ? fieldLabels[field] : field.replace(/([a-z])([A-Z])/g, '$1 $2');
+
+function plainValue(value, field) {
+  if (value == null || (Array.isArray(value) && !value.length)) return '<p>Not set.</p>';
+  if (Array.isArray(value)) {
+    return `<ul>${value.map((entry) => `<li>${typeof entry === 'object' && entry !== null ? plainValue(entry) : escapeHtml(entry)}</li>`).join('')}</ul>`;
+  }
+  if (typeof value === 'object') {
+    return `<dl>${Object.entries(value).map(([key, item]) => `<dt>${escapeHtml(fieldLabel(key))}</dt><dd>${plainValue(item, key)}</dd>`).join('')}</dl>`;
+  }
+  return `<p class="multiline">${escapeHtml(value)}</p>`;
+}
+
+function projectPreview(project) {
+  if (!project) return '';
+  return `<section aria-label="Project preview">
+<h2 class="project-name">${escapeHtml(project.name)}</h2>
+${project.summary ? `<p class="project-summary multiline">${escapeHtml(project.summary)}</p>` : ''}
+${project.areas?.length ? `<h3>Areas of impact</h3><ul class="areas">${project.areas.map((area) => `<li>${escapeHtml(area)}</li>`).join('')}</ul>` : ''}
+${project.status ? `<p><strong>Status:</strong> ${escapeHtml(project.status)}</p>` : ''}
+${project.links?.length ? `<h3>Project links</h3><ul>${project.links.map((entry) => `<li>${userLink(entry.url, entry.label)}</li>`).join('')}</ul>` : ''}
+${project.reports?.length ? `<h3>Reports &amp; learning</h3><p>Report bases are declared by the author; see each report for its review.</p>${reportsPreview(project.reports)}` : ''}
+${project.supportProfile ? `<h3>Support</h3><p>${userLink(project.supportProfile, 'How to support this project')}</p>` : ''}
+</section>`;
+}
+
+function publicationPreview(candidate) {
+  const { project, current, theory, diff } = candidate;
+  const changes = current && project ? `<section aria-label="Project changes"><h2>What changes</h2>
+${diff.map(({ field, before, after }) =>
+    `<h3>${escapeHtml(fieldLabel(field))}</h3><div class="change-values"><div><h4>Before</h4>${plainValue(before, field)}</div><div><h4>After</h4>${plainValue(after, field)}</div></div>`).join('\n') || '<p>No project field changes.</p>'}
+</section>` : '';
+  const unchanged = !project ? '<p>This adds a new theory of change to the project. The project record will stay as it is.</p>' : '';
+  return `${projectPreview(project || current)}\n${unchanged}\n${changes}\n${theory ? theoryPreview(theory) : ''}`;
+}
+
+function theoryRemoval({ record: value }) {
+  return `<li><h3>${escapeHtml(value.title || 'Theory of change')}</h3>
+${value.createdAt ? `<p>Published ${escapeHtml(value.createdAt.replace('T', ' ').replace(/Z$/, ' UTC'))}</p>` : ''}
+<p class="multiline">${escapeHtml(tocToText(value))}</p>
+${value.uncertainty ? `<p><strong>Uncertainty:</strong> ${escapeHtml(value.uncertainty)}</p>` : ''}
+<p>Support labels are judgements with reasons, not measurements.</p></li>`;
+}
+
+function removalPreview(action, candidate) {
+  const { current, theories } = candidate;
+  const deletingProject = action === 'project_unpublish';
+  const project = deletingProject
+    ? `<h2>Project to remove</h2>${projectPreview(current)}`
+    : '<p>This does not remove the project record.</p>';
+  const theoryRecords = theories.length
+    ? `<h2>Theories of change to remove</h2><ul>${theories.map(theoryRemoval).join('\n')}</ul>`
+    : '<p>No theory of change records will be removed.</p>';
+  return `${project}\n${theoryRecords}\n<p>Readings in other people’s accounts will stay untouched.</p>`;
+}
+
+function expiryText(expiresAt, now) {
+  const at = Date.parse(expiresAt);
+  if (!Number.isFinite(at)) return 'Link expiry is unavailable.';
+  const time = `${new Date(at).toISOString().slice(11, 16)} UTC`;
+  const minutes = Math.ceil((at - now) / 60000);
+  return minutes > 0
+    ? `This link expires at ${time} (in ${minutes} minute${minutes === 1 ? '' : 's'}).`
+    : `This link expired at ${time}.`;
+}
+
+function exactRecord({ action, currentCid, candidate, expiresAt }) {
+  return `<details class="exact-record"><summary>Exact record</summary>
+${details([
+    ['Project key', candidate.projectKey],
+    ['Project record URI', candidate.projectUri],
+    ...(candidate.theoryKey ? [['Theory key', candidate.theoryKey]] : []),
+    ['Current CID', currentCid || 'None yet'],
+  ])}
+${record({ action, currentCid, expiresAt, candidate })}
+</details>`;
+}
+
+export function projectConfirmPage({ id, action, handle, did, pds, currentCid, candidate, expiresAt, now = Date.now() }) {
+  let [title, approve] = actions[action];
+  if (action === 'project_publish') {
+    if (!candidate.project) [title, approve] = actions.theory_retry;
+    else if (candidate.current) [title, approve] = ['Publish changes to your ItFtI project', 'Publish changes'];
+  }
+  const account = `<p class="account">Account: <strong>${escapeHtml(handle || did)}</strong>
+<small>${escapeHtml(did)}</small></p>
+<p class="expiry">${escapeHtml(expiryText(expiresAt, now))}</p>
+${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
+  const preview = action === 'project_unpublish' || action === 'theory_unpublish'
+    ? removalPreview(action, candidate)
+    : publicationPreview(candidate);
+  return shell(title, `${account}
+${preview}
+<form method="POST" action="/confirm/${escapeHtml(encodeURIComponent(id))}">
+  <button type="submit" name="decision" value="confirm">${escapeHtml(approve)}</button>
+  <button type="submit" name="decision" value="cancel" class="secondary">Cancel</button>
+  <label for="project-note">Note to your agent</label>
+  <p id="project-note-help">To ask for changes, say what you want your agent to revise.</p>
+  <textarea id="project-note" name="note" rows="3" maxlength="1000" aria-describedby="project-note-help"></textarea>
+  <button type="submit" name="decision" value="changes_requested" class="secondary">Ask for changes</button>
+</form>
+${exactRecord({ action, currentCid, candidate, expiresAt })}`);
+}
+
+function localRetryPath(url) {
+  if (typeof url !== 'string') return null;
+  if (/^\/(?![\\/])[^\s\\]*$/.test(url)) return url;
+  // The tool returns an absolute retry URL. In the browser, use its local confirmation path.
+  return /^https?:\/\/[^/?#]+(\/confirm\/[A-Za-z0-9_-]+)$/.exec(url)?.[1] ?? null;
+}
+
+export function projectMessagePage({ title, message, publicUrl, retryUrl, note }) {
+  const publicLink = typeof publicUrl === 'string' && publicUrl.startsWith('https://app.itfti.org/project/')
+    ? `<p><a href="${escapeHtml(publicUrl)}">View your published project</a></p>` : '';
+  const retryPath = localRetryPath(retryUrl);
+  const retryLabel = retryPath?.startsWith('/auth/login?') ? 'Sign in again' : 'Review and retry the theory of change';
+  const retryLink = retryPath ? `<p><a href="${escapeHtml(retryPath)}">${escapeHtml(retryLabel)}</a></p>` : '';
+  const feedback = note ? `<h2>Note to your agent</h2><p class="multiline">${escapeHtml(note)}</p>` : '';
+  return shell(title, `<p>${escapeHtml(message)}</p>\n${feedback}\n${publicLink}\n${retryLink}`);
+}

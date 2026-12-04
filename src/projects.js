@@ -1,0 +1,210 @@
+import { createApi, newProjectKey, ProjectWriteError } from './rules/api.js';
+import { guardFetcher } from './atproto/safeFetch.js';
+import { parseProjectDraft } from './rules/project-draft.js';
+import { PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './rules/projects.js';
+import { recordsEqual } from './rules/profile.js';
+import { diffRecords } from './confirm/diff.js';
+import { tocToText } from './rules/toc-mermaid.mjs';
+
+const managed = ['contributors', 'readings', 'movedTo', 'createdAt'];
+export const projectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
+const uriFor = (did, collection, key) => `at://${did}/${collection}/${key}`;
+const changed = () => new ProjectWriteError('This record changed elsewhere. Ask your agent to prepare it again.', { code: 'InvalidSwap' });
+const guardedSession = (session, canWrite) => ({
+  sub: session.sub,
+  getTokenInfo: (...args) => session.getTokenInfo(...args),
+  fetchHandler(...args) {
+    // The app API may refresh scope asynchronously. Check the live claim at
+    // dispatch too, so revocation during that refresh cannot start a write.
+    if (!canWrite()) throw new Error('This confirmation ended before the write.');
+    return session.fetchHandler(...args);
+  },
+});
+
+// Reads and writes use the app's pinned API, with the server's destination guard.
+// The API is injectable so tests never need a real account.
+export function createProjects({ api = createApi(guardFetcher()), now = () => new Date().toISOString(), newKey = newProjectKey } = {}) {
+  async function read(did, collection, key) {
+    if (!validRkey(key)) throw new Error('Use a valid record key.');
+    const found = await (collection === PROJECT ? api.readProject(did, key) : api.readTheory(did, key));
+    if (found) validateProjectRecord(collection, found.record);
+    return found;
+  }
+
+  async function account(did) {
+    try { return { did, handle: (await api.readIdentity(did)).handle }; }
+    catch { return { did, handle: did }; }
+  }
+
+  async function statedTheories(did, uri) {
+    return (await api.listTheories(did))
+      .filter(({ record }) => record.view === 'stated' && record.project.uri === uri)
+      .map((entry) => ({ ...entry, uri: uriFor(did, THEORY, entry.key) }));
+  }
+
+  async function list(did) {
+    const [projects, theories] = await Promise.all([api.listProjects(did), api.listTheories(did)]);
+    return {
+      projects: projects.map(({ key, cid, record }) => {
+        const uri = uriFor(did, PROJECT, key);
+        return {
+          key, uri, cid, name: record.name, status: record.status ?? null,
+          theories: theories.filter((t) => t.record.view === 'stated' && t.record.project.uri === uri)
+            .map((t) => ({ key: t.key, title: t.record.title, createdAt: t.record.createdAt })),
+        };
+      }),
+    };
+  }
+
+  async function preparePublish(did, input) {
+    const draft = parseProjectDraft(JSON.stringify(input));
+    const ref = draft.projectUri && recordRef(draft.projectUri, PROJECT);
+    if (ref && ref.actor !== did) throw new Error('projectUri must belong to the signed-in account.');
+    if (!ref && !draft.project) throw new Error('A new project needs its project fields.');
+    if (draft.theoryOfChange && draft.theoryOfChange.view !== 'stated') throw new Error('Only stated theories can be published here.');
+    const key = ref?.key ?? newKey();
+    const current = ref ? await read(did, PROJECT, key) : null;
+    if (ref && !current) throw changed();
+    let project = null;
+    if (draft.project) {
+      project = { ...draft.project, $type: PROJECT, createdAt: current?.record.createdAt ?? now() };
+      if (current) {
+        for (const field of managed) if (Object.hasOwn(current.record, field)) project[field] = structuredClone(current.record[field]);
+        project.updatedAt = now();
+      }
+      validateProjectRecord(PROJECT, project);
+    }
+    const candidate = {
+      projectKey: key, projectUri: uriFor(did, PROJECT, key),
+      project, current: current?.record ?? null,
+      theory: draft.theoryOfChange ? structuredClone(draft.theoryOfChange) : null,
+      theoryKey: draft.theoryOfChange ? newKey() : null,
+      theories: [], diff: project ? diffRecords(current?.record ?? null, project) : [],
+    };
+    return { candidate, expectedCid: current?.cid ?? null };
+  }
+
+  async function prepareRemoval(did, key, expectedCid, includeTheories = false, theory = false) {
+    if (typeof expectedCid !== 'string' || !expectedCid || expectedCid.length > 200) throw new Error('Use the current expectedCid from your account.');
+    if (typeof includeTheories !== 'boolean') throw new Error('includeTheories must be a boolean.');
+    const collection = theory ? THEORY : PROJECT;
+    const current = await read(did, collection, key);
+    if (!current || current.cid !== expectedCid) throw changed();
+    if (theory && (current.record.view !== 'stated' || recordRef(current.record.project.uri, PROJECT)?.actor !== did)) {
+      throw new Error('Only your stated theories for projects in your account can be removed here. Readings are not changed.');
+    }
+    const projectUri = theory ? current.record.project.uri : uriFor(did, PROJECT, key);
+    const projectRef = recordRef(projectUri, PROJECT);
+    const theories = theory
+      ? [{ key, uri: uriFor(did, THEORY, key), cid: expectedCid, record: current.record }]
+      : includeTheories ? await statedTheories(did, projectUri) : [];
+    if (theories.some((entry) => !entry.cid)) throw new Error('The current theory versions could not be verified.');
+    return {
+      expectedCid,
+      candidate: {
+        projectKey: projectRef?.key ?? key, projectUri,
+        project: theory ? null : current.record, current: theory ? null : current.record,
+        theory: null, theoryKey: theory ? key : null, theories, diff: [], includeTheories,
+      },
+    };
+  }
+
+  async function assertCurrent(did, action, candidate, expectedCid) {
+    if (action === 'theory_unpublish') {
+      const found = await read(did, THEORY, candidate.theoryKey);
+      if (found?.cid !== expectedCid) throw changed();
+      return;
+    }
+    if (recordRef(candidate.projectUri, PROJECT)?.actor !== did) throw new Error('This project belongs to a different account.');
+    const found = await read(did, PROJECT, candidate.projectKey);
+    if ((found?.cid ?? null) !== expectedCid) throw changed();
+    if (action === 'project_unpublish' && candidate.includeTheories) {
+      const live = await statedTheories(did, candidate.projectUri);
+      const versions = (items) => items.map((t) => `${t.key}:${t.cid}`).sort();
+      if (!recordsEqual(versions(live), versions(candidate.theories))) throw changed();
+    }
+  }
+
+  async function verify(did, collection, key, record, written) {
+    const found = await read(did, collection, key);
+    if (!found || found.cid !== written.cid || !recordsEqual(found.record, record)) {
+      throw new ProjectWriteError('The saved record could not be verified. Check your project before preparing another change.', { uncertain: true });
+    }
+    return written;
+  }
+
+  async function publish(session, action, candidate, expectedCid, { canWrite = () => true } = {}) {
+    const did = session.sub;
+    const writer = guardedSession(session, canWrite);
+    await assertCurrent(did, action, candidate, expectedCid);
+    const publicUrl = projectUrl(did, candidate.projectKey);
+    let project = { uri: candidate.projectUri, cid: expectedCid };
+    const uris = [];
+    if (candidate.project && action !== 'theory_retry') {
+      if (!canWrite()) throw new Error('This confirmation ended before the write.');
+      const written = expectedCid
+        ? await api.updateProject(writer, candidate.projectKey, candidate.project, expectedCid)
+        : await api.createProject(writer, candidate.project, candidate.projectKey);
+      project = await verify(did, PROJECT, candidate.projectKey, candidate.project, written);
+      uris.push(project.uri);
+    }
+    if (candidate.theory) {
+      const theory = {
+        ...candidate.theory, $type: THEORY,
+        project: { uri: project.uri, cid: project.cid },
+        createdAt: candidate.theory.createdAt ?? now(),
+      };
+      try {
+        // A retry keeps its TID. Resolve an uncertain earlier create before sending it again.
+        const existing = await read(did, THEORY, candidate.theoryKey);
+        if (existing) {
+          if (!recordsEqual(existing.record, theory)) throw changed();
+          uris.push(uriFor(did, THEORY, candidate.theoryKey));
+        } else {
+          if (!canWrite()) throw new Error('This confirmation ended before the write.');
+          const written = await api.createTheory(writer, theory, candidate.theoryKey);
+          await verify(did, THEORY, candidate.theoryKey, theory, written);
+          uris.push(written.uri);
+        }
+      } catch {
+        return {
+          status: 'partial', uris, publicUrl,
+          message: `${uris.length ? 'The project is saved.' : 'The project is unchanged.'} Its theory of change could not be confirmed. Review the theory before retrying it alone.`,
+          retryCandidate: { ...candidate, project: null, current: candidate.project ?? candidate.current, theory, diff: [] },
+          projectCid: project.cid,
+        };
+      }
+    }
+    return { status: 'approved', uris, publicUrl };
+  }
+
+  async function remove(session, action, candidate, expectedCid, { canWrite = () => true } = {}) {
+    const did = session.sub;
+    const writer = guardedSession(session, canWrite);
+    await assertCurrent(did, action, candidate, expectedCid);
+    const uris = [];
+    const publicUrl = projectUrl(did, candidate.projectKey);
+    if (action === 'project_unpublish') {
+      if (!canWrite()) throw new Error('This confirmation ended before the write.');
+      await api.deleteProject(writer, candidate.projectKey, expectedCid);
+      if (await read(did, PROJECT, candidate.projectKey)) throw new Error('The removed project is still present. Check it before trying again.');
+      uris.push(candidate.projectUri);
+    }
+    for (const theory of candidate.theories) {
+      try {
+        const current = await read(did, THEORY, theory.key);
+        if (current?.cid !== theory.cid) throw changed();
+        if (!canWrite()) throw new Error('This confirmation ended before the write.');
+        await api.deleteTheory(writer, theory.key, theory.cid);
+        if (await read(did, THEORY, theory.key)) throw new Error('The theory is still present.');
+        uris.push(theory.uri);
+      } catch (error) {
+        if (!uris.length) throw error;
+        return { status: 'partial', uris, publicUrl, message: 'The project was removed, but some theory versions remain. Other people’s readings were not changed.' };
+      }
+    }
+    return { status: 'approved', uris, publicUrl };
+  }
+
+  return { account, list, preparePublish, prepareRemoval, assertCurrent, publish, remove, theoryText: tocToText };
+}

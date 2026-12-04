@@ -84,13 +84,12 @@ function loginForm(returnPath) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to ItFtI</title>
-<style>body{font-family:system-ui;max-width:400px;margin:100px auto;padding:20px}
-input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box;border:1px solid #d6d3d1;border-radius:4px}
-button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;width:100%}</style>
+<link rel="stylesheet" href="/assets/itfti-sign-in/sign-in.css">
 </head>
 <body>
 <h2>Sign in to ItFtI</h2>
 <p>Enter your Bluesky handle to continue</p>
+<p>Bluesky will ask for access to your profile, projects and theories of change. Project and theory changes always need your approval in the browser.</p>
 <form method="GET" action="/auth/login">
   <input type="hidden" name="return" value="${escapeHtml(returnPath)}">
   <input type="text" name="handle" placeholder="yourname.bsky.social" required autofocus>

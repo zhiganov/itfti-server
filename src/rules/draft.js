@@ -38,7 +38,7 @@ export function parseProfileDraft(text) {
     if (!Array.isArray(draft.changes.areas)) throw new Error('Areas of impact must be an array of strings.');
     changes.areas = draft.changes.areas.map((area, index) => string(area, `Area ${index + 1}`));
   }
-  for (const [name, label] of [['supportProfile', 'Support profile'], ['badge', 'Impact card']]) {
+  for (const [name, label] of [['supportProfile', 'The support link'], ['badge', 'Impact card']]) {
     if (name in draft.changes) changes[name] = string(draft.changes[name], label);
   }
   if ('reports' in draft.changes) {

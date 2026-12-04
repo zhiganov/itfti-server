@@ -17,6 +17,7 @@ const PROFILE_UPDATE_INSTRUCTIONS = 'Before publishing a profile update, show th
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 const text = (value) => [{ type: 'text', text: value }];
+const REQUEST_SIGNAL = Symbol('mcp request signal');
 
 // Caller-controlled text goes into log lines only without control characters and cut short.
 const forLog = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').slice(0, 100);
@@ -65,6 +66,9 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
   } catch { /* A bad public URL must not stop the anonymous read service. */ }
   // This exact endpoint guard does not wrap the OAuth or confirmation routes.
   router.all('/mcp', (req, res, next) => {
+    const abort = new AbortController();
+    req[REQUEST_SIGNAL] = abort.signal;
+    res.once('close', () => abort.abort());
     const origin = req.get('Origin');
     if (origin !== undefined && origin !== trustedOrigin) {
       return res.status(403).json(fail(null, -32000, 'Origin not allowed'));
@@ -149,7 +153,7 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
         const invalid = validateArgs(tool.inputSchema, args);
         if (invalid) return res.json(ok(id, { isError: true, content: text(invalid) }));
         try {
-          const result = await tool.handler(args, ctx);
+          const result = await tool.handler(args, { ...ctx, signal: req[REQUEST_SIGNAL] });
           return res.json(ok(id, { content: text(typeof result === 'string' ? result : JSON.stringify(result)) }));
         } catch (err) {
           if (!(err instanceof ToolError)) logger.error(`MCP tool ${tool.name} failed: ${err?.name || 'Error'}`);
