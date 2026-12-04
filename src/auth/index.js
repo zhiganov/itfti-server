@@ -8,8 +8,8 @@ import { SCOPE } from '../rules/config.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { BudgetedOAuthClient } from './budgetedOAuthClient.js';
 import { createExternalTokens, IDENTITY_SCOPE } from './externalTokens.js';
-import { createMcpOauth, sendPage, sendSignInRestart } from './mcpOauth.js';
-import { cleanHandle, escapeHtml, SOURCE_FOOTER } from '../html.js';
+import { createMcpOauth, sendHandlePage, sendSignInRestart } from './mcpOauth.js';
+import { cleanHandle } from '../html.js';
 
 export { bearerFrom } from './bearerAuth.js';
 
@@ -78,26 +78,6 @@ function parseKey(privateKeyB64) {
     json = privateKeyB64;
   }
   return JoseKey.fromImportable(json);
-}
-
-function loginForm(returnPath) {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to ItFtI</title>
-<link rel="stylesheet" href="/assets/itfti-sign-in/sign-in.css">
-</head>
-<body>
-<h2>Sign in to ItFtI</h2>
-<p>Enter your Bluesky handle to continue</p>
-<p>Bluesky will ask for access to your profile, projects and theories of change. Project and theory changes always need your approval in the browser.</p>
-<form method="GET" action="/auth/login">
-  <input type="hidden" name="return" value="${escapeHtml(returnPath)}">
-  <input type="text" name="handle" placeholder="yourname.bsky.social" required autofocus>
-  <button type="submit">Sign in with Bluesky</button>
-</form>
-${SOURCE_FOOTER}
-</body>
-</html>`;
 }
 
 /**
@@ -337,7 +317,7 @@ export async function createAuth({
     const returnPath = req.query.return === undefined ? '/' : safeReturnPath(req.query.return);
     if (!returnPath) return res.status(400).json({ error: 'invalid_return' });
     const handle = cleanHandle(req.query.handle);
-    if (!handle) return sendPage(res, loginForm(returnPath));
+    if (!handle) return sendHandlePage(res, { returnPath });
     try {
       const nonce = crypto.randomBytes(16).toString('base64url');
       const ac = new AbortController();

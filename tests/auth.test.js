@@ -11,6 +11,7 @@ import { createAuth, createLock, bearerFrom, safeReturnPath, SESSION_COOKIE } fr
 import { guardFetcher } from '../src/atproto/safeFetch.js';
 import { signToken, verifyToken } from '../src/auth/jwt.js';
 import { SCOPE } from '../src/rules/config.js';
+import { escapeHtml } from '../src/html.js';
 import { did, listen, stubLogger, MCP_HEADERS } from './helpers.js';
 
 const BASE = 'https://mcp.example.test';
@@ -1603,6 +1604,51 @@ test('the MCP handle page serves the sign-in styles, fonts and autocomplete scri
       assert.equal(font.status, 200);
       assert.equal(Buffer.from(await font.arrayBuffer()).toString('ascii', 0, 4), 'wOF2');
     }
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('browser login shares the MCP handle form, autocomplete and redirect-compatible CSP', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { handleHtml, handleHeaders } = await openMcpHandle(t);
+    const returnPath = '/confirm/pending?note="><script>alert(1)</script>&x=1';
+    const page = await fetch(`${t.url}/auth/login?${new URLSearchParams({ return: returnPath })}`);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    const csp = page.headers.get('content-security-policy');
+    assert.equal(csp, handleHeaders.get('content-security-policy'));
+    assert.doesNotMatch(csp, /form-action|unsafe-inline/);
+    assert.match(csp, /script-src 'self'/);
+    assert.match(csp, /connect-src https:\/\/public\.api\.bsky\.app\/xrpc\/app\.bsky\.actor\.searchActorsTypeahead/);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    assert.equal(page.headers.get('x-frame-options'), 'DENY');
+    assert.equal(page.headers.get('referrer-policy'), 'same-origin');
+    assert.match(html, /<main>\s*<h1>Sign in to ItFtI<\/h1>/);
+    assert.match(html, /Enter your Bluesky handle to continue/);
+    assert.match(html, /projects and theories of change/);
+    assert.match(html, /<form method="GET" action="\/auth\/login">/);
+    assert.ok(html.includes(`name="return" value="${escapeHtml(returnPath)}"`));
+    assert.ok(!html.includes('<script>alert(1)</script>'));
+    assert.doesNotMatch(html, /name="flow_id"|connected app|value="deny"/);
+    const input = (value) => value.match(/<input type="text" id="bluesky-handle"[^>]*>/)?.[0].replace(' autofocus', '');
+    assert.ok(input(html));
+    assert.equal(input(html), input(handleHtml));
+    assert.match(html, /Example: yourname\.bsky\.social/);
+    assert.match(html, /Type 3 or more characters/);
+    assert.match(html, /id="handle-suggestions"[^>]+role="listbox"[^>]+ hidden/);
+    assert.match(html, /id="handle-search-status" role="status"/);
+    const script = (value) => value.match(/<script type="module" src="[^"]+" data-directory="[^"]+" id="handle-autocomplete"><\/script>/)?.[0];
+    assert.ok(script(html));
+    assert.equal(script(html), script(handleHtml));
+    const asset = await fetch(`${t.url}/assets/itfti-sign-in/handle-autocomplete.js`);
+    assert.equal(asset.status, 200);
+    assert.match(await asset.text(), /form\.requestSubmit\(\)/);
+    assert.equal(fake.calls.authorize.length, 0);
+    const defaultPage = await fetch(`${t.url}/auth/login`);
+    assert.match(await defaultPage.text(), /name="return" value="\/"/);
   } finally {
     await t.cleanup();
   }

@@ -143,31 +143,36 @@ ${did ? `<p><strong>Signed in as:</strong> ${escapeHtml(did)}</p>` : ''}
 ${PAGE_END}`;
 }
 
-function sendHandlePage(res, { flowId, allowProfileUpdates, resource, handle = '', error }) {
+// Both entry points need the same autocomplete and CSP: form-action 'self'
+// can block the browser's redirect from a submitted form to the account server.
+export function sendHandlePage(res, { flowId, allowProfileUpdates, resource, handle = '', error, returnPath }) {
+  const browser = returnPath !== undefined;
   const updatePermission = allowProfileUpdates
     ? 'The connected app can publish updates to your existing profile. It is responsible for asking for your approval before it publishes.'
     : 'You review and confirm updates in your browser.';
   const description = error ? 'handle-error bluesky-handle-example' : 'bluesky-handle-example';
   return sendPage(res, `${PAGE_HEAD}
 <h1>Sign in to ItFtI</h1>
-<p>After you sign in on Bluesky, you’ll return to the connected app.</p>
-${resource
+<p>${browser ? 'Enter your Bluesky handle to continue.' : 'After you sign in on Bluesky, you’ll return to the connected app.'}</p>
+${browser ? '' : resource
     ? `<p>Signing in shares your Bluesky DID with <strong>${escapeHtml(resource)}</strong>. It gives no permission to publish or change your profile.</p>`
     : `<p><strong>Profile updates:</strong> ${updatePermission}</p>`}
 ${resource ? '' : '<p>Bluesky will ask for access to your profile, projects and theories of change. Project and theory changes always need your approval in the browser.</p>'}
 ${error ? `<p id="handle-error" role="alert">${escapeHtml(error)}</p>` : ''}
-<form method="POST" action="/mcp/handle">
-  <input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">
+<form method="${browser ? 'GET' : 'POST'}" action="${browser ? '/auth/login' : '/mcp/handle'}">
+  ${browser
+    ? `<input type="hidden" name="return" value="${escapeHtml(returnPath)}">`
+    : `<input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">`}
   <label for="bluesky-handle"><strong>Bluesky handle</strong></label>
   <div id="bluesky-handle-example">
     Example: yourname.bsky.social<span id="handle-search-help" hidden><br>Type 3 or more characters to search Bluesky’s public directory.</span>
   </div>
-  <input type="text" id="bluesky-handle" name="handle" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="${description}" value="${escapeHtml(handle)}" required${error ? ' autofocus' : ''}>
+  <input type="text" id="bluesky-handle" name="handle" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="${description}" value="${escapeHtml(handle)}" required${browser || error ? ' autofocus' : ''}>
   <ul id="handle-suggestions" class="handle-suggestions" role="listbox" aria-label="Matching Bluesky accounts" hidden></ul>
   <p id="handle-search-status" role="status"></p>
   <div class="actions">
     <button type="submit">Sign in with Bluesky</button>
-    <button type="submit" name="decision" value="deny" class="deny" formnovalidate>Cancel</button>
+    ${browser ? '' : '<button type="submit" name="decision" value="deny" class="deny" formnovalidate>Cancel</button>'}
   </div>
 </form>
 <script type="module" src="${SIGN_IN_ASSETS}/handle-autocomplete.js" data-directory="${HANDLE_DIRECTORY}" id="handle-autocomplete"></script>
