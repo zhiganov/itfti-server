@@ -68,6 +68,9 @@ also correctly rejected as containing no changes.
 
 ## Remaining verification
 
+The 4 December live check below covers new-profile creation, unpublishing,
+sign-out and the first Claude Code install test.
+
 - New-profile creation and unpublishing were not tested on the existing public
   profile. Removing that record is not part of this verification result.
 - The authenticated 240-request limit and the registration and sign-in limits
@@ -80,3 +83,25 @@ also correctly rejected as containing no changes.
 The existing fictional tests cover additional confirmation, conflict,
 uncertain-write, expiry and revocation cases. Their coverage is separate from
 the live results above.
+
+## Live check with a fresh account, 4 December 2026 (#17)
+
+Deployed `main` commit `7211259a08ad7dabbf0e2cbdcdf6a0c2481854ab`, client
+Claude Code 2.1.336. The account was `citizen-infra.org`
+(`did:plc:qewns4bnmsvy37msrd4ec32y`), which had no ItFtI profile before the
+check. Times are UTC.
+
+| Step | Observed result |
+| --- | --- |
+| Connect | `claude mcp add --transport http --scope local itfti-cibc https://mcp.itfti.org/mcp`, then sign-in from `/mcp` as `citizen-infra.org` (14:51). Tools were listed and authenticated calls worked. |
+| Create | `profile_prepare_update` from nothing returned `expectedCid: null` and a four-field diff. Its `profile.handle` showed the DID instead of `citizen-infra.org`. `profile_publish` returned a confirmation link. The browser was signed in as a different account, so the link first returned 403; it then sent the person to sign in, and after signing in as `citizen-infra.org` the person approved it (14:54). The PDS record and `profile_search` both returned the new profile. |
+| Edit | Adding one area returned an `updateId`, because this connection had chat publishing. The person approved it in chat and `profile_publish_update` wrote it (14:55). The PDS record had the new CID and `updatedAt`, and an area search found it. |
+| Unpublish | `profile_unpublish` with the current CID returned a confirmation link. After the person approved it (14:56), `profile_get` reported no profile, the PDS returned `RecordNotFound`, and `profile_search` no longer listed the account. |
+| Sign out | `profile_sign_out` returned `signedOut: true` and `remoteRevoked: true` (14:57). The next tool call with the old token got HTTP 401, and Claude Code asked to sign in again. |
+
+Still unverified after this check:
+
+- The grant at the account provider, after sign-out, was not inspected.
+- No token refresh happened during the 6-minute session.
+- `profile_prepare_update` showed the DID as the handle for a profile that
+  didn't exist yet. `profile_get` resolved the handle once the profile existed.
