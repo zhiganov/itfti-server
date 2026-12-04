@@ -31,9 +31,9 @@ export function cid(record) {
   return encoded;
 }
 
-export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20, publicBaseUrl = BASE } = {}) {
+export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20, publicBaseUrl = BASE, textPublishing = false } = {}) {
   const records = new Map(), writes = [], reads = [];
-  const state = { scope, now, failTheory: false, invalidSwap: false, wrongSub: false, failReads: false };
+  const state = { scope, now, textPublishing, failTheory: false, invalidSwap: false, wrongSub: false, failReads: false };
   const store = fakeStore();
   const pending = createPending({ store, now: () => state.now });
   const seed = (collection, key, record, actor = OWNER) => {
@@ -70,10 +70,15 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
   };
   const api = createApi(fetcher);
   const projects = createProjects({ api, now: () => '2026-12-04T12:00:00Z' });
-  const connections = new Map([['owner', { did: OWNER, clientId: 'client-a' }], ['other-client', { did: OWNER, clientId: 'client-b' }], ['other-owner', { did: OTHER, clientId: 'client-a' }]]);
+  const connections = new Map([
+    ['owner', { did: OWNER, clientId: 'client-a', profileUpdateGrant: 'grant-a' }],
+    ['other-client', { did: OWNER, clientId: 'client-b', profileUpdateGrant: 'grant-b' }],
+    ['other-owner', { did: OTHER, clientId: 'client-a', profileUpdateGrant: 'grant-other' }],
+  ]);
   const auth = {
     router: (req, res, next) => next(),
     verifyMcpToken: async (token) => connections.get(token) ?? null,
+    canPublishText: (ctx) => state.textPublishing && !!ctx.profileUpdateGrant,
     getBrowserSession: (req) => req.get('x-browser-did') ? { did: req.get('x-browser-did') } : null,
     async restoreSession(actor) {
       return {

@@ -104,5 +104,5 @@ export function createIdentity({ fetcher, lookup } = {}) {
   // Its source names the account server that would receive a write.
   const readTarget = readRecord;
 
-  return { resolveActor, readProfile, readTarget };
+  return { resolveActor, readProfile, readTarget, readIdentity: api.readIdentity };
 }

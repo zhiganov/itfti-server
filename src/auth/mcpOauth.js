@@ -104,19 +104,18 @@ function consentPage({ clientName, redirectUri, consentId }) {
   return `${PAGE_HEAD}
 <h1>Connect an app to your ItFtI profile</h1>
 <p><strong>${escapeHtml(clientName?.trim() || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
-<p class="permission-intro">Choose how to approve updates to your existing profile:</p>
+<p class="permission-intro">Choose where to approve changes to your ItFtI records:</p>
 <ul>
-  <li><strong>In your browser (default):</strong> Leave the box unchecked to review and confirm each update in your browser.</li>
-  <li><strong>In the connected app:</strong> Check the box to let the app publish updates. The app is responsible for asking for your approval before it publishes.</li>
+  <li><strong>In your browser (default):</strong> Leave the box unchecked to approve changes in your browser.</li>
+  <li><strong>In the connected app:</strong> Check the box to approve text-only publications, edits and removals in the app. The app must show you the exact change and ask before it writes.</li>
 </ul>
-<p>Publishing your profile for the first time or removing it always requires browser confirmation.</p>
-<p>Bluesky sign-in asks for access to your profile, projects and theories of change. Every project or theory change needs approval in your browser. The checkbox below applies only to profile updates.</p>
+<p>Bluesky sign-in asks for access to your profile, projects and theories of change. New theory-of-change diagrams still need browser approval.</p>
 <p>To revoke publishing permission for this connection, ask the connected app: “Revoke my ItFtI publishing permission.” You’ll stay signed in.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
   <label class="publish-permission">
-    <input type="checkbox" name="allow_profile_updates" value="yes">
-    <span>Allow this app to publish updates to my ItFtI profile</span>
+    <input type="checkbox" name="allow_text_publishing" value="yes">
+    <span>Allow this app to publish or remove text-only ItFtI records</span>
   </label>
   <div class="actions">
     <button type="submit" name="decision" value="allow">Continue</button>
@@ -145,9 +144,11 @@ ${PAGE_END}`;
 
 // Both entry points need the same autocomplete and CSP: form-action 'self'
 // can block the browser's redirect from a submitted form to the account server.
-export function sendHandlePage(res, { flowId, allowProfileUpdates, resource, handle = '', error, returnPath }) {
+export function sendHandlePage(res, { flowId, allowProfileUpdates, allowTextPublishing, resource, handle = '', error, returnPath }) {
   const browser = returnPath !== undefined;
-  const updatePermission = allowProfileUpdates
+  const updatePermission = allowTextPublishing
+    ? 'The connected app can publish or remove text-only ItFtI records after you approve in the app.'
+    : allowProfileUpdates
     ? 'The connected app can publish updates to your existing profile. It is responsible for asking for your approval before it publishes.'
     : 'You review and confirm updates in your browser.';
   const description = error ? 'handle-error bluesky-handle-example' : 'bluesky-handle-example';
@@ -156,8 +157,8 @@ export function sendHandlePage(res, { flowId, allowProfileUpdates, resource, han
 <p>${browser ? 'Enter your Bluesky handle to continue.' : 'After you sign in on Bluesky, you’ll return to the connected app.'}</p>
 ${browser ? '' : resource
     ? `<p>Signing in shares your Bluesky DID with <strong>${escapeHtml(resource)}</strong>. It gives no permission to publish or change your profile.</p>`
-    : `<p><strong>Profile updates:</strong> ${updatePermission}</p>`}
-${resource ? '' : '<p>Bluesky will ask for access to your profile, projects and theories of change. Project and theory changes always need your approval in the browser.</p>'}
+    : `<p><strong>Publishing approvals:</strong> ${updatePermission}</p>`}
+${resource ? '' : '<p>Bluesky will ask for access to your profile, projects and theories of change. New theory-of-change diagrams need browser approval.</p>'}
 ${error ? `<p id="handle-error" role="alert">${escapeHtml(error)}</p>` : ''}
 <form method="${browser ? 'GET' : 'POST'}" action="${browser ? '/auth/login' : '/mcp/handle'}">
   ${browser
@@ -237,7 +238,7 @@ export function createMcpOauth({
     }, ACCESS_TTL_S);
   }
 
-  async function issueTokens(client, { did, allowProfileUpdates, resource }) {
+  async function issueTokens(client, { did, allowProfileUpdates, allowTextPublishing, resource }) {
     const external = resource !== undefined;
     const tokens = external ? externalTokens : null;
     const externalAccessToken = tokens?.sign({ did, clientId: client.client_id, now: now() });
@@ -260,8 +261,12 @@ export function createMcpOauth({
     }
     // Only a new browser consent can enable publishing. A new grant cannot
     // upgrade access tokens or approve drafts already issued to this client.
-    if (!external && allowProfileUpdates === true) client.profileUpdateGrant = crypto.randomUUID();
-    if (!external && allowProfileUpdates === false) delete client.profileUpdateGrant;
+    if (!external && allowProfileUpdates !== undefined) {
+      if (allowProfileUpdates) client.profileUpdateGrant = crypto.randomUUID();
+      else delete client.profileUpdateGrant;
+      if (allowProfileUpdates && allowTextPublishing === true) client.textPublishing = true;
+      else delete client.textPublishing;
+    }
     const profileUpdateGrant = client.profileUpdateGrant;
     clients.markDirty();
     const currentHash = () => (external ? client.externalRefresh : client)?.refreshTokenHash;
@@ -278,7 +283,10 @@ export function createMcpOauth({
           client.refreshTokenHash = previousHash;
           client.refreshTokenExpiresAt = previousExpiry;
           client.refreshDid = previousDid;
-          if (allowProfileUpdates === true && client.profileUpdateGrant === profileUpdateGrant) delete client.profileUpdateGrant;
+          if (allowProfileUpdates === true && client.profileUpdateGrant === profileUpdateGrant) {
+            delete client.profileUpdateGrant;
+            delete client.textPublishing;
+          }
         }
         clients.markDirty();
       }
@@ -348,11 +356,16 @@ export function createMcpOauth({
     return !!profileUpdateGrant && client?.did === did && client.profileUpdateGrant === profileUpdateGrant;
   }
 
+  function canPublishText(ctx) {
+    return canPublishProfileUpdate(ctx) && clients.get(ctx.clientId).textPublishing === true;
+  }
+
   async function revokeProfileUpdates({ did, clientId, profileUpdateGrant }) {
     const client = clients.get(clientId);
     if (!client || client.did !== did) return false;
     if (client.profileUpdateGrant && client.profileUpdateGrant !== profileUpdateGrant) return false;
     delete client.profileUpdateGrant;
+    delete client.textPublishing;
     clients.markDirty();
     // Cancel unfinished consent flows too, so an older authorization cannot
     // turn publishing back on when it finishes.
@@ -485,7 +498,8 @@ export function createMcpOauth({
     dropPending(appState);
     const flowId = addPending({ ...pending, kind: 'allowed' }, pending.createdAt);
     return sendHandlePage(res.status(400), {
-      flowId, allowProfileUpdates: pending.allowProfileUpdates === true, resource: pending.resource,
+      flowId, allowProfileUpdates: pending.allowProfileUpdates === true, allowTextPublishing: pending.allowTextPublishing,
+      resource: pending.resource,
       error: 'Bluesky sign-in didn’t finish. Enter your handle to try again.',
     });
   }
@@ -519,6 +533,7 @@ export function createMcpOauth({
       codeChallenge: pending.codeChallenge,
       redirectUri: pending.redirectUri,
       allowProfileUpdates: pending.allowProfileUpdates === true,
+      allowTextPublishing: pending.allowTextPublishing === true,
       resource: pending.resource,
       scope: pending.scope,
       createdAt: now(),
@@ -630,7 +645,7 @@ export function createMcpOauth({
   // Step 2: Continue or Cancel. The consent id is a single-use secret from the page above,
   // so a cross-site form cannot forge it.
   router.post('/mcp/consent', limitFlow, express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
-    const { consent_id, decision, allow_profile_updates } = req.body || {};
+    const { consent_id, decision, allow_profile_updates, allow_text_publishing } = req.body || {};
     const pending = boundPending(req, res, consent_id, 'consent');
     if (!pending) return;
     dropPending(consent_id); // single use, whatever the decision
@@ -648,11 +663,12 @@ export function createMcpOauth({
       }
       return res.redirect(finishConsent(pending, pending.browserDid));
     }
-    // An already-open consent page can still send the former explicit opt-in button value.
-    const allowProfileUpdates = !external && (decision === 'allow_profile_updates' || allow_profile_updates === 'yes');
-    const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates });
+    // An already-open consent page can still opt in to the narrower profile-update grant.
+    const allowTextPublishing = !external && allow_text_publishing === 'yes';
+    const allowProfileUpdates = !external && (allowTextPublishing || decision === 'allow_profile_updates' || allow_profile_updates === 'yes');
+    const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates, allowTextPublishing });
     setFlowCookie(res, pending.nonce);
-    return sendHandlePage(res, { flowId, allowProfileUpdates, resource: pending.resource });
+    return sendHandlePage(res, { flowId, allowProfileUpdates, allowTextPublishing, resource: pending.resource });
   });
 
   // Step 3: cancel or start the ATProto sign-in for the handle given.
@@ -672,7 +688,8 @@ export function createMcpOauth({
     const retry = (status, error) => {
       if (!peekPending(flow_id, 'allowed')) return sendSignInRestart(res);
       return sendHandlePage(res.status(status), {
-        flowId: flow_id, allowProfileUpdates: allowed.allowProfileUpdates === true, resource: allowed.resource, handle: typed, error,
+        flowId: flow_id, allowProfileUpdates: allowed.allowProfileUpdates === true, allowTextPublishing: allowed.allowTextPublishing,
+        resource: allowed.resource, handle: typed, error,
       });
     };
     if (!typed) return retry(400, 'Enter your Bluesky handle to continue.');
@@ -765,6 +782,7 @@ export function createMcpOauth({
         return res.json(await issueTokens(client, {
           did: authCode.did,
           allowProfileUpdates: authCode.allowProfileUpdates === true,
+          allowTextPublishing: authCode.allowTextPublishing === true,
           resource: authCode.resource,
         }));
       } catch (error) {
@@ -780,5 +798,5 @@ export function createMcpOauth({
     }
   });
 
-  return { router, checkMcpCallback, retryMcpCallback, tryMcpCallback, verifyMcpToken, revokeDid, canPublishProfileUpdate, revokeProfileUpdates };
+  return { router, checkMcpCallback, retryMcpCallback, tryMcpCallback, verifyMcpToken, revokeDid, canPublishProfileUpdate, canPublishText, revokeProfileUpdates };
 }

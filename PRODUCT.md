@@ -30,8 +30,8 @@ A published profile is an `org.itfti.profile` record in the owner's ATProto acco
 
 ## Capabilities and Constraints
 
-- Browser confirmation is the default for updates and is always required for first publication and removal.
-- A profile owner can grant a connected app permission to publish updates to an existing profile. The app is responsible for showing the changes and asking for explicit approval before publishing. The server checks the connection's grant and the exact draft; it cannot verify what the app showed the person.
+- Browser confirmation is the default. It is required when publishing a theory-of-change diagram.
+- An owner can grant a connected app permission to publish, edit or remove text-only records from chat, including first publication. The app shows the account and exact change and asks for explicit approval before writing. The server checks the grant and the reviewed draft.
 - The grant applies to one connection. Revoking publishing permission keeps that connection signed in. Signing out revokes the service's access.
 - The service stores an index of public records and the state needed for sign-in and pending actions. Private evidence stays out of the service.
 

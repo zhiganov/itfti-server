@@ -12,7 +12,7 @@ const PDS = 'https://pds.example.test';
 const REASON = 'Your profile changed since this was prepared. Ask your agent to prepare the update again.';
 
 // A fake PDS-backed world: one repo per DID, a recording session, no network.
-function world({ record = null, failWrite = false, mangleWrite = false, swapError = false, wrongSub = false, revokeOnRestore = false } = {}) {
+function world({ record = null, failWrite = false, mangleWrite = false, swapError = false, wrongSub = false, revokeOnRestore = false, textPublishing = false } = {}) {
   const repo = new Map();
   if (record) repo.set(alice, { record, cid: 'cid-1' });
   let n = 1;
@@ -22,6 +22,7 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
   const clock = { t: 1_000_000 };
   const identity = {
     async resolveActor() { return alice; },
+    async readIdentity() { return { handle: 'alice.example.test' }; },
     async readProfile(d) {
       const r = repo.get(d);
       return r ? { did: d, handle: `${d === alice ? 'alice' : 'bob'}.example.test`, record: r.record, cid: r.cid, source: `${PDS}/xrpc/com.atproto.repo.getRecord?repo=${d}` } : null;
@@ -49,6 +50,7 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
       return connection && { ...connection, profileUpdateGrant: grants.get(connection.clientId) };
     },
     canPublishProfileUpdate: (ctx) => !!ctx.profileUpdateGrant && grants.get(ctx.clientId) === ctx.profileUpdateGrant,
+    canPublishText: (ctx) => textPublishing && ctx.clientId === 'chat' && auth.canPublishProfileUpdate(ctx),
     async revokeProfileUpdates(ctx) {
       grants.delete(ctx.clientId);
       return true;
@@ -114,18 +116,18 @@ async function publishPending(base, changes) {
   return { p, id: idOf(r.confirmUrl), r };
 }
 
-test('tools/list retains the profile tools and adds browser-confirmed project tools', async () => {
+test('tools/list advertises the profile and project approval tools', async () => {
   const w = world();
   await withServer(w.app, async (base) => {
     const j = await (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
     const tools = Object.fromEntries(j.result.tools.map((t) => [t.name, t]));
     assert.deepEqual(Object.keys(tools).sort(), [
-      'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
+      'profile_confirm_removal', 'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
       'profile_revoke_publishing', 'profile_search', 'profile_sign_out', 'profile_unpublish',
-      'project_list', 'project_publish', 'project_publish_wait', 'project_unpublish', 'theory_unpublish',
+      'project_confirm', 'project_list', 'project_publish', 'project_publish_wait', 'project_unpublish', 'theory_unpublish',
     ]);
     assert.equal(tools.profile_prepare_update.annotations.readOnlyHint, true);
-    for (const n of ['profile_publish', 'profile_publish_update', 'profile_unpublish']) {
+    for (const n of ['profile_publish', 'profile_publish_update', 'profile_unpublish', 'profile_confirm_removal']) {
       assert.equal(tools[n].annotations.readOnlyHint, false);
       assert.equal(tools[n].annotations.destructiveHint, true);
     }
@@ -141,7 +143,7 @@ test('tools/list retains the profile tools and adds browser-confirmed project to
 test('account tools require sign-in', async () => {
   const w = world();
   await withServer(w.app, async (base) => {
-    for (const name of ['profile_prepare_update', 'profile_publish', 'profile_publish_update', 'profile_unpublish', 'profile_revoke_publishing', 'profile_sign_out']) {
+    for (const name of ['profile_prepare_update', 'profile_publish', 'profile_publish_update', 'profile_unpublish', 'profile_confirm_removal', 'profile_revoke_publishing', 'profile_sign_out']) {
       const r = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }) });
       assert.equal(r.status, 401, name);
     }
@@ -242,8 +244,8 @@ test('chat publishing uses the exact draft once, on the connection that prepared
   });
 });
 
-test('chat drafts cannot publish a first record, a stale revision or after revocation', async (t) => {
-  await t.test('first publication needs browser confirmation even with the grant', async () => {
+test('legacy profile grants cannot publish a first record, a stale revision or after revocation', async (t) => {
+  await t.test('first publication needs the wider text grant', async () => {
     const w = world();
     await withServer(w.app, async (base) => {
       const p = payload(await call(base, 'profile_prepare_update', { changes: { summary: 'First summary' } }, 'tok-chat'));
@@ -282,6 +284,32 @@ test('chat drafts cannot publish a first record, a stale revision or after revoc
       assert.match(rejected.result.content[0].text, /cannot publish from chat/);
       assert.equal(w.writes.length, 0);
     });
+  });
+});
+
+test('text publishing prepares and confirms a first profile and its removal in chat', async () => {
+  const w = world({ textPublishing: true });
+  await withServer(w.app, async (base) => {
+    const first = payload(await call(base, 'profile_prepare_update', { changes: { summary: 'First summary' } }, 'tok-chat'));
+    assert.equal(first.profile.handle, 'alice.example.test');
+    assert.equal(first.expectedCid, null);
+    assert.ok(first.updateId);
+    assert.equal(w.writes.length, 0);
+    const published = payload(await call(base, 'profile_publish_update', { updateId: first.updateId }, 'tok-chat'));
+    assert.equal(published.published, true);
+    assert.equal(w.writes[0].body.swapRecord, null);
+
+    const removal = payload(await call(base, 'profile_unpublish', { expectedCid: published.cid }, 'tok-chat'));
+    assert.ok(removal.approvalId);
+    assert.equal(removal.confirmUrl, undefined);
+    assert.deepEqual(removal.diff.find((item) => item.field === 'summary'), { field: 'summary', before: 'First summary', after: null });
+    assert.equal(w.writes.length, 1);
+    assert.equal((await call(base, 'profile_publish_update', { updateId: removal.approvalId }, 'tok-chat')).result.isError, true);
+    assert.equal((await call(base, 'profile_confirm_removal', { approvalId: removal.approvalId }, 'tok-other-chat')).result.isError, true);
+    assert.equal(w.writes.length, 1);
+    assert.deepEqual(payload(await call(base, 'profile_confirm_removal', { approvalId: removal.approvalId }, 'tok-chat')), { unpublished: true });
+    assert.equal(w.writes[1].body.swapRecord, published.cid);
+    assert.equal(w.index.has(alice), false);
   });
 });
 

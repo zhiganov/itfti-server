@@ -39,7 +39,7 @@ export function createApp(deps = {}) {
       tools ||= [
         ...buildReadTools({ identity: deps.identity, profileIndex: deps.profileIndex, suppressed: deps.suppressed }),
         ...buildAccountTools({ identity: deps.identity, auth: deps.auth, profileIndex: deps.profileIndex, pending, publicBaseUrl, logger }),
-        ...buildProjectTools({ projects, pending, publicBaseUrl, waitTimeoutMs: deps.projectWaitTimeoutMs }),
+        ...buildProjectTools({ auth: deps.auth, projects, pending, publicBaseUrl, waitTimeoutMs: deps.projectWaitTimeoutMs }),
       ];
     }
     app.use(createMcpRouter({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, publicBaseUrl, logger, tools, suppressed: deps.suppressed, rateLimits: deps.rateLimits }));

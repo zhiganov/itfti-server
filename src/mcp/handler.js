@@ -12,7 +12,7 @@ const BODY_LIMIT = '64kb';
 const WINDOW_MS = 60 * 1000;
 const ANONYMOUS_PER_WINDOW = 60;
 const AUTHENTICATED_PER_WINDOW = 240;
-const PROFILE_UPDATE_INSTRUCTIONS = 'Before publishing a profile update, show the person the signed-in handle and exact field-level diff from profile_prepare_update. If the diff is empty, there is nothing to publish. Wait for the person to explicitly approve that draft. If it has an updateId, then call profile_publish_update. If the draft expires or the profile changes, show a fresh diff and ask again.';
+const APPROVAL_INSTRUCTIONS = 'Show the signed-in account and exact field-level diff, project draft, or removal list. Wait for the person to explicitly approve that draft before using its updateId with profile_publish_update or its approvalId with profile_confirm_removal or project_confirm. If the preview is unchanged, there is nothing to publish. If it has a confirmUrl, the person approves in their browser. If a draft expires or the record changes, prepare a fresh preview and ask again.';
 
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
@@ -133,7 +133,7 @@ export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, l
           protocolVersion: PROTOCOL_VERSION,
           capabilities: { tools: {} },
           serverInfo: { name: SERVER_NAME, version: '1.0.0' },
-          ...(byName.has('profile_publish_update') && { instructions: PROFILE_UPDATE_INSTRUCTIONS }),
+          ...(byName.has('profile_publish_update') && { instructions: APPROVAL_INSTRUCTIONS }),
         }));
       case 'ping':
         return res.json(ok(id, {}));

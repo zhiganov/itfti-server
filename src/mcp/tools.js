@@ -9,6 +9,7 @@ import { createPending } from '../confirm/pending.js';
 import { createApi, ProfileError } from '../rules/api.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { suppressedDids } from '../rules/moderation.js';
+import { guardedSession } from '../auth/guarded-session.js';
 
 export class ToolError extends Error {}
 
@@ -104,7 +105,8 @@ const recordProblem = (err) => new ToolError(err instanceof Error && err.message
 const publicProfileUrl = (did) => `https://app.itfti.org/profile/${encodeURIComponent(did)}`;
 const staleUpdate = 'Your profile changed since you reviewed it. Prepare a fresh draft and ask the person to approve the new changes.';
 const checkProfile = 'The save could not be verified. Read the public profile before preparing another update.';
-const noPublishingPermission = 'This connection cannot publish from chat. At sign-in, choose Allow updates in this connection, or use browser confirmation.';
+const noPublishingPermission = 'This connection cannot publish from chat. Allow text publishing when you sign in, or use browser confirmation.';
+export const textApprovalId = { type: 'string', minLength: 43, maxLength: 43, description: 'The one-use approvalId returned with the exact text change.' };
 
 export function buildAccountTools({ identity, auth, profileIndex, pending, publicBaseUrl, logger = console }) {
   const confirmUrl = (id) => `${publicBaseUrl}/confirm/${id}`;
@@ -118,6 +120,67 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
     }
     return value;
   };
+  const stage = (ctx, action, candidate, expectedCid) => updates.create({
+    did: ctx.did, action, candidate, expectedCid,
+    binding: { clientId: ctx.clientId, grant: ctx.profileUpdateGrant },
+  });
+  const canPublish = (ctx, action, expectedCid) => action === 'publish' && expectedCid !== null
+    ? auth.canPublishProfileUpdate?.(ctx) : auth.canPublishText?.(ctx);
+  const profileTarget = async (did, current) => {
+    const account = current ?? await identity.readIdentity?.(did)?.catch(() => null);
+    return { did, handle: account?.handle ?? did, url: publicProfileUrl(did) };
+  };
+  async function applyReviewed(id, action, ctx) {
+    if (!auth.canPublishProfileUpdate?.(ctx) && !auth.canPublishText?.(ctx)) {
+      throw new ToolError(noPublishingPermission);
+    }
+    const draft = updates.peek(id);
+    if (!draft || draft.action !== action || draft.did !== ctx.did ||
+        draft.binding.clientId !== ctx.clientId || draft.binding.grant !== ctx.profileUpdateGrant) {
+      throw new ToolError('The reviewed change is unavailable for this connection. Prepare it and ask the person to approve it again.');
+    }
+    const canWrite = () => canPublish(ctx, action, draft.expectedCid);
+    if (!canWrite()) throw new ToolError(noPublishingPermission);
+    updates.take(id);
+
+    const { did } = ctx;
+    let current;
+    try {
+      current = await identity.readProfile(did);
+    } catch {
+      throw new ToolError('Could not check the current profile. Prepare the change again once the profile is available.');
+    }
+    if ((current?.cid ?? null) !== draft.expectedCid) throw new ToolError(staleUpdate);
+    const session = await auth.restoreSession(did);
+    if (session?.sub !== did) throw new ToolError('Sign in to this account again, then prepare and review the change.');
+    if (!canWrite()) throw new ToolError(noPublishingPermission);
+
+    const writer = guardedSession(session, canWrite);
+    let written;
+    let readBack;
+    try {
+      if (action === 'publish') written = await api.publish(writer, draft.candidate, draft.expectedCid);
+      else await api.unpublish(writer, draft.expectedCid);
+      readBack = await identity.readProfile(did);
+    } catch (err) {
+      if (err instanceof ProfileError && err.message.startsWith('This profile changed elsewhere')) {
+        throw new ToolError(staleUpdate);
+      }
+      throw new ToolError(checkProfile);
+    }
+    if (action === 'unpublish') {
+      if (readBack) throw new ToolError(checkProfile);
+      profileIndex.remove(did);
+      logger.info(`Profile removed in client for ${did}`);
+      return { unpublished: true };
+    }
+    if (!readBack || readBack.cid !== written.cid || !recordsEqual(readBack.record, draft.candidate)) {
+      throw new ToolError(checkProfile);
+    }
+    profileIndex.upsert({ did, handle: readBack.handle, record: readBack.record, cid: readBack.cid });
+    logger.info(`Profile published in client for ${did}`);
+    return { published: true, profileUrl: publicProfileUrl(did), cid: readBack.cid };
+  }
 
   return [
     {
@@ -156,22 +219,16 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         }
         const diff = diffRecords(current?.record ?? null, candidate);
         const expectedCid = current?.cid ?? null;
-        const profile = { did: ctx.did, handle: current?.handle ?? ctx.did, url: publicProfileUrl(ctx.did) };
+        const profile = await profileTarget(ctx.did, current);
         const prepared = { profile, candidate, diff, expectedCid };
-        if (!expectedCid || !diff.length || !auth.canPublishProfileUpdate?.(ctx)) return prepared;
-        const update = updates.create({
-          did: ctx.did,
-          action: 'publish',
-          candidate,
-          expectedCid,
-          binding: { clientId: ctx.clientId, grant: ctx.profileUpdateGrant },
-        });
+        if (!diff.length || !canPublish(ctx, 'publish', expectedCid)) return prepared;
+        const update = stage(ctx, 'publish', candidate, expectedCid);
         return { ...prepared, updateId: update.id, expiresAt: update.expiresAt };
       },
     },
     {
       name: 'profile_publish_update',
-      description: 'Publish the exact reviewed update to an existing public profile. A publishing grant is required. Call only after the person has seen the account and diff and explicitly approved this update in chat. On a stale or expired draft, prepare it again and get fresh approval.',
+      description: 'Publish the exact reviewed profile creation or edit. A publishing grant is required. Call only after the person has seen the account and diff and explicitly approved the change in chat. On a stale or expired draft, prepare it again and get fresh approval.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -181,44 +238,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
       requiresAuth: true,
-      async handler({ updateId }, ctx) {
-        if (!auth.canPublishProfileUpdate?.(ctx)) throw new ToolError(noPublishingPermission);
-        const update = updates.peek(updateId);
-        if (!update || update.did !== ctx.did || update.binding.clientId !== ctx.clientId || update.binding.grant !== ctx.profileUpdateGrant) {
-          throw new ToolError('The reviewed update is unavailable for this connection. Prepare the update and ask the person to approve it again.');
-        }
-        updates.take(updateId);
-        const { did } = ctx;
-        let current;
-        try {
-          current = await identity.readProfile(did);
-        } catch {
-          throw new ToolError('Could not check the current profile. Prepare the update again once the profile is available.');
-        }
-        if (current?.cid !== update.expectedCid) throw new ToolError(staleUpdate);
-
-        const session = await auth.restoreSession(did);
-        if (session?.sub !== did) throw new ToolError('Sign in to this account again, then prepare and review the update.');
-        if (!auth.canPublishProfileUpdate(ctx)) throw new ToolError(noPublishingPermission);
-
-        let written;
-        let readBack;
-        try {
-          written = await api.publish(session, update.candidate, update.expectedCid);
-          readBack = await identity.readProfile(did);
-        } catch (err) {
-          if (err instanceof ProfileError && err.message.startsWith('This profile changed elsewhere')) {
-            throw new ToolError(staleUpdate);
-          }
-          throw new ToolError(checkProfile);
-        }
-        if (!readBack || readBack.cid !== written.cid || !recordsEqual(readBack.record, update.candidate)) {
-          throw new ToolError(checkProfile);
-        }
-        profileIndex.upsert({ did, handle: readBack.handle, record: readBack.record, cid: readBack.cid });
-        logger.info(`Profile update published in client for ${did}`);
-        return { published: true, profileUrl: publicProfileUrl(did), cid: readBack.cid };
-      },
+      handler: ({ updateId }, ctx) => applyReviewed(updateId, 'publish', ctx),
     },
     {
       name: 'profile_publish',
@@ -248,7 +268,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
     },
     {
       name: 'profile_unpublish',
-      description: 'Ask to remove the published profile. Returns a confirmUrl the person must open and approve in their browser. This tool never writes to their account.',
+      description: 'Prepare removal of the published profile without writing. If an approvalId is returned, show the exact profile and ask for explicit approval in chat before calling profile_confirm_removal. Otherwise the person approves via confirmUrl in their browser.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -259,10 +279,25 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
       annotations: { readOnlyHint: false, destructiveHint: true },
       requiresAuth: true,
       async handler({ expectedCid }, ctx) {
-        const { id, expiresAt } = pending.create({ did: ctx.did, action: 'unpublish', candidate: null, expectedCid: checkCid(expectedCid) });
+        const cid = checkCid(expectedCid);
+        if (auth.canPublishText?.(ctx)) {
+          const current = await identity.readProfile(ctx.did);
+          if (!current || current.cid !== cid) throw new ToolError(staleUpdate);
+          const { id, expiresAt } = stage(ctx, 'unpublish', null, cid);
+          return { profile: await profileTarget(ctx.did, current), diff: diffRecords(current.record, null), expectedCid: cid, approvalId: id, expiresAt };
+        }
+        const { id, expiresAt } = pending.create({ did: ctx.did, action: 'unpublish', candidate: null, expectedCid: cid });
         logger.info(`Pending unpublish created for ${ctx.did}`);
         return { confirmUrl: confirmUrl(id), expiresAt };
       },
+    },
+    {
+      name: 'profile_confirm_removal',
+      description: 'Remove the exact reviewed profile prepared by profile_unpublish. Call only after the person has seen the account and removal preview and explicitly approved it in chat.',
+      inputSchema: { type: 'object', properties: { approvalId: textApprovalId }, required: ['approvalId'] },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      requiresAuth: true,
+      handler: ({ approvalId }, ctx) => applyReviewed(approvalId, 'unpublish', ctx),
     },
     {
       name: 'profile_revoke_publishing',
