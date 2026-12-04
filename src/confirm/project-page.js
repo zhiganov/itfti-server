@@ -38,6 +38,7 @@ pre{background:#f5f5f4;padding:12px;border-radius:4px;white-space:pre-wrap;overf
 .multiline{white-space:pre-wrap}
 .account{margin-bottom:.5rem}.account small{display:block;margin-top:.3rem;font-size:.875rem}
 .expiry{font-size:.9375rem}.project-name{font-size:1.75rem;margin-bottom:.65rem}
+.project-disclosure{border-bottom:1px solid #d6d3d1;margin-bottom:1rem}
 .project-summary{font-size:1.125rem;line-height:1.5}
 .areas{display:flex;flex-wrap:wrap;gap:.4rem 1rem;list-style:none;padding:0}
 .areas li+li{margin-top:0}.areas li{background:#f5f5f4;padding:.3rem .55rem;border-radius:4px}
@@ -68,13 +69,14 @@ ${SOURCE_FOOTER}
 </html>`;
 }
 
-function theoryPreview(theory) {
+function theoryPreview(theory, holder) {
   const lines = tocToText(theory);
   const linkList = lines
     ? `<ul>${lines.split('\n').map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
     : '<p>No links between steps were provided.</p>';
   const uncertainty = escapeHtml(theory.uncertainty || 'None stated.');
-  return `<h2>Theory of change</h2>
+  const title = holder ? `Outside reading by ${holder.name}` : 'Theory of change';
+  return `<h2>${escapeHtml(title)}</h2>
 <h3>${escapeHtml(theory.title)}</h3>
 ${linkList}
 <p class="multiline"><strong>Uncertainty:</strong> ${uncertainty}</p>
@@ -106,6 +108,15 @@ function userLink(url, label) {
   }
 }
 
+function unclaimedNotice(project, holder, hasTheory) {
+  if (!holder) return '';
+  const attribution = `${project.name} hasn't claimed it${hasTheory ? " and didn't write the theory of change below" : ''}.`;
+  return `<aside class="project-disclosure" aria-label="Unclaimed project">
+<p><strong>${escapeHtml(holder.name)}</strong> made this page. ${escapeHtml(attribution)}</p>
+<p>If you run ${escapeHtml(project.name)}, you can claim this page or ask for it to be removed: ${userLink(holder.url, 'Contact the page holder on Bluesky')}</p>
+</aside>`;
+}
+
 function reportsPreview(reports) {
   return `<ul class="reports">${reports.map((report) => {
     const flagged = flaggedState(report.state);
@@ -121,7 +132,7 @@ ${flagged ? '' : status}
 }
 
 const fieldLabels = {
-  name: 'Project name', summary: 'Summary', areas: 'Areas of impact', status: 'Status',
+  name: 'Project name', summary: 'Summary', areas: 'Areas of impact', status: 'Status', unclaimed: 'Unclaimed page',
   links: 'Project links', reports: 'Reports & learning', supportProfile: 'How to support this project',
   label: 'Label', url: 'URL', id: 'Report ID', title: 'Title', revision: 'Revision',
   provenance: 'Report basis', state: 'State', period: 'Period', published: 'Published',
@@ -130,6 +141,7 @@ const fieldLabels = {
 const fieldLabel = (field) => Object.hasOwn(fieldLabels, field) ? fieldLabels[field] : field.replace(/([a-z])([A-Z])/g, '$1 $2');
 
 function plainValue(value, field) {
+  if (field === 'unclaimed') return value === true ? '<p>Unclaimed</p>' : '<p>Run by this account</p>';
   if (value == null || (Array.isArray(value) && !value.length)) return '<p>Not set.</p>';
   if (Array.isArray(value)) {
     return `<ul>${value.map((entry) => `<li>${typeof entry === 'object' && entry !== null ? plainValue(entry) : escapeHtml(entry)}</li>`).join('')}</ul>`;
@@ -140,10 +152,11 @@ function plainValue(value, field) {
   return `<p class="multiline">${escapeHtml(value)}</p>`;
 }
 
-function projectPreview(project) {
+function projectPreview(project, holder, hasTheory) {
   if (!project) return '';
   return `<section aria-label="Project preview">
 <h2 class="project-name">${escapeHtml(project.name)}</h2>
+${unclaimedNotice(project, holder, hasTheory)}
 ${project.summary ? `<p class="project-summary multiline">${escapeHtml(project.summary)}</p>` : ''}
 ${project.areas?.length ? `<h3>Areas of impact</h3><ul class="areas">${project.areas.map((area) => `<li>${escapeHtml(area)}</li>`).join('')}</ul>` : ''}
 ${project.status ? `<p><strong>Status:</strong> ${escapeHtml(project.status)}</p>` : ''}
@@ -153,14 +166,14 @@ ${project.supportProfile ? `<h3>Support</h3><p>${userLink(project.supportProfile
 </section>`;
 }
 
-function publicationPreview(candidate) {
+function publicationPreview(candidate, holder) {
   const { project, current, theory, diff } = candidate;
   const changes = current && project ? `<section aria-label="Project changes"><h2>What changes</h2>
 ${diff.map(({ field, before, after }) =>
     `<h3>${escapeHtml(fieldLabel(field))}</h3><div class="change-values"><div><h4>Before</h4>${plainValue(before, field)}</div><div><h4>After</h4>${plainValue(after, field)}</div></div>`).join('\n') || '<p>No project field changes.</p>'}
 </section>` : '';
   const unchanged = !project ? '<p>This adds a new theory of change to the project. The project record will stay as it is.</p>' : '';
-  return `${projectPreview(project || current)}\n${unchanged}\n${changes}\n${theory ? theoryPreview(theory) : ''}`;
+  return `${projectPreview(project || current, holder, !!theory)}\n${unchanged}\n${changes}\n${theory ? theoryPreview(theory, holder) : ''}`;
 }
 
 function theoryRemoval({ record: value }) {
@@ -171,12 +184,12 @@ ${value.uncertainty ? `<p><strong>Uncertainty:</strong> ${escapeHtml(value.uncer
 <p>Support labels are judgements with reasons, not measurements.</p></li>`;
 }
 
-function removalPreview(action, candidate) {
+function removalPreview(action, candidate, holder) {
   const { current, theories } = candidate;
   const deletingProject = action === 'project_unpublish';
   const project = deletingProject
-    ? `<h2>Project to remove</h2>${projectPreview(current)}`
-    : '<p>This does not remove the project record.</p>';
+    ? `<h2>Project to remove</h2>${projectPreview(current, holder, theories.length > 0)}`
+    : `${unclaimedNotice(current, holder, theories.length > 0)}<p>This does not remove the project record.</p>`;
   const theoryRecords = theories.length
     ? `<h2>Theories of change to remove</h2><ul>${theories.map(theoryRemoval).join('\n')}</ul>`
     : '<p>No theory of change records will be removed.</p>';
@@ -205,19 +218,29 @@ ${record({ action, currentCid, expiresAt, candidate })}
 </details>`;
 }
 
-export function projectConfirmPage({ id, action, handle, did, pds, currentCid, candidate, expiresAt, now = Date.now() }) {
+export function projectConfirmPage({ id, action, handle, displayName, did, pds, currentCid, candidate, expiresAt, now = Date.now() }) {
+  const project = candidate.project ?? candidate.current;
+  const actor = handle && handle !== 'handle.invalid' ? handle : did;
+  const holder = project?.unclaimed === true ? {
+    name: displayName?.trim() || (actor === did ? did : `@${actor}`),
+    url: `https://bsky.app/profile/${encodeURIComponent(actor)}`,
+  } : null;
   let [title, approve] = actions[action];
   if (action === 'project_publish') {
     if (!candidate.project) [title, approve] = actions.theory_retry;
     else if (candidate.current) [title, approve] = ['Publish changes to your ItFtI project', 'Publish changes'];
+  }
+  if (holder && (action === 'project_publish' || action === 'theory_retry')) {
+    title = !candidate.project ? 'Publish an outside reading'
+      : candidate.current ? 'Publish changes to an unclaimed project page' : 'Publish an unclaimed project page';
   }
   const account = `<p class="account">Account: <strong>${escapeHtml(handle || did)}</strong>
 <small>${escapeHtml(did)}</small></p>
 <p class="expiry">${escapeHtml(expiryText(expiresAt, now))}</p>
 ${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
   const preview = action === 'project_unpublish' || action === 'theory_unpublish'
-    ? removalPreview(action, candidate)
-    : publicationPreview(candidate);
+    ? removalPreview(action, candidate, holder)
+    : publicationPreview(candidate, holder);
   return shell(title, `${account}
 ${preview}
 <form method="POST" action="/confirm/${escapeHtml(encodeURIComponent(id))}">

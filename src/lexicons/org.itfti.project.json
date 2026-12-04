@@ -42,6 +42,10 @@
             "maxLength": 32,
             "knownValues": ["active", "paused", "ended"]
           },
+          "unclaimed": {
+            "type": "boolean",
+            "description": "True if the account holding this record does not run the project. If false or omitted, the holder runs it."
+          },
           "contributors": {
             "type": "array",
             "maxLength": 50,

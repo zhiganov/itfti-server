@@ -2,9 +2,9 @@ import { TID } from '@atproto/common-web';
 import { validateCidString } from '@atproto/lex-data';
 import { isValidNsid, isValidTid } from '@atproto/syntax';
 import { APPVIEW, COLLECTION, RECORD_KEY } from './config.js';
-import { httpsUrl, validDid, recordUri, validateRecord } from './profile.js';
+import { httpsUrl, normaliseArea, validDid, recordUri, validateRecord } from './profile.js';
 import { boundedFetch } from './transport.js';
-import { InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
+import { allowsTheoryView, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
   constructor(message, { mustReload = false } = {}) {
@@ -30,6 +30,7 @@ export class ProjectPermissionError extends ProjectWriteError {
 
 const repoActions = ['create', 'update', 'delete'];
 const validCid = (cid) => typeof cid === 'string' && validateCidString(cid);
+const PROFILE_INDEX = 'https://mcp.itfti.org';
 
 export function newProjectKey() {
   return TID.nextStr();
@@ -82,6 +83,27 @@ export function createApi(fetcher = boundedFetch) {
     let data;
     try { data = await response.json(); } catch { throw new Error('The account server returned unreadable data. Try loading again.'); }
     return { response, data };
+  }
+
+  async function listAreas() {
+    const { response, data } = await read(`${PROFILE_INDEX}/api/areas`);
+    if (!response.ok || !Array.isArray(data?.areas)) throw new Error('Area suggestions are unavailable.');
+    const tags = data.areas.map(entry => typeof entry?.area === 'string' ? normaliseArea(entry.area) : '');
+    return [...new Set(tags.filter(Boolean))];
+  }
+
+  async function profilesByArea(input, cursor = null) {
+    const area = normaliseArea(input);
+    // The index ignores an empty filter and would return unrelated profiles.
+    if (!area) throw new Error('Choose an area of impact.');
+    const query = new URLSearchParams({ area, limit: '12' });
+    if (cursor) query.set('cursor', cursor);
+    const { response, data } = await read(`${PROFILE_INDEX}/api/profiles?${query}`);
+    if (!response.ok || !Array.isArray(data?.profiles) ||
+      !(data.cursor === null || (typeof data.cursor === 'string' && data.cursor))) {
+      throw new Error('The profile index is unavailable.');
+    }
+    return { profiles: data.profiles, cursor: data.cursor };
   }
 
   async function resolveDid(input) {
@@ -237,9 +259,21 @@ export function createApi(fetcher = boundedFetch) {
       validateProjectRecord(collection, record);
       if (!creating && !record.updatedAt) throw new InvalidProjectRecord('An edit needs an updatedAt timestamp.');
       if (collection === THEORY) {
-        if (record.view !== 'stated') throw new InvalidProjectRecord('Only stated theories can be published here.');
-        if (recordRef(record.project.uri, PROJECT)?.actor !== repo) {
+        const ref = recordRef(record.project.uri, PROJECT);
+        if (ref?.actor !== repo) {
           throw new InvalidProjectRecord('A theory must point to a project in your account.');
+        }
+        let project;
+        if (record.view === 'inferred') {
+          const source = await readProjectRecord(repo, PROJECT, ref.key);
+          if (source?.cid !== record.project.cid) {
+            throw new ProjectWriteError('The project changed in your account. Reload it before publishing a theory.', { mustReload: true });
+          }
+          project = validateProjectRecord(PROJECT, source.record);
+          if (project.movedTo) throw new InvalidProjectRecord('This project moved. Publish theories from the account that holds its new record.');
+        }
+        if (!allowsTheoryView(record.view, project)) {
+          throw new InvalidProjectRecord('Only stated theories can be published here unless the project is unclaimed.');
         }
       }
     }
@@ -277,6 +311,7 @@ export function createApi(fetcher = boundedFetch) {
 
   return {
     resolveDid, readRecord, readIdentity, publish, unpublish,
+    listAreas, profilesByArea,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),
     readTheory: (did, key) => readProjectRecord(did, THEORY, key),
     listProjects: (did) => listProjectRecords(did, PROJECT),

@@ -10,6 +10,10 @@ export const PROJECT = project.id;
 export const THEORY = theory.id;
 const lexicons = new Lexicons([project, theory, definitions, strongRef]);
 
+export function allowsTheoryView(view, project) {
+  return view === 'stated' || (view === 'inferred' && project?.unclaimed === true);
+}
+
 export const validRkey = (key) => typeof key === 'string' &&
   /^[a-zA-Z0-9.~_:-]{1,512}$/.test(key) && key !== '.' && key !== '..';
 

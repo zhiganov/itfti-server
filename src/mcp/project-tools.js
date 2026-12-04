@@ -19,6 +19,7 @@ export function buildProjectTools({ projects, pending, publicBaseUrl, waitTimeou
     return {
       account, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt,
       project: prepared.candidate.project,
+      unclaimed: (prepared.candidate.project ?? prepared.candidate.current)?.unclaimed === true,
       diff: prepared.candidate.diff,
       theoryText: prepared.candidate.theory ? projects.theoryText(prepared.candidate.theory) : null,
       theory: prepared.candidate.theory,
@@ -34,16 +35,16 @@ export function buildProjectTools({ projects, pending, publicBaseUrl, waitTimeou
     catch (error) { throw new ToolError(error instanceof Error ? error.message : 'The request could not be prepared.'); }
   };
   return [
-    tool('project_list', 'List your own projects and their stated theory-of-change versions, read directly from your account server.', {}, [],
+    tool('project_list', 'List projects held in your account and their theory versions, including inferred theories for unclaimed projects. Returns keys and current CIDs.', {}, [],
       safe((args, ctx) => projects.list(ctx.did)), true),
     tool('project_publish', `Prepare a project draft and return its preview, pendingId and confirmUrl. ${browserRule}`, {
-      draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a stated theoryOfChange, or both. An optional projectUri must belong to this account.' },
+      draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a theoryOfChange, or both. An inferred theory requires an unclaimed project held in this account. An optional projectUri must belong to this account.' },
     }, ['draft'], safe(async ({ draft }, ctx) => prepare(ctx, 'project_publish', await projects.preparePublish(ctx.did, draft)))),
-    tool('project_unpublish', `Prepare removal of your project and optionally its stated theories. ${browserRule}`, {
-      key, expectedCid, includeTheories: { type: 'boolean', description: 'Also remove the stated theory versions in this account. Other people’s readings stay untouched.' },
+    tool('project_unpublish', `Prepare removal of a project held in your account and optionally its theory versions. ${browserRule}`, {
+      key, expectedCid, includeTheories: { type: 'boolean', description: 'Also remove the listed theory versions in this account, including inferred versions for an unclaimed project. Other people’s readings stay untouched.' },
     }, ['key', 'expectedCid', 'includeTheories'], safe(async ({ key, expectedCid, includeTheories }, ctx) =>
       prepare(ctx, 'project_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, includeTheories)))),
-    tool('theory_unpublish', `Prepare removal of your stated theory for a project in your account. Readings stay unchanged. ${browserRule}`, {
+    tool('theory_unpublish', `Prepare removal of a theory for a project in your account. Inferred theories can be removed for unclaimed projects. Other people’s readings stay untouched. ${browserRule}`, {
       key, expectedCid,
     }, ['key', 'expectedCid'], safe(async ({ key, expectedCid }, ctx) =>
       prepare(ctx, 'theory_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, false, true)))),
