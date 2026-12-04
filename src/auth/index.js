@@ -329,7 +329,10 @@ export async function createAuth({
       res.redirect(url.toString());
     } catch (err) {
       logger.warn(`Sign-in could not start (${err.name || 'error'})`);
-      res.status(400).json({ error: 'sign_in_failed' });
+      return sendHandlePage(res.status(400), {
+        returnPath, handle: req.query.handle,
+        error: 'Couldn’t start Bluesky sign-in. Check your handle and try again.',
+      });
     }
   });
 
