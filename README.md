@@ -131,7 +131,7 @@ The hosted service is `itfti-server` in the `production` environment of Railway 
 
 Cloudflare has a DNS-only CNAME from `mcp.itfti.org` to `nwgxy4n0.up.railway.app`, with Auto TTL. Railway also requires a TXT ownership record at `_railway-verify.mcp.itfti.org`. Use the verification value Railway supplies for the domain. Both records are needed before Railway can finish domain verification and issue its certificate.
 
-Pushes to this repository's `main` trigger CI. Railway auto-deploy was verified **disabled** on 2 December 2026, so a push alone does not deploy the service. The protocol migration was deployed by explicitly selecting its merged Git commit. Keep the volume and existing secrets when deploying; generating new keys is not part of an ordinary deployment.
+Pushes to this repository's `main` trigger CI, and Railway deploys every push to `main`. (Auto-deploy was off on 2 December 2026 and has been on since at least 3 December; each deploy appears under the repository's GitHub deployments.) Keep the volume and existing secrets when deploying; generating new keys is not part of an ordinary deployment.
 
 The Cloudflare record for `mcp.itfti.org` must be DNS-only (grey cloud), not proxied. The server counts requests per client address and trusts exactly one proxy in front of it (`trust proxy` is `1`: Railway's). If Cloudflare also sat in front, the address the server sees would be a Cloudflare address shared by many people, and the rate limits would apply to all of them together. If the record is ever proxied, change `trust proxy` in `src/index.js` first.
 
