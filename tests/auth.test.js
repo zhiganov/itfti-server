@@ -567,6 +567,50 @@ test('safeReturnPath accepts only same-site paths', () => {
   assert.equal(safeReturnPath(['/a']), null);
 });
 
+test('a failed browser sign-in start keeps the typed handle and return path for retry', async () => {
+  const fake = fakeAtprotoClient();
+  const authorize = fake.authorize;
+  const attempts = [];
+  fake.authorize = async (handle, options) => {
+    attempts.push(handle);
+    if (handle !== 'someone.example.test') throw new Error('private upstream diagnostic');
+    return authorize(handle, options);
+  };
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const returnPath = '/confirm/pending?note="><img src=x>&x=1';
+    const submit = (handle) => fetch(`${t.url}/auth/login?${new URLSearchParams({ handle, return: returnPath })}`, { redirect: 'manual' });
+    for (const typed of ['mistyped.example.test', '  @mistyped&"<example>.test  ']) {
+      const failed = await submit(typed);
+      assert.equal(failed.status, 400);
+      assert.match(failed.headers.get('content-type'), /^text\/html/);
+      const html = await failed.text();
+      assert.match(html, /id="handle-error" role="alert">Couldn’t start Bluesky sign-in\. Check your handle and try again\./);
+      assert.match(html, /aria-describedby="handle-error bluesky-handle-example"/);
+      assert.match(html, /<form method="GET" action="\/auth\/login">/);
+      assert.ok(html.includes(`name="return" value="${escapeHtml(returnPath)}"`));
+      assert.ok(html.includes(`value="${escapeHtml(typed)}"`));
+      assert.match(html, /src="\/assets\/itfti-sign-in\/handle-autocomplete\.js"/);
+      assert.doesNotMatch(html, /private upstream diagnostic|sign_in_failed|<img src=x>|<example>/);
+      assert.doesNotMatch(failed.headers.get('content-security-policy'), /form-action/);
+      assert.equal(failed.headers.get('cache-control'), 'no-store');
+      assert.equal(failed.headers.get('set-cookie'), null);
+    }
+    assert.deepEqual(attempts, ['mistyped.example.test', 'mistyped&"<example>.test']);
+
+    const retried = await submit('someone.example.test');
+    assert.equal(retried.status, 302);
+    fake.callbackResult = { session: { did: USER }, state: fake.calls.authorize.at(-1).state };
+    const callback = await fetch(`${t.url}/auth/callback?code=x&state=y&iss=z`, {
+      redirect: 'manual', headers: { cookie: retried.headers.get('set-cookie').split(';')[0] },
+    });
+    assert.equal(callback.status, 302);
+    assert.equal(callback.headers.get('location'), encodeURI(returnPath));
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('browser sign-in sets a hardened cookie and getBrowserSession reads it', async () => {
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
