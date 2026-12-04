@@ -18,13 +18,14 @@ function clampLimit(value) {
 }
 
 const sortKey = (e) => e.record?.updatedAt || e.record?.createdAt || '';
-const publicView = ({ did, handle, record, cid }) => ({ did, handle, record, cid });
+// Entries saved before display names were indexed have none until the next re-read.
+const publicView = ({ did, handle, displayName, record, cid }) => ({ did, handle, displayName: displayName ?? '', record, cid });
 
 // Holds the public index of org.itfti.profile records. A DID in `suppressed` is
 // never stored, found or served: the check runs on every read, so adding a DID
 // hides it at once.
 export function createProfileIndex({ store, suppressed = suppressedDids } = {}) {
-  const profiles = new Map(); // did -> { did, handle, record, cid, indexedAt }
+  const profiles = new Map(); // did -> { did, handle, displayName, record, cid, indexedAt }
   store?.register('profiles', profiles);
   const dirty = () => store?.markDirty('profiles');
   // Every mutation (even removing an absent DID) stamps the DID with a rising
@@ -33,13 +34,13 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
   let stamp = 0;
   const touch = (did) => touched.set(did, ++stamp);
 
-  function upsert({ did, handle, record, cid }) {
+  function upsert({ did, handle, displayName = '', record, cid }) {
     touch(did);
     if (suppressed.has(did)) {
       remove(did);
       return false;
     }
-    profiles.set(did, { did, handle, record, cid, indexedAt: new Date().toISOString() });
+    profiles.set(did, { did, handle, displayName, record, cid, indexedAt: new Date().toISOString() });
     dirty();
     return true;
   }
@@ -64,7 +65,7 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
     const matches = [...profiles.values()].filter((e) => {
       if (suppressed.has(e.did)) return false;
       if (!needle) return true;
-      const haystack = [e.handle, e.record?.summary, ...(e.record?.areas || [])];
+      const haystack = [e.handle, e.displayName, e.record?.summary, ...(e.record?.areas || [])];
       return haystack.some((s) => typeof s === 'string' && s.toLowerCase().includes(needle));
     });
     matches.sort((a, b) => {

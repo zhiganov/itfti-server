@@ -27,7 +27,7 @@ test('GET /api/profiles lists profiles with CORS open', async () => {
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
     const body = await res.json();
     assert.deepEqual(body.profiles.map((p) => p.did), [did('a'), did('b')]);
-    assert.deepEqual(Object.keys(body.profiles[0]).sort(), ['cid', 'did', 'handle', 'record']);
+    assert.deepEqual(Object.keys(body.profiles[0]).sort(), ['cid', 'did', 'displayName', 'handle', 'record']);
     assert.equal(body.cursor, null);
   });
 });
@@ -68,7 +68,7 @@ test('GET /api/profiles/:did returns one profile with CORS open', async () => {
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
     const body = await res.json();
-    assert.deepEqual(Object.keys(body).sort(), ['cid', 'did', 'handle', 'record']);
+    assert.deepEqual(Object.keys(body).sort(), ['cid', 'did', 'displayName', 'handle', 'record']);
     assert.equal(body.handle, 'alice.example.test');
   });
 });

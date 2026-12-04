@@ -23,10 +23,10 @@ export function fakeStore() {
   };
 }
 
-export function entry(letter, { handle, summary = 'Fictional repair work.', areas = [], createdAt = '2026-01-01T00:00:00Z', updatedAt } = {}) {
+export function entry(letter, { handle, displayName = '', summary = 'Fictional repair work.', areas = [], createdAt = '2026-01-01T00:00:00Z', updatedAt } = {}) {
   const record = { $type: 'org.itfti.profile', summary, createdAt, areas };
   if (updatedAt) record.updatedAt = updatedAt;
-  return { did: did(letter), handle: handle || `${letter}.example.test`, record, cid: `cid-${letter}` };
+  return { did: did(letter), handle: handle || `${letter}.example.test`, displayName, record, cid: `cid-${letter}` };
 }
 
 // Ports that fetch (undici) refuses with "bad port", from the WHATWG Fetch standard's blocked list.

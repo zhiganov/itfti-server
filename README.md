@@ -36,8 +36,8 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 
 | Tool | Needs sign-in | What it does |
 | --- | --- | --- |
-| `profile_get` | No | Reads one published profile by Bluesky handle or DID. |
-| `profile_search` | No | Searches the public index by text. |
+| `profile_get` | No | Reads one published profile by Bluesky handle or DID, with the person's Bluesky display name. |
+| `profile_search` | No | Searches the public index by text, including display names. |
 | `profile_prepare_update` | Yes | Builds a candidate record and returns the signed-in profile, exact diff and current `expectedCid`. With a publishing grant and an existing record, a changed draft also gets a one-use `updateId`. Does not write to the account. |
 | `profile_publish_update` | Yes, plus a publishing grant | Publishes the exact reviewed `updateId`. Returns a public profile link after reading the write back. |
 | `profile_publish` | Yes | Stores a pending action for a prepared candidate and returns a `confirmUrl`. The person must confirm before anything is written to their account. |
@@ -154,7 +154,7 @@ Everything is in `DATA_DIR`. Changes are written about every 30 seconds and when
 
 | File | Holds | Encrypted |
 | --- | --- | --- |
-| `profiles.json` | The public index: handle, record and CID for each published profile. | No |
+| `profiles.json` | The public index: handle, display name, record and CID for each published profile. | No |
 | `jetstream.json` | Where to resume the Jetstream stream. | No |
 | `atproto-sessions.enc` | The sign-in session for each person's Bluesky account, as the OAuth library keeps it. | Yes |
 | `atproto-states.enc` | Sign-ins that have started and not finished. | Yes |
