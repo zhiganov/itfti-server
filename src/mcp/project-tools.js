@@ -5,7 +5,7 @@ import { hasProjectScope } from '../rules/api.js';
 const pendingId = { type: 'string', minLength: 43, maxLength: 43, description: 'The pendingId returned by a project or theory confirmation tool.' };
 const expectedCid = { type: 'string', minLength: 1, maxLength: 200, description: 'The current record CID.' };
 const key = { type: 'string', minLength: 1, maxLength: 512, description: 'The record key in the signed-in account.' };
-const approvalRule = 'This tool never writes. Show the account and exact preview. If it returns approvalId, get explicit approval in chat before calling project_confirm. If it returns confirmUrl, the person approves in their browser.';
+const approvalRule = 'This tool never writes. Show the account and exact preview. If it returns approvalId, get explicit approval in chat before calling project_confirm. If it returns confirmUrl, the person must approve in their browser.';
 const tool = (name, description, properties, required, handler, readOnlyHint = false) => ({
   name, description, inputSchema: { type: 'object', properties, required },
   annotations: { readOnlyHint }, requiresAuth: true, handler,
