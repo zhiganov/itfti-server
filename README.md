@@ -109,8 +109,8 @@ OAuth pages keep their own stricter style policy.
 
 Project rules, lexicons and the text/diagram generator are pinned from
 `itfti-website`. `src/rules/SOURCE.json` records each file's hash and any
-per-file upstream commit that differs from the older profile pin. Existing
-server-local area patches remain recorded separately.
+per-file upstream commit that differs from its default pin. Profile and draft
+rules are now exact upstream copies, including area normalization.
 
 ### Approve an update in OpenCode
 
@@ -255,7 +255,7 @@ For profiles omitted by the relay that cannot be read, the existing safeguard st
 The server can hide a DID without touching the person's account. A hidden DID is not added to the index, not listed and not served by the API, and `profile_get` answers as if it had no profile. If the profile was saved before it was hidden, that copy stays in `profiles.json` until the profile changes or a re-check removes it. Re-checks can remove nothing if the relay cannot be reached.
 
 1. Add the DID to `suppressedDids` in `app/src/moderation.js` in [itfti-website](https://github.com/zhiganov/itfti-website). Do this only after the takedown request has been reviewed.
-2. Here, run `node scripts/sync-rules.mjs <full commit sha of that change>`. It copies the rules byte for byte and records the commit in `src/rules/SOURCE.json`. The server-first areas brief adds local changes to `profile.js` and `draft.js`; their upstream hashes and local changes are recorded there too. A sync overwrites those changes. Make sure the app source includes them, or reapply them and update the local hashes before delivery. Keep the other vendored files byte-for-byte copies.
+2. Here, run `node scripts/sync-rules.mjs <full commit sha of that change>`. It copies the rules byte for byte and records the commit in `src/rules/SOURCE.json`. Keep vendored files as exact upstream copies.
 3. Run `npm test`, commit, and redeploy.
 
 ## What is stored, and where

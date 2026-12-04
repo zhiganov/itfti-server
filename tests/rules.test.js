@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { validateRecord, makeRecord } from '../src/rules/profile.js';
-import { parseProfileDraft, applyProfileDraft } from '../src/rules/draft.js';
+import { DRAFT_FORMAT, parseProfileDraft, applyProfileDraft } from '../src/rules/draft.js';
 import { fieldsFrom } from '../src/rules/fields.js';
 
 const root = new URL('../', import.meta.url);
@@ -36,6 +36,24 @@ test('the fictional draft example becomes a valid record', () => {
   const fields = applyProfileDraft(fieldsFrom(null), changes);
   const record = makeRecord(fields); // validateRecord throws on invalid input
   assert.equal(validateRecord(record), record);
+});
+
+test('support link errors use the upstream wording in drafts and record writes', () => {
+  assert.throws(() => parseProfileDraft(JSON.stringify({
+    format: DRAFT_FORMAT, changes: { supportProfile: 42 },
+  })), { message: 'The support link must be a string.' });
+  assert.throws(() => makeRecord({
+    summary: 'Fictional repair work.', areas: '', supportProfile: 'http://support.example.test',
+  }), { message: 'The support link must start with https://' });
+});
+
+test('schema errors name the support link rather than the record field', () => {
+  const record = makeRecord({ summary: 'Fictional repair work.', areas: '' });
+  assert.throws(() => validateRecord({ ...record, supportProfile: 42 }), (error) => {
+    assert.match(error.message, /The support link/);
+    assert.doesNotMatch(error.message, /Support profile|Record\/supportProfile/);
+    return true;
+  });
 });
 
 test('fieldsFrom round-trips a made record', () => {
