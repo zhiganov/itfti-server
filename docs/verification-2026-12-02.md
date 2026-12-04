@@ -101,7 +101,15 @@ check. Times are UTC.
 
 Still unverified after this check:
 
-- The grant at the account provider, after sign-out, was not inspected.
+- **The grant at the account provider did not disappear.** About five minutes
+  after sign-out, Bluesky's connected-apps page
+  (`https://bsky.social/account/u/citizen-infra.org/apps`) still listed
+  "ItFtI impact profiles" (`https://mcp.itfti.org/client-metadata.json`) three
+  times: two authorised on 4 December (last accessed about 7 and 10 minutes
+  earlier) and one on 2 December. The 4 December pair matches this check's MCP
+  sign-in and its browser sign-in. The 2 December one predates this check. So
+  either `remoteRevoked: true` didn't revoke the grant at the provider, or the
+  page keeps revoked grants listed. Which of the two is unknown.
 - No token refresh happened during the 6-minute session.
 - `profile_prepare_update` showed the DID as the handle for a profile that
   didn't exist yet. `profile_get` resolved the handle once the profile existed.
