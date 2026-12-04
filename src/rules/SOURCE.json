@@ -12,7 +12,8 @@
     {
       "upstream": "app/src/config.js",
       "local": "src/rules/config.js",
-      "sha256": "98492055b6090271048a8a8f13f53f19e8ac53f86ef9d9808a0be27377bf3128"
+      "sha256": "33f68df0ddb7c283123f095159ac1b79815c4f6b85dd70aeb2ac837d9270c78d",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
     },
     {
       "upstream": "app/src/draft.js",
@@ -29,7 +30,8 @@
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "0bf7a3571ff9af85dee86234f174b426a2ad50bfaf155160a80b8c42b5813326"
+      "sha256": "45754ca7a8534b0b737d9d408293c94e328f6ee0bc5e602ce90f2562ff940891",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
     },
     {
       "upstream": "app/src/transport.js",
@@ -40,6 +42,48 @@
       "upstream": "app/lexicons/org.itfti.profile.json",
       "local": "src/lexicons/org.itfti.profile.json",
       "sha256": "2d776fa14d0b41ce2afe6eec42b6de231ccf1bfa393ce96d8f3954e996b43751"
+    },
+    {
+      "upstream": "app/src/projects.js",
+      "local": "src/rules/projects.js",
+      "sha256": "c552b7e545abc9a790dc5c2495af98c64302a15792382a264f7ec90f27789f97",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/src/project-draft.js",
+      "local": "src/rules/project-draft.js",
+      "sha256": "c02351d8f646a5d20265ec157521060adba8cc087e855493ace1833eda4c92d2",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/src/toc-mermaid.mjs",
+      "local": "src/rules/toc-mermaid.mjs",
+      "sha256": "3c6848e80fcf480ecfb1503ed218a8a9760ece78aa4aaaaa480257842f12d6a0",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.project.json",
+      "local": "src/lexicons/org.itfti.project.json",
+      "sha256": "cd70c6747521de27d12d73206f6383d26b274749bd15ba2b4f5b3f5d86a45455",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.theoryOfChange.json",
+      "local": "src/lexicons/org.itfti.theoryOfChange.json",
+      "sha256": "2a90bf31baa997c66c9f5e3331da61ba4dc8c7ea2edea302b5e16eaa300fa1ef",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.defs.json",
+      "local": "src/lexicons/org.itfti.defs.json",
+      "sha256": "287a5423c1478f2cf0af4a6b81a15ea7926fe9f0cb7ac656a0793cbaf4613dbd",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
+    },
+    {
+      "upstream": "app/lexicons/com.atproto.repo.strongRef.json",
+      "local": "src/lexicons/com.atproto.repo.strongRef.json",
+      "sha256": "2d27ecc2a09a86b5065c36e36b987ef726a814023c5e198a1eda8e4c283714e0",
+      "commit": "bf64257b9f32b479728f874b66e028ad4c421e23"
     }
   ]
 }

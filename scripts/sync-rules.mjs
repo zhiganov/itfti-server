@@ -1,4 +1,4 @@
-// Vendors the ItF profile rules from zhiganov/itfti-website, byte for byte.
+// Vendors the ItF profile and project rules from zhiganov/itfti-website.
 // Usage: node scripts/sync-rules.mjs <commit>
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -14,6 +14,13 @@ const FILES = [
   ['app/src/api.js', 'src/rules/api.js'],
   ['app/src/transport.js', 'src/rules/transport.js'],
   ['app/lexicons/org.itfti.profile.json', 'src/lexicons/org.itfti.profile.json'],
+  ['app/src/projects.js', 'src/rules/projects.js'],
+  ['app/src/project-draft.js', 'src/rules/project-draft.js'],
+  ['app/src/toc-mermaid.mjs', 'src/rules/toc-mermaid.mjs'],
+  ['app/lexicons/org.itfti.project.json', 'src/lexicons/org.itfti.project.json'],
+  ['app/lexicons/org.itfti.theoryOfChange.json', 'src/lexicons/org.itfti.theoryOfChange.json'],
+  ['app/lexicons/org.itfti.defs.json', 'src/lexicons/org.itfti.defs.json'],
+  ['app/lexicons/com.atproto.repo.strongRef.json', 'src/lexicons/com.atproto.repo.strongRef.json'],
 ];
 
 const commit = process.argv[2];

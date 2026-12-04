@@ -1,0 +1,88 @@
+import { Lexicons } from '@atproto/lexicon';
+import project from '../lexicons/org.itfti.project.json' with { type: 'json' };
+import theory from '../lexicons/org.itfti.theoryOfChange.json' with { type: 'json' };
+import definitions from '../lexicons/org.itfti.defs.json' with { type: 'json' };
+import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type: 'json' };
+import { DRAFT_MAX_BYTES } from './draft.js';
+import { validateProjectRecord } from './projects.js';
+import { tocToMermaid } from './toc-mermaid.mjs';
+
+const format = 'itf.project-draft/0.1-local';
+const wrapperFields = new Set(['format', 'project', 'theoryOfChange', 'projectUri']);
+const lexicons = new Lexicons([project, theory, definitions, strongRef]);
+const textEncoder = new TextEncoder();
+// A TID has 13 characters; the first has a smaller alphabet.
+const projectUriPattern = /^at:\/\/[^/]+\/org\.itfti\.project\/[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$/;
+
+// Supply the record-managed fields only to the validator.
+const placeholderDate = '1970-01-01T00:00:00Z';
+const placeholderProject = {
+  uri: 'at://did:web:placeholder.invalid/org.itfti.project/3mwcj3b6uak2f',
+  cid: 'bafkreifoetmfh2grx6ewkt4yojsikrgywjy3ruhph3hxf5w3bozatxwg3q',
+};
+const parts = {
+  project: { schema: project, omitted: ['createdAt', 'updatedAt', 'movedTo', 'contributors', 'readings'] },
+  theoryOfChange: { schema: theory, omitted: ['project', 'createdAt', 'updatedAt'] },
+};
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function checkProjectUri(uri, problems) {
+  if (typeof uri !== 'string' || !projectUriPattern.test(uri)) {
+    problems.push('projectUri must be an at:// URI for one org.itfti.project record with a TID key.');
+    return;
+  }
+  const checked = lexicons.validate(strongRef.id, { ...placeholderProject, uri });
+  if (!checked.success) problems.push(`projectUri: ${checked.error.message}`);
+}
+
+// The caller resolves projectUri ownership and checks it against the editor route.
+export function parseProjectDraft(text) {
+  if (typeof text !== 'string') throw new Error('Choose a JSON project draft.');
+  if (text.length > DRAFT_MAX_BYTES || textEncoder.encode(text).length > DRAFT_MAX_BYTES) {
+    throw new Error(`The project draft is too large. Use at most ${DRAFT_MAX_BYTES.toLocaleString('en')} bytes.`);
+  }
+  let draft;
+  try { draft = JSON.parse(text); } catch { throw new Error('The project draft is not valid JSON.'); }
+  if (!isObject(draft)) throw new Error('The draft must be a JSON object.');
+
+  const problems = [];
+  for (const key of Object.keys(draft)) {
+    if (!wrapperFields.has(key)) problems.push(`Unknown draft field ${JSON.stringify(key)}.`);
+  }
+  if (draft.format !== format) problems.push(`format must be "${format}".`);
+  if (!Object.hasOwn(draft, 'project') && !Object.hasOwn(draft, 'theoryOfChange')) {
+    problems.push('Include project, theoryOfChange, or both.');
+  }
+  if (Object.hasOwn(draft, 'projectUri')) checkProjectUri(draft.projectUri, problems);
+
+  for (const [name, { schema, omitted }] of Object.entries(parts)) {
+    if (!Object.hasOwn(draft, name)) continue;
+    const part = draft[name];
+    if (!isObject(part)) {
+      problems.push(`${name} must be a JSON object.`);
+      continue;
+    }
+    const properties = schema.defs.main.record.properties;
+    for (const key of Object.keys(part)) {
+      if (!Object.hasOwn(properties, key) || omitted.includes(key)) {
+        problems.push(`${name}: field ${JSON.stringify(key)} is not allowed in a draft.`);
+      }
+    }
+    const candidate = { ...part, $type: schema.id, createdAt: placeholderDate };
+    if (name === 'theoryOfChange') candidate.project = placeholderProject;
+    try {
+      if (name === 'project') validateProjectRecord(schema.id, candidate);
+      else {
+        lexicons.assertValidRecord(schema.id, candidate);
+        tocToMermaid(candidate);
+      }
+    } catch (error) {
+      problems.push(`${name}: ${error.message}`);
+    }
+  }
+  if (problems.length) {
+    // Graph errors can quote draft text. Keep each problem on one line.
+    throw new Error(problems.map((problem) => problem.replace(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/g, ' ')).join('\n'));
+  }
+  return draft;
+}

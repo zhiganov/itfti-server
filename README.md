@@ -1,9 +1,10 @@
 # itfti-server
 
-The hosted server behind `mcp.itfti.org`. It does two things for ItF impact profiles (`org.itfti.profile` records in people's own ATProto accounts):
+The hosted server behind `mcp.itfti.org`. It serves ItF profiles and browser-confirmed project publishing in people's own ATProto accounts:
 
 - **Public profile index.** It collects published profiles from the network so they can be listed and searched.
 - **Profile MCP.** Coding agents can read, prepare and publish a person's profile after they sign in with their own Bluesky account. Browser confirmation is the default. A person can opt in to approving updates to their existing profile in their MCP client.
+- **Project MCP.** Agents can list a person's projects and prepare project or theory-of-change changes. Every write needs approval in the browser.
 
 Profiles stay in each person's own account. The server keeps an index of public records and the sign-in sessions people create through the MCP. It never stores private evidence.
 
@@ -44,6 +45,72 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | `profile_unpublish` | Yes | Takes the `expectedCid` of the profile to remove, stores a pending action and returns a `confirmUrl`. The person must confirm before removal. |
 | `profile_revoke_publishing` | Yes | Revokes publishing permission for this connection while leaving it signed in. |
 | `profile_sign_out` | Yes | Revokes this server's access to the person's account and deletes the stored session. |
+| `project_list` | Yes | Lists your projects and their stated theory versions straight from your account server. |
+| `project_publish` | Yes | Validates a local project draft and returns its account, fields or diff, theory text, `pendingId` and `confirmUrl`. Does not write. |
+| `project_unpublish` | Yes | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove your stated theories too. Does not write. |
+| `theory_unpublish` | Yes | Prepares removal of your stated theory by `key` and `expectedCid`. Does not write. |
+| `project_publish_wait` | Yes | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
+
+### Publish a project from an agent
+
+Sign-in asks for `atproto`, `repo:org.itfti.profile`, `repo:org.itfti.project`
+and `repo:org.itfti.theoryOfChange`. Existing profile-only sessions still work
+with profile tools. The project confirmation page asks the person to sign in
+again if their current session lacks the wider permission. The optional
+profile publishing grant never approves a project write.
+
+Call `project_publish` with a `draft` object in the
+`itf.project-draft/0.1-local` format. It can include project fields, a stated
+`theoryOfChange`, or both. Use `projectUri` to edit a project in the signed-in
+account. A theory without project fields needs an existing `projectUri`.
+Show the returned account and exact preview before the person opens
+`confirmUrl`. Edits preserve `contributors`, `readings`, `movedTo` and
+`createdAt`, which a draft cannot carry.
+
+The confirmation page shows the text list, uncertainty and support-label
+qualification before the diagram. It offers approval, cancellation and an
+**Ask for changes** note of up to 1,000 characters. Requesting changes closes
+the action without writing.
+
+Call `project_publish_wait` with the returned `pendingId`. It holds the request
+for up to 50 seconds. On `still_waiting`, call again only after that response.
+On `changes_requested`, show the person's note as feedback, revise the draft
+and prepare a new confirmation. Stop on `approved`, `partial`, `cancelled` or
+`expired`. Decisions stay available until the original ten-minute expiry.
+Signing out revokes pending actions and their retained decisions.
+
+Approval writes the project first, then a new theory with the project's URI
+and current CID. Edits and removals use `swapRecord`; a changed version is
+never overwritten. Writes are read back before success is reported. If the
+project succeeds but the theory cannot be confirmed, the page offers a fresh
+browser confirmation to retry the theory alone. That retry keeps its key and
+checks for a completed earlier write before sending another create.
+
+`project_unpublish` previews the exact project and optional stated theory
+versions to delete. `theory_unpublish` removes one stated theory. Neither
+changes readings in other people's accounts. The result links to
+`https://app.itfti.org/project/<did>/<key>`. Removing a project does not keep
+that public page available.
+
+### Confirmation diagram assets
+
+There was no asset build pipeline. `npm ci` now runs `build:confirm-assets`
+through `postinstall`. It uses pinned esbuild to bundle the local diagram
+entry and dynamically loaded Mermaid `12.4.1` chunks under
+`node_modules/.itfti-project-confirm/public/`. No CDN is used, and generated
+files are not committed. The build dependencies are runtime dependencies so
+production installs that omit development packages still build the assets.
+
+The diagram uses strict security, left-to-right above 720px and top-to-bottom
+at 720px and below. It has its own scrolling box. A load or drawing failure
+leaves the text available with a message. Only confirmation pages allow inline
+styles. The project page permits scripts from this server only; sign-in and
+OAuth pages keep their own stricter style policy.
+
+Project rules, lexicons and the text/diagram generator are pinned from
+`itfti-website`. `src/rules/SOURCE.json` records each file's hash and any
+per-file upstream commit that differs from the older profile pin. Existing
+server-local area patches remain recorded separately.
 
 ### Approve an update in OpenCode
 

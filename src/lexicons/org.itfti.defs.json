@@ -1,0 +1,132 @@
+{
+  "lexicon": 1,
+  "id": "org.itfti.defs",
+  "defs": {
+    "strongRef": {
+      "type": "object",
+      "description": "An exact version of a record: its URI (at:// for public records, at:space/ for records in a space) and CID. A later edit has a new CID, so it doesn't inherit what pointed at the old one.",
+      "required": [
+        "uri",
+        "cid"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "format": "at-uri"
+        },
+        "cid": {
+          "type": "string",
+          "format": "cid"
+        }
+      }
+    },
+    "projectRef": {
+      "type": "object",
+      "description": "The project a record is about. Use did when the project has an account. A record inside a project's space can leave the project out: the space's owner is the project.",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxGraphemes": 120,
+          "maxLength": 1200
+        },
+        "did": {
+          "type": "string",
+          "format": "did"
+        },
+        "uri": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "description": "The community a public record is for, e.g. {type: 'ca-community', value: <community id>}. Records inside a space need no scope: the space is the scope.",
+      "required": [
+        "type",
+        "value"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "maxLength": 64,
+          "knownValues": [
+            "ca-community",
+            "atproto-group"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "reportLink": {
+      "type": "object",
+      "description": "A link to an approved public report, with the same fields as org.itfti.profile's report links.",
+      "required": [
+        "id",
+        "url",
+        "revision",
+        "provenance",
+        "state"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "title": {
+          "type": "string",
+          "maxGraphemes": 120,
+          "maxLength": 1200
+        },
+        "period": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "published": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "revision": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "provenance": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": [
+            "self-report",
+            "ai-assisted",
+            "peer-review",
+            "independent-evaluation"
+          ],
+          "description": "The strongest review basis that applies to every shown claim. Never a score or \"verified\"."
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": [
+            "current",
+            "corrected",
+            "out-of-date",
+            "withdrawn"
+          ]
+        },
+        "statusUrl": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    }
+  },
+  "description": "Shared definitions for ItF's project and guild records."
+}

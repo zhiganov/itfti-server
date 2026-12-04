@@ -1,0 +1,26 @@
+{
+  "format": "itf.project-draft/0.1-local",
+  "project": {
+    "name": "Maple Desk",
+    "summary": "Fictional weekly workshops for residents who need help with council forms.",
+    "areas": ["access to services"],
+    "status": "active",
+    "links": [{"label": "Fictional website", "url": "https://maple.example.test"}]
+  },
+  "theoryOfChange": {
+    "view": "stated",
+    "title": "How Maple Desk may help",
+    "nodes": [
+      {"id": "workshops", "kind": "activity", "label": "Weekly form workshops"},
+      {"id": "guides", "kind": "output", "label": "Residents get plain-language guides"},
+      {"id": "applications", "kind": "outcome", "label": "Residents complete applications"},
+      {"id": "access", "kind": "impact", "label": "Residents receive support"}
+    ],
+    "links": [
+      {"from": "workshops", "to": "guides", "support": "partly-supported", "mechanism": "Residents work through examples with volunteers.", "assumptions": ["The guides match the current forms."]},
+      {"from": "guides", "to": "applications", "support": "insufficient", "mechanism": "Guides may help residents complete the next form on their own."},
+      {"from": "applications", "to": "access", "support": "not-assessed"}
+    ],
+    "uncertainty": "We do not yet know whether residents can use the guides without help."
+  }
+}

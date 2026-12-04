@@ -1,0 +1,156 @@
+{
+  "lexicon": 1,
+  "id": "org.itfti.theoryOfChange",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A stated or inferred theory of change for one exact version of a project. Support labels are judgements with reasons, not measurements.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["project", "view", "title", "nodes", "links", "createdAt"],
+        "properties": {
+          "project": {
+            "type": "ref",
+            "ref": "com.atproto.repo.strongRef"
+          },
+          "view": {
+            "type": "string",
+            "maxLength": 32,
+            "knownValues": ["stated", "inferred"]
+          },
+          "title": {
+            "type": "string",
+            "maxGraphemes": 120,
+            "maxLength": 1200
+          },
+          "period": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "nodes": {
+            "type": "array",
+            "maxLength": 40,
+            "items": {
+              "type": "ref",
+              "ref": "org.itfti.theoryOfChange#node"
+            }
+          },
+          "links": {
+            "type": "array",
+            "maxLength": 80,
+            "items": {
+              "type": "ref",
+              "ref": "org.itfti.theoryOfChange#link"
+            }
+          },
+          "uncertainty": {
+            "type": "string",
+            "maxGraphemes": 300,
+            "maxLength": 3000,
+            "description": "The biggest gap or open question."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime"
+          }
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "kind", "label"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Lowercase ASCII letters, digits and hyphens only. The generator checks this character set."
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 32,
+          "knownValues": ["activity", "output", "outcome", "impact", "condition"]
+        },
+        "label": {
+          "type": "string",
+          "maxGraphemes": 120,
+          "maxLength": 1200
+        },
+        "note": {
+          "type": "string",
+          "maxGraphemes": 300,
+          "maxLength": 3000
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": ["from", "to", "support"],
+      "properties": {
+        "from": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "support": {
+          "type": "string",
+          "maxLength": 32,
+          "knownValues": ["supported", "partly-supported", "insufficient", "conflicting", "not-assessed"]
+        },
+        "relation": {
+          "type": "string",
+          "maxLength": 32,
+          "knownValues": ["causes", "condition"],
+          "description": "Defaults to causes when omitted."
+        },
+        "mechanism": {
+          "type": "string",
+          "maxGraphemes": 300,
+          "maxLength": 3000
+        },
+        "assumptions": {
+          "type": "array",
+          "maxLength": 5,
+          "items": {
+            "type": "string",
+            "maxGraphemes": 200,
+            "maxLength": 2000
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "maxLength": 5,
+          "items": {
+            "type": "ref",
+            "ref": "org.itfti.theoryOfChange#evidence"
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["title", "url"],
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxGraphemes": 120,
+          "maxLength": 1200
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    }
+  }
+}
