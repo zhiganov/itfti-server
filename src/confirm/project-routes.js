@@ -30,7 +30,7 @@ export function createProjectConfirmRoutes({ auth, projects, pending, store, pub
       await projects.assertCurrent(action.did, action.action, action.candidate, action.expectedCid);
       const account = await projects.account(action.did);
       return page(res, 200, projectConfirmPage({
-        id, action: action.action, handle: account.handle, did: action.did, pds: null,
+        id, action: action.action, handle: account.handle, displayName: account.displayName, did: action.did, pds: null,
         currentCid: action.expectedCid, candidate: action.candidate,
         expiresAt: new Date(action.expiresAt).toISOString(),
       }));

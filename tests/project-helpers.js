@@ -51,7 +51,9 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
       const actor = decodeURIComponent(url.pathname.slice(1));
       return json({ id: actor, service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.example.test' }] });
     }
-    if (url.pathname.endsWith('getProfile')) return json({ did: url.searchParams.get('actor'), handle: 'maple-desk.example.test' });
+    if (url.pathname.endsWith('getProfile')) {
+      return json({ did: url.searchParams.get('actor'), handle: 'maple-desk.example.test', displayName: 'Fictional Neighbours Network' });
+    }
     const actor = url.searchParams.get('repo');
     const collection = url.searchParams.get('collection');
     if (url.pathname.endsWith('getRecord')) {

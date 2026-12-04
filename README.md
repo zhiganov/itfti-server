@@ -45,10 +45,10 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | `profile_unpublish` | Yes | Takes the `expectedCid` of the profile to remove, stores a pending action and returns a `confirmUrl`. The person must confirm before removal. |
 | `profile_revoke_publishing` | Yes | Revokes publishing permission for this connection while leaving it signed in. |
 | `profile_sign_out` | Yes | Revokes this server's access to the person's account and deletes the stored session. |
-| `project_list` | Yes | Lists your projects and their stated theory versions straight from your account server. |
+| `project_list` | Yes | Lists projects held in your account and their theory versions, with current CIDs. Unclaimed projects include inferred theories. |
 | `project_publish` | Yes | Validates a local project draft and returns its account, fields or diff, theory text, `pendingId` and `confirmUrl`. Does not write. |
-| `project_unpublish` | Yes | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove your stated theories too. Does not write. |
-| `theory_unpublish` | Yes | Prepares removal of your stated theory by `key` and `expectedCid`. Does not write. |
+| `project_unpublish` | Yes | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove the listed theories too. Does not write. |
+| `theory_unpublish` | Yes | Prepares removal of a listed theory by `key` and `expectedCid`. Does not write. |
 | `project_publish_wait` | Yes | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
 
 ### Publish a project from an agent
@@ -60,19 +60,25 @@ again if their current session lacks the wider permission. The optional
 profile publishing grant never approves a project write.
 
 Call `project_publish` with a `draft` object in the
-`itf.project-draft/0.1-local` format. It can include project fields, a stated
+`itf.project-draft/0.1-local` format. It can include project fields, a
 `theoryOfChange`, or both. Use `projectUri` to edit a project in the signed-in
 account. A theory without project fields needs an existing `projectUri`.
 Show the returned account and exact preview before the person opens
 `confirmUrl`. Edits preserve `contributors`, `readings`, `movedTo` and
 `createdAt`, which a draft cannot carry.
 
+Use `project.unclaimed: true` for a project you don't run. The draft can then
+include a theory with `view: "inferred"`. A theory-only draft can point to an
+existing unclaimed project in your account. Edits keep the current flag unless
+the draft sets it explicitly. Ordinary projects take stated theories only.
+
 The confirmation page leads with the public project preview and shows edits
-as plain Before and After values. The theory text, uncertainty and support-label
-qualification come before the diagram. A collapsed **Exact record** section
-below the controls keeps the full audit data. The page offers approval, cancellation and an
-**Ask for changes** note of up to 1,000 characters. Requesting changes closes
-the action without writing.
+as plain Before and After values. For an unclaimed page, it shows who made it
+and where to ask to claim it or have it removed. The theory text, uncertainty
+and support-label qualification come before the diagram. A collapsed **Exact
+record** section below the controls keeps the full audit data. The page offers
+approval, cancellation and an **Ask for changes** note of up to 1,000
+characters. Requesting changes closes the action without writing.
 
 Call `project_publish_wait` with the returned `pendingId`. It holds the request
 for up to 50 seconds. On `still_waiting`, call again only after that response.
@@ -88,9 +94,10 @@ project succeeds but the theory cannot be confirmed, the page offers a fresh
 browser confirmation to retry the theory alone. That retry keeps its key and
 checks for a completed earlier write before sending another create.
 
-`project_unpublish` previews the exact project and optional stated theory
-versions to delete. `theory_unpublish` removes one stated theory. Neither
-changes readings in other people's accounts. The result links to
+`project_unpublish` previews the exact project and optional theory versions to
+delete. `theory_unpublish` removes one listed theory. Both include eligible
+inferred theories for unclaimed projects and leave readings in other people's
+accounts untouched. The result links to
 `https://app.itfti.org/project/<did>/<key>`. Removing a project does not keep
 that public page available.
 

@@ -1,7 +1,7 @@
 import { createApi, newProjectKey, ProjectWriteError } from './rules/api.js';
 import { guardFetcher } from './atproto/safeFetch.js';
 import { parseProjectDraft } from './rules/project-draft.js';
-import { PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './rules/projects.js';
+import { allowsTheoryView, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './rules/projects.js';
 import { recordsEqual } from './rules/profile.js';
 import { diffRecords } from './confirm/diff.js';
 import { tocToText } from './rules/toc-mermaid.mjs';
@@ -10,6 +10,8 @@ const managed = ['contributors', 'readings', 'movedTo', 'createdAt'];
 export const projectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
 const uriFor = (did, collection, key) => `at://${did}/${collection}/${key}`;
 const changed = () => new ProjectWriteError('This record changed elsewhere. Ask your agent to prepare it again.', { code: 'InvalidSwap' });
+const matchingTheories = (theories, uri, project) => theories.filter(({ record }) =>
+  record.project.uri === uri && allowsTheoryView(record.view, project));
 const guardedSession = (session, canWrite) => ({
   sub: session.sub,
   getTokenInfo: (...args) => session.getTokenInfo(...args),
@@ -32,14 +34,24 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
   }
 
   async function account(did) {
-    try { return { did, handle: (await api.readIdentity(did)).handle }; }
-    catch { return { did, handle: did }; }
+    try {
+      const { handle, displayName } = await api.readIdentity(did);
+      return { did, handle, ...(displayName && { displayName }) };
+    } catch {
+      return { did, handle: did };
+    }
   }
 
-  async function statedTheories(did, uri) {
-    return (await api.listTheories(did))
-      .filter(({ record }) => record.view === 'stated' && record.project.uri === uri)
+  async function readVersions(did, uri, project) {
+    return matchingTheories(await api.listTheories(did), uri, project)
       .map((entry) => ({ ...entry, uri: uriFor(did, THEORY, entry.key) }));
+  }
+
+  async function readUnclaimedProject(did, uri) {
+    const ref = recordRef(uri, PROJECT);
+    if (ref?.actor !== did) return null;
+    const source = await read(did, PROJECT, ref.key);
+    return source?.record.unclaimed === true ? source : null;
   }
 
   async function list(did) {
@@ -48,9 +60,9 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       projects: projects.map(({ key, cid, record }) => {
         const uri = uriFor(did, PROJECT, key);
         return {
-          key, uri, cid, name: record.name, status: record.status ?? null,
-          theories: theories.filter((t) => t.record.view === 'stated' && t.record.project.uri === uri)
-            .map((t) => ({ key: t.key, title: t.record.title, createdAt: t.record.createdAt })),
+          key, uri, cid, name: record.name, status: record.status ?? null, unclaimed: record.unclaimed === true,
+          theories: matchingTheories(theories, uri, record).map(({ key, cid, record: theory }) =>
+            ({ key, cid, title: theory.title, view: theory.view, createdAt: theory.createdAt })),
         };
       }),
     };
@@ -61,7 +73,6 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     const ref = draft.projectUri && recordRef(draft.projectUri, PROJECT);
     if (ref && ref.actor !== did) throw new Error('projectUri must belong to the signed-in account.');
     if (!ref && !draft.project) throw new Error('A new project needs its project fields.');
-    if (draft.theoryOfChange && draft.theoryOfChange.view !== 'stated') throw new Error('Only stated theories can be published here.');
     const key = ref?.key ?? newKey();
     const current = ref ? await read(did, PROJECT, key) : null;
     if (ref && !current) throw changed();
@@ -70,9 +81,18 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       project = { ...draft.project, $type: PROJECT, createdAt: current?.record.createdAt ?? now() };
       if (current) {
         for (const field of managed) if (Object.hasOwn(current.record, field)) project[field] = structuredClone(current.record[field]);
+        if (!Object.hasOwn(project, 'unclaimed') && Object.hasOwn(current.record, 'unclaimed')) {
+          project.unclaimed = current.record.unclaimed;
+        }
         project.updatedAt = now();
       }
       validateProjectRecord(PROJECT, project);
+    }
+    if (draft.theoryOfChange) {
+      const target = project ?? current.record;
+      const view = draft.theoryOfChange.view;
+      if (!allowsTheoryView(view, target)) throw new Error('Only stated theories can be published here unless the project is unclaimed.');
+      if (view === 'inferred' && target.movedTo) throw new Error('This project moved. Publish theories from the account that holds its new record.');
     }
     const candidate = {
       projectKey: key, projectUri: uriFor(did, PROJECT, key),
@@ -90,20 +110,26 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     const collection = theory ? THEORY : PROJECT;
     const current = await read(did, collection, key);
     if (!current || current.cid !== expectedCid) throw changed();
-    if (theory && (current.record.view !== 'stated' || recordRef(current.record.project.uri, PROJECT)?.actor !== did)) {
-      throw new Error('Only your stated theories for projects in your account can be removed here. Readings are not changed.');
-    }
     const projectUri = theory ? current.record.project.uri : uriFor(did, PROJECT, key);
     const projectRef = recordRef(projectUri, PROJECT);
+    let theoryProject = null;
+    if (theory) {
+      if (current.record.view === 'inferred') theoryProject = await readUnclaimedProject(did, projectUri);
+      if (projectRef?.actor !== did || !allowsTheoryView(current.record.view, theoryProject?.record)) {
+        throw new Error('Only theories for projects in your account can be removed here. Inferred theories require an unclaimed project.');
+      }
+    }
     const theories = theory
       ? [{ key, uri: uriFor(did, THEORY, key), cid: expectedCid, record: current.record }]
-      : includeTheories ? await statedTheories(did, projectUri) : [];
+      : includeTheories ? await readVersions(did, projectUri, current.record) : [];
     if (theories.some((entry) => !entry.cid)) throw new Error('The current theory versions could not be verified.');
     return {
       expectedCid,
       candidate: {
         projectKey: projectRef?.key ?? key, projectUri,
-        project: theory ? null : current.record, current: theory ? null : current.record,
+        project: theory ? null : current.record,
+        current: theory ? theoryProject?.record ?? null : current.record,
+        ...(theoryProject && { theoryProjectCid: theoryProject.cid }),
         theory: null, theoryKey: theory ? key : null, theories, diff: [], includeTheories,
       },
     };
@@ -113,13 +139,17 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     if (action === 'theory_unpublish') {
       const found = await read(did, THEORY, candidate.theoryKey);
       if (found?.cid !== expectedCid) throw changed();
+      if (found.record.view === 'inferred') {
+        const project = await readUnclaimedProject(did, found.record.project.uri);
+        if (!project || project.cid !== candidate.theoryProjectCid) throw changed();
+      }
       return;
     }
     if (recordRef(candidate.projectUri, PROJECT)?.actor !== did) throw new Error('This project belongs to a different account.');
     const found = await read(did, PROJECT, candidate.projectKey);
     if ((found?.cid ?? null) !== expectedCid) throw changed();
     if (action === 'project_unpublish' && candidate.includeTheories) {
-      const live = await statedTheories(did, candidate.projectUri);
+      const live = await readVersions(did, candidate.projectUri, found.record);
       const versions = (items) => items.map((t) => `${t.key}:${t.cid}`).sort();
       if (!recordsEqual(versions(live), versions(candidate.theories))) throw changed();
     }

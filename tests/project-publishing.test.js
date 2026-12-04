@@ -4,6 +4,8 @@ import { PROJECT, THEORY } from '../src/rules/projects.js';
 import { SCOPE } from '../src/rules/config.js';
 import { projectWorld, withProjectServer, call, payload, post, OWNER, OTHER, KEY, THEORY_KEY, DRAFT, uri, publishedProject } from './project-helpers.js';
 
+const inferred = { ...DRAFT.theoryOfChange, view: 'inferred' };
+
 test('all five project tools require sign-in and expose browser-only approval', async () => {
   await withProjectServer(projectWorld(), async (base) => {
     for (const name of ['project_list', 'project_publish', 'project_unpublish', 'theory_unpublish', 'project_publish_wait']) {
@@ -55,6 +57,69 @@ test('new project preview writes nothing; browser approval writes project then n
     assert.equal((await post(base, preview.pendingId)).status, 404);
     assert.equal(world.writes.length, 2);
     assert.deepEqual(payload(await call(base, 'project_publish_wait', { pendingId: preview.pendingId })), outcome);
+  });
+});
+
+test('an unclaimed project and inferred theory publish only after the browser shows the outside reading notice', async () => {
+  const world = projectWorld();
+  await withProjectServer(world, async (base) => {
+    const preview = payload(await call(base, 'project_publish', { draft: {
+      ...DRAFT, project: { ...DRAFT.project, unclaimed: true }, theoryOfChange: inferred,
+    } }));
+    assert.equal(preview.unclaimed, true);
+    assert.equal(preview.theory.view, 'inferred');
+    assert.equal(world.writes.length, 0);
+    const page = await fetch(`${base}/confirm/${preview.pendingId}`, { headers: { 'x-browser-did': OWNER } });
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /<strong>Fictional Neighbours Network<\/strong> made this page\. Maple Desk hasn&#39;t claimed it and didn&#39;t write the theory of change below\./);
+    assert.match(html, /If you run Maple Desk, you can claim this page or ask for it to be removed:/);
+    assert.match(html, /href="https:\/\/bsky\.app\/profile\/maple-desk\.example\.test"/);
+    assert.match(html, /<h2>Outside reading by Fictional Neighbours Network<\/h2>/);
+    assert.equal(world.writes.length, 0);
+
+    assert.equal((await post(base, preview.pendingId)).status, 200);
+    const [project, theory] = world.writes;
+    assert.deepEqual(world.writes.map(({ body }) => body.collection), [PROJECT, THEORY]);
+    assert.equal(project.body.record.unclaimed, true);
+    assert.equal(theory.body.record.view, 'inferred');
+    const saved = world.records.get(uri(PROJECT, project.body.rkey));
+    assert.deepEqual(theory.body.record.project, { uri: saved.uri, cid: saved.cid });
+    assert.equal(payload(await call(base, 'project_publish_wait', { pendingId: preview.pendingId })).status, 'approved');
+  });
+});
+
+test('ordinary projects, including an explicitly cleared unclaimed flag, cannot publish inferred theories', async () => {
+  const world = projectWorld();
+  const ordinary = world.seed(PROJECT, KEY, publishedProject());
+  const unclaimed = world.seed(PROJECT, THEORY_KEY, publishedProject({ unclaimed: true }));
+  await withProjectServer(world, async (base) => {
+    for (const draft of [
+      { ...DRAFT, theoryOfChange: inferred },
+      { format: DRAFT.format, projectUri: ordinary.uri, theoryOfChange: inferred },
+      { ...DRAFT, projectUri: unclaimed.uri, project: { ...DRAFT.project, unclaimed: false }, theoryOfChange: inferred },
+    ]) {
+      const response = await call(base, 'project_publish', { draft });
+      assert.equal(response.body.result.isError, true);
+      assert.match(response.body.result.content[0].text, /unless the project is unclaimed/);
+    }
+    assert.equal(world.writes.length, 0);
+  });
+});
+
+test('an edit keeps the existing unclaimed flag when the draft omits it', async () => {
+  const world = projectWorld();
+  const current = world.seed(PROJECT, KEY, publishedProject({ unclaimed: true }));
+  await withProjectServer(world, async (base) => {
+    const preview = payload(await call(base, 'project_publish', { draft: {
+      ...DRAFT, projectUri: current.uri, project: { ...DRAFT.project, name: 'Revised Maple Desk' }, theoryOfChange: inferred,
+    } }));
+    assert.equal(preview.project.unclaimed, true);
+    assert.equal((await post(base, preview.pendingId)).status, 200);
+    assert.equal(world.writes[0].body.swapRecord, current.cid);
+    const saved = world.records.get(current.uri);
+    assert.equal(saved.value.unclaimed, true);
+    assert.deepEqual(world.writes[1].body.record.project, { uri: saved.uri, cid: saved.cid });
   });
 });
 
@@ -119,22 +184,24 @@ test('edit keeps managed fields, returns field diff and uses the old CID as swap
   });
 });
 
-test('a failed theory offers a new browser approval that retries the theory alone', async () => {
-  const world = projectWorld();
-  world.state.failTheory = true;
-  await withProjectServer(world, async (base) => {
-    const preview = payload(await call(base, 'project_publish', { draft: DRAFT }));
-    assert.equal((await post(base, preview.pendingId)).status, 502);
-    const partial = payload(await call(base, 'project_publish_wait', { pendingId: preview.pendingId }));
-    assert.equal(partial.status, 'partial');
-    assert.ok(partial.retryConfirmUrl);
-    const projectWrites = world.writes.filter((w) => w.body.collection === PROJECT).length;
-    world.state.failTheory = false;
-    assert.equal((await post(base, partial.retryPendingId)).status, 200);
-    assert.equal(world.writes.filter((w) => w.body.collection === PROJECT).length, projectWrites);
-    assert.equal(payload(await call(base, 'project_publish_wait', { pendingId: partial.retryPendingId })).status, 'approved');
+for (const draft of [DRAFT, { ...DRAFT, project: { ...DRAFT.project, unclaimed: true }, theoryOfChange: inferred }]) {
+  test(`a failed ${draft.theoryOfChange.view} theory offers a fresh approval that retries only that theory`, async () => {
+    const world = projectWorld();
+    world.state.failTheory = true;
+    await withProjectServer(world, async (base) => {
+      const preview = payload(await call(base, 'project_publish', { draft }));
+      assert.equal((await post(base, preview.pendingId)).status, 502);
+      const partial = payload(await call(base, 'project_publish_wait', { pendingId: preview.pendingId }));
+      assert.equal(partial.status, 'partial');
+      assert.ok(partial.retryConfirmUrl);
+      world.state.failTheory = false;
+      assert.equal((await post(base, partial.retryPendingId)).status, 200);
+      assert.deepEqual(world.writes.map(({ body }) => body.collection), [PROJECT, THEORY, THEORY]);
+      assert.equal(world.writes[1].body.rkey, world.writes[2].body.rkey);
+      assert.equal(payload(await call(base, 'project_publish_wait', { pendingId: partial.retryPendingId })).status, 'approved');
+    });
   });
-});
+}
 
 test('InvalidSwap and changed-before-approval never overwrite', async () => {
   for (const before of [false, true]) {
@@ -170,6 +237,26 @@ test('a theory-only publication references the unchanged current project and wri
     assert.equal(outcome.uris.length, 1);
     assert.ok(outcome.uris[0].includes(THEORY));
     assert.deepEqual(world.records.get(project.uri), project);
+  });
+});
+
+test('a theory-only inferred draft leaves the unclaimed project intact and refuses a stale approval', async () => {
+  const world = projectWorld();
+  const project = world.seed(PROJECT, KEY, publishedProject({ unclaimed: true }));
+  const draft = { format: DRAFT.format, projectUri: project.uri, theoryOfChange: inferred };
+  await withProjectServer(world, async (base) => {
+    const preview = payload(await call(base, 'project_publish', { draft }));
+    assert.equal(preview.project, null);
+    assert.equal(preview.unclaimed, true);
+    assert.equal((await post(base, preview.pendingId)).status, 200);
+    assert.deepEqual(world.records.get(project.uri), project);
+    assert.deepEqual(world.writes.map(({ body }) => body.collection), [THEORY]);
+    assert.deepEqual(world.writes[0].body.record.project, { uri: project.uri, cid: project.cid });
+
+    const stale = payload(await call(base, 'project_publish', { draft }));
+    world.seed(PROJECT, KEY, { ...project.value, unclaimed: false });
+    assert.equal((await post(base, stale.pendingId)).status, 409);
+    assert.equal(world.writes.length, 1);
   });
 });
 
@@ -273,17 +360,27 @@ test('wait reports still_waiting, cancellation, changes, expiry and refuses anot
   });
 });
 
-test('project_list reads paginated own records and groups only stated theories', async () => {
+test('project_list groups paginated theories by project and includes inferred versions only for unclaimed projects', async () => {
   const world = projectWorld();
-  world.seed(PROJECT, KEY, publishedProject());
-  for (let i = 0; i < 3; i++) world.seed(THEORY, `theory-${i}`, {
-    ...DRAFT.theoryOfChange, $type: THEORY, view: i === 2 ? 'inferred' : 'stated',
-    project: { uri: uri(PROJECT, KEY), cid: world.records.get(uri(PROJECT, KEY)).cid },
+  const ordinary = world.seed(PROJECT, KEY, publishedProject());
+  const unclaimed = world.seed(PROJECT, THEORY_KEY, publishedProject({ unclaimed: true }));
+  const theory = (project, view) => ({
+    ...DRAFT.theoryOfChange, $type: THEORY, view, project: { uri: project.uri, cid: project.cid },
     createdAt: '2026-01-01T00:00:00Z',
   });
+  world.seed(THEORY, 'ordinary-stated', theory(ordinary, 'stated'));
+  world.seed(THEORY, 'ordinary-inferred', theory(ordinary, 'inferred'));
+  const outside = world.seed(THEORY, 'unclaimed-inferred', theory(unclaimed, 'inferred'));
+  world.seed(THEORY, 'other-reading', theory(unclaimed, 'inferred'), OTHER);
   await withProjectServer(world, async (base) => {
-    const listed = payload(await call(base, 'project_list'));
-    assert.equal(listed.projects[0].theories.length, 2);
+    const { projects } = payload(await call(base, 'project_list'));
+    const ownPage = projects.find(({ key }) => key === KEY);
+    assert.equal(ownPage.unclaimed, false);
+    assert.deepEqual(ownPage.theories.map(({ key, view }) => [key, view]), [['ordinary-stated', 'stated']]);
+    const unclaimedPage = projects.find(({ key }) => key === THEORY_KEY);
+    assert.equal(unclaimedPage.unclaimed, true);
+    assert.deepEqual(unclaimedPage.theories.map(({ key, cid, view }) => [key, cid, view]),
+      [['unclaimed-inferred', outside.cid, 'inferred']]);
     assert.ok(world.reads.some((u) => u.includes('cursor=2')));
     assert.equal(world.writes.length, 0);
   });
@@ -322,5 +419,47 @@ test('theory_unpublish uses its expected CID and wait returns approved', async (
     assert.equal(world.records.has(theory.uri), false);
     assert.equal(world.writes[0].body.swapRecord, theory.cid);
     assert.equal(payload(await call(base, 'project_publish_wait', { pendingId: preview.pendingId })).status, 'approved');
+  });
+});
+
+test('theory_unpublish rechecks the unclaimed project and removes only its selected inferred version', async () => {
+  const world = projectWorld();
+  const project = world.seed(PROJECT, KEY, publishedProject({ unclaimed: true }));
+  const record = { ...inferred, $type: THEORY, project: { uri: project.uri, cid: project.cid }, createdAt: '2026-01-01T00:00:00Z' };
+  const theory = world.seed(THEORY, THEORY_KEY, record);
+  const foreign = world.seed(THEORY, 'foreign-reading', record, OTHER);
+  await withProjectServer(world, async (base) => {
+    const args = { key: THEORY_KEY, expectedCid: theory.cid };
+    const stale = payload(await call(base, 'theory_unpublish', args));
+    world.seed(PROJECT, KEY, { ...project.value, unclaimed: false });
+    assert.equal((await post(base, stale.pendingId)).status, 409);
+    assert.equal((await call(base, 'theory_unpublish', args)).body.result.isError, true);
+    assert.equal(world.writes.length, 0);
+
+    world.seed(PROJECT, KEY, project.value);
+    const preview = payload(await call(base, 'theory_unpublish', args));
+    assert.equal(preview.unclaimed, true);
+    assert.deepEqual(preview.deletions, [{ uri: theory.uri, cid: theory.cid }]);
+    assert.equal((await post(base, preview.pendingId)).status, 200);
+    assert.equal(world.records.has(theory.uri), false);
+    assert.deepEqual(world.records.get(project.uri), project);
+    assert.deepEqual(world.records.get(foreign.uri), foreign);
+    assert.deepEqual(world.writes[0].body, { repo: OWNER, collection: THEORY, rkey: THEORY_KEY, swapRecord: theory.cid });
+  });
+});
+
+test('removing an unclaimed project can also remove its listed inferred versions', async () => {
+  const world = projectWorld();
+  const project = world.seed(PROJECT, KEY, publishedProject({ unclaimed: true }));
+  const record = { ...inferred, $type: THEORY, project: { uri: project.uri, cid: project.cid }, createdAt: '2026-01-01T00:00:00Z' };
+  const theory = world.seed(THEORY, THEORY_KEY, record);
+  const foreign = world.seed(THEORY, 'foreign-reading', record, OTHER);
+  await withProjectServer(world, async (base) => {
+    const preview = payload(await call(base, 'project_unpublish', { key: KEY, expectedCid: project.cid, includeTheories: true }));
+    assert.deepEqual(preview.deletions, [{ uri: project.uri, cid: project.cid }, { uri: theory.uri, cid: theory.cid }]);
+    assert.equal((await post(base, preview.pendingId)).status, 200);
+    assert.equal(world.records.has(project.uri), false);
+    assert.equal(world.records.has(theory.uri), false);
+    assert.deepEqual(world.records.get(foreign.uri), foreign);
   });
 });

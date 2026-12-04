@@ -96,6 +96,25 @@ test('expiry is UTC and relative, unknown servers are omitted, and technical fie
   assert.match(beforeAudit(render({}, { now: Date.parse('2026-12-04T13:19:30Z') })), /in 1 minute\)/);
 });
 
+test('the unclaimed preview shows the public notice before details and escapes the holder and project names', () => {
+  const unclaimed = { ...project, name: `Repair library ${unsafe}`, unclaimed: true };
+  const html = render({ project: unclaimed }, { displayName: `Outside group ${unsafe}` });
+  const visible = beforeAudit(html);
+  const attribution = `<strong>${escapeHtml(`Outside group ${unsafe}`)}</strong> made this page. ${escapeHtml(`${unclaimed.name} hasn't claimed it and didn't write the theory of change below.`)}`;
+  assert.match(visible, /<h1>Publish an unclaimed project page<\/h1>/);
+  assert.ok(visible.includes(attribution));
+  assert.ok(visible.includes(escapeHtml(`Outside reading by Outside group ${unsafe}`)));
+  assert.ok(visible.indexOf(attribution) < visible.indexOf('class="project-summary multiline"'));
+  assert.match(visible, /href="https:\/\/bsky\.app\/profile\/example\.test"/);
+  assert.ok(!html.includes(unsafe));
+
+  const empty = render({ project: unclaimed, theory: null }, { handle: 'handle.invalid' });
+  assert.match(empty, /href="https:\/\/bsky\.app\/profile\/did%3Aplc%3Aexample"/);
+  assert.match(empty, /hasn&#39;t claimed it\./);
+  assert.doesNotMatch(empty, /didn&#39;t write the theory of change below/);
+  assert.doesNotMatch(render(), /aria-label="Unclaimed project"|Outside reading by/);
+});
+
 test('an edit shows plain Before and After values with exact JSON only in the collapsed audit', () => {
   const diff = [{ field: unsafe, before: 'An earlier value', after: unsafe }];
   const html = render({ current: { name: 'Before' }, diff, theory: null }, { currentCid: 'cid-1' });
