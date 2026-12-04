@@ -74,6 +74,9 @@ These confirmation links require the person's browser session.
 | `SESSION_ENCRYPTION_KEY` | none | A warning is logged. The server runs, and the public index is still saved, but the encrypted stores (sign-in sessions, MCP clients, pending confirmations) are not. After a restart everyone signs in again. The value is 32 random bytes in base64. |
 | `ATPROTO_PRIVATE_KEY` | none | The server starts without sign-in: the index, the API and the two read tools work. There are no account tools and no confirm page. The value is a signing key (ES256, as a JWK) in base64. A key that cannot be read does the same and logs why. |
 | `MCP_JWT_SECRET` | none | Same as a missing `ATPROTO_PRIVATE_KEY`. It must be at least 32 characters. |
+| `EXTERNAL_MCP_RESOURCE_URL` | none | Sign-in for another MCP server (fti-discovery) is off. Set all three `EXTERNAL_MCP_` variables to turn it on. If one is missing or wrong, it stays off and the log says why. The value is that server's resource URL. It must match the other server's own setting exactly (for fti-discovery, `FTI_RESOURCE_URL`), including the `/mcp` path. |
+| `EXTERNAL_MCP_SCOPE` | none | Same as a missing `EXTERNAL_MCP_RESOURCE_URL`. It must be the scope the other server checks. For fti-discovery that is `fti:discover`, fixed in its code. |
+| `EXTERNAL_MCP_SIGNING_KEY` | none | Same as a missing `EXTERNAL_MCP_RESOURCE_URL`. An ES256 key as a JWK in base64, with a `kid`. It must not be the same key as `ATPROTO_PRIVATE_KEY`. |
 | `JETSTREAM_URL` | `wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=org.itfti.profile` | The default is used. |
 | `RELAY_URL` | `https://relay1.us-east.bsky.network` | The default is used. |
 | `NODE_ENV` | none | Set it to `production`. The code does not read it. It only turns on Express's production mode. Error replies never include a stack trace either way. |
@@ -101,6 +104,8 @@ node -e "const c=require('node:crypto');const j=c.generateKeyPairSync('ec',{name
 ```
 
 The server publishes only the public half of the key, at `/jwks.json`.
+
+`EXTERNAL_MCP_SIGNING_KEY`: the same command as `ATPROTO_PRIVATE_KEY`, run again so the key is different. Its public half is published at `/.well-known/jwks.json`.
 
 ## Running it locally
 
@@ -164,6 +169,8 @@ Everything is in `DATA_DIR`. Changes are written about every 30 seconds and when
 | `mcp-signed-out.enc` | When each account last signed out. | Yes |
 | `pending-writes.enc` | Changes waiting for confirmation. | Yes |
 
+When the `EXTERNAL_MCP_` variables are set, itfti-server also learns who signs in to that other server. `mcp-clients.enc` keeps the refresh-token hash for each client, with the DID and the server it was issued for. Signing in to it shares only the person's DID. It gives no permission to publish or change their profile, and no Bluesky session is kept for it.
+
 Logs hold the MCP method, the tool name, the account's DID, MCP client ids, and status and error messages. These include why a token was rejected, the result of each confirmation, and errors from sign-in, storage and the index. A rejected token is not logged once its sender is over the rate limit. Logs never hold tokens, tool arguments, authorization links, callback parameters or confirmation ids.
 
 ## Rotating secrets
@@ -171,6 +178,7 @@ Logs hold the MCP method, the tool name, the account's DID, MCP client ids, and 
 - `SESSION_ENCRYPTION_KEY`: the encrypted files can no longer be read. They are dropped at start-up with a warning. Everyone signs in again and open confirmation links stop working. The public index stays.
 - `ATPROTO_PRIVATE_KEY`: stored Bluesky sessions name the old key, so they stop working. MCP tokens and browser sessions stay valid, so people are not asked to sign in again: the agent still looks connected, but confirming a change fails. To fix this, each person runs `profile_sign_out` and reconnects their agent, or opens `/auth/login`. The published public key changes at `/jwks.json`. Nothing in anyone's account changes.
 - `MCP_JWT_SECRET`: every access token stops working at once. MCP clients that hold a refresh token get a new access token on their next refresh without the person signing in again.
+- `EXTERNAL_MCP_SIGNING_KEY`: access tokens for the other server stop working at once, because the old key is no longer published. Clients that hold a refresh token get a new access token on their next refresh. To avoid that, publish the new key beside the old one first (the code doesn't do this yet).
 - `PUBLIC_BASE_URL`: do not change it casually. It is the address in every sign-in and every token, so everyone signs in again.
 
 ## Licence
