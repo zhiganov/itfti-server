@@ -109,3 +109,45 @@ The read-only index and `project_get`/`project_search` (slice 6), in-chat
 approval for project edits, readings, contributor confirmation, moving. After
 this merges, Claude updates the ItF project draft guide to use these tools when
 the hosted MCP is connected, and the app's privacy page.
+
+## Addition (2026-12-04): wait for the decision, ask for changes, show the diagram
+
+Added while the first version was in progress. Build these in the same PR.
+The pattern comes from impeccable's live mode: the agent waits for the
+person's choice in the browser instead of the person reporting back in chat.
+
+1. **`project_publish_wait`.** Takes a pending id returned by
+   `project_publish`, `project_unpublish` or `theory_unpublish` (return that id
+   alongside `confirmUrl`). Waits up to 50 seconds, then returns one of:
+   - `approved`, with the written URIs and the public link;
+   - `partial`, when the project was written and the theory failed;
+   - `cancelled`;
+   - `changes_requested`, with the person's note;
+   - `expired`;
+   - `still_waiting`.
+   Bound to the same DID and client as the pending action. The outcome is
+   kept until the pending action's expiry so a call after the decision still
+   gets it. The tool description tells the agent to call again on
+   `still_waiting`, to revise and call `project_publish` again on
+   `changes_requested`, and to stop on the others. Use a held request or a
+   short internal wait; no client-side polling faster than one call per
+   response.
+2. **Ask for changes.** On the confirmation page, beside approve and cancel:
+   a text box (up to 1,000 characters) and "Ask for changes". It closes the
+   pending action without writing and passes the note to
+   `project_publish_wait`. Treat the note as text from the person, escaped
+   everywhere it is shown.
+3. **The diagram.** The confirmation page shows the theory of change as on
+   the app's project page: the text list first, then the diagram drawn with
+   the vendored `toc-mermaid.mjs` and Mermaid `12.4.1`, loaded with a dynamic
+   `import()` from this server's own static files, `securityLevel: 'strict'`,
+   `LR` above 720px and `TD` below, in its own scrolling box. If it fails,
+   keep the text and say the diagram couldn't be drawn.
+   - CSP: allow `style-src 'unsafe-inline'` on the confirmation route only,
+     never on sign-in, OAuth or API routes, and never touch `script-src`
+     beyond `'self'`. Test the headers on each route.
+   - Bundle the Mermaid chunk with the same build approach the server uses
+     for its static assets; if it has none, say in the PR what you added.
+4. **Checks.** Add tests for every `project_publish_wait` outcome, the wait
+   binding to DID and client, the note's escaping, and the CSP per route.
+   Screenshot the confirmation page with the diagram at 390px and 1280px.
