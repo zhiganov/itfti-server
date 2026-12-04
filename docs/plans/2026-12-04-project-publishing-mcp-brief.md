@@ -151,3 +151,35 @@ person's choice in the browser instead of the person reporting back in chat.
 4. **Checks.** Add tests for every `project_publish_wait` outcome, the wait
    binding to DID and client, the note's escaping, and the CSP per route.
    Screenshot the confirmation page with the diagram at 390px and 1280px.
+
+## Review fixes (2026-12-04, for PR #29)
+
+Push these to the same branch, `feat/project-publishing-mcp`.
+
+1. **Project tags aren't normalised on this path.** `src/rules/project-draft.js`
+   and `src/rules/projects.js` are pinned at itfti-website `bf64257`, before
+   itfti-website#78 added area normalisation to the project draft. So a project
+   published through `project_publish` stores tags as typed ("Food Sharing",
+   "food sharing") while the app stores them lowercased and de-duplicated.
+   Sync both files from itfti-website `main` (`5975233` or later), update
+   `SOURCE.json`, and add a test that a published project's `areas` come out
+   normalised.
+2. **The confirmation page reads like a debug view.** People approve here, so
+   lead with what they will see on the project page, and keep the exact record
+   one click away:
+   - first: the project as the public page shows it: name, summary, areas of
+     impact, status, links, reports and "How to support this project", then
+     the theory of change (text list, uncertainty, note, diagram) as now;
+   - for an edit: the changed fields as "Before" and "After" in plain text,
+     not JSON;
+   - the account as the handle, with the DID in small text;
+   - the expiry as "This link expires at 12:40 UTC (in 10 minutes)", not an
+     ISO timestamp;
+   - leave out "Account server" when it is unknown;
+   - move the project key, theory key, record URI, current CID and the exact
+     JSON into a collapsed "Exact record" section (`details`) below the
+     buttons. Keep it complete: it is the audit view.
+   Keep the profile confirmation page as it is.
+
+Then rerun `npm test`, refresh the two screenshots, and list the fixes in a
+PR comment.
