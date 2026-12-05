@@ -3,10 +3,12 @@ const form = input.form;
 const list = document.getElementById('handle-suggestions');
 const status = document.getElementById('handle-search-status');
 const directory = document.getElementById('handle-autocomplete').dataset.directory;
+const submitButtons = form.querySelectorAll('button[type="submit"]');
 const resultLimit = 4;
 let debounce;
 let pending;
 let active = -1;
+let submitting = false;
 
 document.getElementById('handle-search-help').hidden = false;
 input.setAttribute('role', 'combobox');
@@ -27,7 +29,7 @@ function dismiss() {
   input.setAttribute('aria-expanded', 'false');
   list.hidden = true;
   list.replaceChildren();
-  status.textContent = '';
+  if (!submitting) status.textContent = '';
 }
 
 function showMatches(actors) {
@@ -92,6 +94,7 @@ async function search(query) {
 }
 
 function queueSearch() {
+  if (submitting) return;
   dismiss();
   const query = input.value.trim().replace(/^@+/, '');
   if (query.length < 3 || query.length > 253 || !/^[a-z0-9.-]+$/i.test(query)) return;
@@ -99,6 +102,7 @@ function queueSearch() {
 }
 
 function choose(option) {
+  if (submitting) return;
   input.value = option.dataset.handle;
   form.requestSubmit();
 }
@@ -113,8 +117,28 @@ input.addEventListener('blur', stopSearch);
 document.addEventListener('click', (event) => {
   if (event.target !== input && !list.contains(event.target)) dismiss();
 });
-form.addEventListener('submit', dismiss);
+form.addEventListener('submit', (event) => {
+  if (submitting) {
+    event.preventDefault();
+    return;
+  }
+  submitting = true;
+  dismiss();
+  input.readOnly = true;
+  // Keep successful form controls enabled so a Cancel submitter sends its value.
+  for (const button of submitButtons) button.setAttribute('aria-disabled', 'true');
+  status.textContent = event.submitter?.value === 'deny'
+    ? 'Returning to the connected app…'
+    : 'Opening Bluesky sign-in…';
+});
 window.addEventListener('pagehide', dismiss);
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted || !submitting) return;
+  submitting = false;
+  input.readOnly = false;
+  for (const button of submitButtons) button.removeAttribute('aria-disabled');
+  dismiss();
+});
 
 // Keep focus on the field while a mouse or tap activates a suggestion.
 list.addEventListener('mousedown', (event) => event.preventDefault());

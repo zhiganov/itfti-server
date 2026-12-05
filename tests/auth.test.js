@@ -709,18 +709,12 @@ test('restoreSession returns the live session, or null (logging only the DID) wh
   }
 });
 
-test('signOut revokes remotely and deletes the stored session; a failed revoke still deletes locally', async () => {
+test('signOut without saved provider credentials reports unconfirmed revocation', async () => {
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
   try {
-    let revoked = 0;
-    fake.restoreResult = { did: USER, signOut: async () => { revoked++; } };
-    assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: true });
-    assert.equal(revoked, 1);
-    fake.restoreResult = { did: USER, signOut: async () => { throw new Error('offline'); } };
-    assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: false });
-    fake.restoreResult = null;
-    assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: false });
+    assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: false, remoteRevocation: 'unconfirmed' });
+    assert.deepEqual(fake.calls.restore, [], 'sign-out must not refresh a missing session');
   } finally {
     await t.cleanup();
   }

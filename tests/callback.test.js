@@ -27,7 +27,7 @@ const json = (value) => new Response(JSON.stringify(value), { headers: { 'conten
 
 // The account server. `sentState` is the state it was given; `tokenCalls` counts code exchanges.
 function fakeNetwork() {
-  const net = { sentState: null, pars: [], tokenCalls: 0 };
+  const net = { sentState: null, pars: [], tokenCalls: 0, revocations: [] };
   net.fetch = async (input, init) => {
     const request = new Request(input, init);
     switch (request.url) {
@@ -37,6 +37,7 @@ function fakeNetwork() {
         return json({
           issuer: ISSUER, authorization_endpoint: `${ISSUER}/authorize`, token_endpoint: `${ISSUER}/token`,
           pushed_authorization_request_endpoint: `${ISSUER}/par`,
+          ...(!net.noRevocationEndpoint && { revocation_endpoint: `${ISSUER}/revoke` }),
           token_endpoint_auth_methods_supported: ['private_key_jwt'],
           token_endpoint_auth_signing_alg_values_supported: ['ES256'],
           dpop_signing_alg_values_supported: ['ES256'], response_types_supported: ['code'],
@@ -48,12 +49,26 @@ function fakeNetwork() {
         net.sentState = params.get('state');
         return json({ request_uri: 'urn:ietf:params:oauth:request_uri:fictional', expires_in: 60 });
       }
-      case `${ISSUER}/token`:
-        net.tokenCalls++;
+      case `${ISSUER}/token`: {
+        const call = ++net.tokenCalls;
+        await net.waitForToken?.();
         return json({
           token_type: 'DPoP', sub: USER, scope: net.returnedScope ?? net.pars.at(-1).get('scope'),
-          expires_in: 3600, access_token: 'fictional-access', refresh_token: 'fictional-refresh',
+          expires_in: 3600, access_token: `fictional-access-${call}`, refresh_token: `fictional-refresh-${call}`,
         });
+      }
+      case `${ISSUER}/revoke`: {
+        const params = new URLSearchParams(await request.text());
+        net.revocations.push(params.get('token'));
+        if (net.failRevocation) {
+          return new Response('{"error":"temporary","error_description":"private-provider-error-detail"}', {
+            status: 503, headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response();
+      }
+      case `${PDS}/xrpc/com.atproto.repo.getRecord`:
+        return net.readRecord(request);
       case `https://plc.directory/${encodeURIComponent(USER)}`:
         return json({
           '@context': 'https://www.w3.org/ns/did/v1', id: USER, alsoKnownAs: ['at://someone.example.test'],
@@ -168,6 +183,13 @@ async function goToBluesky(t, who, flow) {
 }
 
 const startSignIn = async (t, who) => goToBluesky(t, who, await allow(t, who, await openConsent(t, who)));
+
+async function startBrowserSignIn(t, who) {
+  const query = new URLSearchParams({ return: '/confirm/abc', handle: PDS });
+  const start = who.keep(await fetch(`${t.url}/auth/login?${query}`, { redirect: 'manual', headers: who.header('/auth/login') }));
+  assert.equal(start.status, 302);
+  return t.net.sentState;
+}
 
 const returnFromBluesky = (t, who, state, result = { code: 'fictional-code' }) =>
   fetch(`${t.url}/auth/callback?${new URLSearchParams({ iss: ISSUER, state, ...result })}`, {
@@ -297,8 +319,14 @@ test('two MCP sign-ins at once in one browser both finish', () => withServer(asy
   const openedTwo = await openConsent(t, me);
   const one = await goToBluesky(t, me, await allow(t, me, openedOne));
   const two = await goToBluesky(t, me, await allow(t, me, openedTwo));
-  await assertSignedIn(t, two, await returnFromBluesky(t, me, two.state));
-  await assertSignedIn(t, one, await returnFromBluesky(t, me, one.state));
+  const [oneReturn, twoReturn] = await Promise.all([
+    returnFromBluesky(t, me, one.state), returnFromBluesky(t, me, two.state),
+  ]);
+  await assertSignedIn(t, two, twoReturn);
+  await assertSignedIn(t, one, oneReturn);
+  assert.equal(t.net.revocations.length, 1, 'one grant has been superseded');
+  assert.equal((await t.auth.signOut(USER)).remoteRevoked, true);
+  assert.deepEqual([...t.net.revocations].sort(), ['fictional-refresh-1', 'fictional-refresh-2']);
 }));
 
 test('a finished return cannot be replayed', () => withServer(async (t) => {
@@ -315,14 +343,148 @@ test('a finished return cannot be replayed', () => withServer(async (t) => {
 test('browser sign-in still works, also with an MCP sign-in under way', () => withServer(async (t) => {
   const me = browser(t.clock);
   await startSignIn(t, me);
-  const query = new URLSearchParams({ return: '/confirm/abc', handle: PDS });
-  const start = me.keep(await fetch(`${t.url}/auth/login?${query}`, { redirect: 'manual', headers: me.header('/auth/login') }));
-  assert.equal(start.status, 302);
-  const res = await returnFromBluesky(t, me, t.net.sentState);
+  const state = await startBrowserSignIn(t, me);
+  const res = await returnFromBluesky(t, me, state);
   assert.equal(res.status, 302);
   assert.equal(res.headers.get('location'), '/confirm/abc');
   const cookie = browserSessions(res)[0].split(';')[0];
   assert.deepEqual(t.auth.getBrowserSession({ headers: { cookie } }), { did: USER });
+}));
+
+test('browser reauthorization retires the earlier MCP grant without signing the app out', () => withServer(async (t) => {
+  const me = browser(t.clock);
+  const flow = await startSignIn(t, me);
+  const tokens = await assertSignedIn(t, flow, await returnFromBluesky(t, me, flow.state));
+  const newer = await returnFromBluesky(t, me, await startBrowserSignIn(t, me));
+  assert.equal(newer.status, 302);
+  assert.deepEqual(t.net.revocations, ['fictional-refresh-1']);
+  assert.equal(t.auth.verifyMcpToken(tokens.access_token)?.did, USER);
+  const cookie = browserSessions(newer)[0].split(';')[0];
+  assert.equal(t.auth.getBrowserSession({ headers: { cookie } })?.did, USER);
+  await fetch(`${t.url}/auth/logout`, { method: 'POST', headers: { cookie } });
+  assert.deepEqual(t.net.revocations, ['fictional-refresh-1'], 'browser-only logout does not revoke a grant');
+  assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: true, remoteRevocation: 'acknowledged' });
+  assert.deepEqual(t.net.revocations, ['fictional-refresh-1', 'fictional-refresh-2']);
+  assert.equal(t.auth.verifyMcpToken(tokens.access_token), null);
+  assert.equal(await t.auth.restoreSession(USER), null);
+}));
+
+test('provider error and no revocation endpoint still allow full local sign-out', async () => {
+  for (const expected of ['failed', 'unconfirmed']) {
+    await withServer(async (t) => {
+      t.net.noRevocationEndpoint = expected === 'unconfirmed';
+      t.net.failRevocation = expected === 'failed';
+      const me = browser(t.clock);
+      const flow = await startSignIn(t, me);
+      const tokens = await assertSignedIn(t, flow, await returnFromBluesky(t, me, flow.state));
+      const res = await fetch(`${t.url}/mcp`, {
+        method: 'POST',
+        headers: { ...MCP_HEADERS, 'content-type': 'application/json', authorization: `Bearer ${tokens.access_token}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'profile_sign_out', arguments: {} } }),
+      });
+      assert.equal(res.status, 200);
+      const rpc = await res.json();
+      const result = JSON.parse(rpc.result.content[0].text);
+      assert.equal(result.signedOut, true);
+      assert.equal(result.remoteRevoked, false);
+      assert.equal(result.remoteRevocation, expected);
+      assert.match(result.note, /not confirmed/);
+      assert.equal(t.auth.verifyMcpToken(tokens.access_token), null);
+      assert.equal((await refresh(t, flow.client, tokens.refresh_token)).status, 400);
+      assert.equal(await t.auth.restoreSession(USER), null);
+      assert.deepEqual(t.net.revocations, expected === 'failed' ? ['fictional-refresh-1'] : []);
+      const logged = Object.values(t.logger.logs).flat().join('\n');
+      assert.doesNotMatch(logged, /private-provider-error-detail|fictional-refresh|fictional-access/);
+    });
+  }
+});
+
+test('a rejected return and an unconfirmed cleanup leave the active sign-in usable', () => withServer(async (t) => {
+  const me = browser(t.clock);
+  const browserReturn = await returnFromBluesky(t, me, await startBrowserSignIn(t, me));
+  const browserCookie = browserSessions(browserReturn)[0].split(';')[0];
+  const lateState = await startBrowserSignIn(t, me);
+  const denied = await returnFromBluesky(t, me, lateState, { error: 'access_denied' });
+  assert.equal(denied.status, 400);
+  assert.deepEqual(t.net.revocations, []);
+  assert.ok(await t.auth.restoreSession(USER));
+
+  const flow = await startSignIn(t, me);
+  t.net.failRevocation = true;
+  const tokens = await assertSignedIn(t, flow, await returnFromBluesky(t, me, flow.state));
+  assert.deepEqual(t.net.revocations, ['fictional-refresh-1']);
+  assert.equal(t.auth.getBrowserSession({ headers: { cookie: browserCookie } })?.did, USER);
+  assert.ok(await t.auth.restoreSession(USER));
+
+  t.net.failRevocation = false;
+  assert.deepEqual(await t.auth.signOut(USER), { remoteRevoked: false, remoteRevocation: 'unconfirmed' });
+  assert.deepEqual(t.net.revocations, ['fictional-refresh-1', 'fictional-refresh-2']);
+  assert.equal(t.auth.getBrowserSession({ headers: { cookie: browserCookie } }), null);
+  assert.equal(t.auth.verifyMcpToken(tokens.access_token), null);
+}));
+
+test('a browser callback that overlaps full sign-out does not restore access', { timeout: 10_000 }, () => withServer(async (t) => {
+  const me = browser(t.clock);
+  const flow = await startSignIn(t, me);
+  const tokens = await assertSignedIn(t, flow, await returnFromBluesky(t, me, flow.state));
+  const state = await startBrowserSignIn(t, me);
+  const began = Promise.withResolvers();
+  const complete = Promise.withResolvers();
+  t.net.waitForToken = () => {
+    began.resolve();
+    return complete.promise;
+  };
+  const pending = returnFromBluesky(t, me, state);
+  await began.promise;
+  let signedOut;
+  try {
+    signedOut = await t.auth.signOut(USER);
+  } finally {
+    complete.resolve();
+  }
+  const refused = await pending;
+  assert.equal(signedOut.remoteRevoked, true);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(browserSessions(refused), []);
+  // Restore waits for the same per-account lock as rejected-grant cleanup.
+  assert.equal(await t.auth.restoreSession(USER), null);
+  assert.deepEqual(t.net.revocations, ['fictional-refresh-1', 'fictional-refresh-2']);
+  assert.equal(t.auth.verifyMcpToken(tokens.access_token), null);
+}));
+
+test('a stale restored session cannot retry with or discard the replacement grant', { timeout: 10_000 }, () => withServer(async (t) => {
+  const me = browser(t.clock);
+  const flow = await startSignIn(t, me);
+  await assertSignedIn(t, flow, await returnFromBluesky(t, me, flow.state));
+  const old = await t.auth.restoreSession(USER);
+  const began = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const receivedAuth = [];
+  t.net.readRecord = async (request) => {
+    const authorization = request.headers.get('authorization');
+    receivedAuth.push(authorization);
+    if (authorization === 'DPoP fictional-access-1') {
+      began.resolve();
+      await release.promise;
+      return new Response(null, { status: 401, headers: { 'www-authenticate': 'DPoP error="invalid_token"' } });
+    }
+    return json({ ok: true });
+  };
+  const staleRead = old.fetchHandler('/xrpc/com.atproto.repo.getRecord');
+  await began.promise;
+  try {
+    const newer = await returnFromBluesky(t, me, await startBrowserSignIn(t, me));
+    assert.equal(newer.status, 302);
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await staleRead).status, 401);
+  assert.equal(t.net.tokenCalls, 2, 'the stale request must not refresh the replacement grant');
+  await old.signOut().catch(() => {});
+  const current = await t.auth.restoreSession(USER);
+  assert.equal((await current.fetchHandler('/xrpc/com.atproto.repo.getRecord')).status, 200);
+  assert.deepEqual(receivedAuth, ['DPoP fictional-access-1', 'DPoP fictional-access-2']);
+  assert.deepEqual(t.net.revocations, ['fictional-refresh-1']);
 }));
 
 const externalServer = (fn) => withServer(fn, { external: true });

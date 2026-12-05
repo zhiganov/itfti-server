@@ -45,7 +45,7 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | `profile_unpublish` | Yes | Prepares removal by `expectedCid`. Returns the removal diff and an `approvalId` for a connection with text publishing, or a browser `confirmUrl`. |
 | `profile_confirm_removal` | Yes, plus a text publishing grant | Removes the reviewed profile after the person explicitly approves its `approvalId` in chat. |
 | `profile_revoke_publishing` | Yes | Revokes publishing permission for this connection while leaving it signed in. |
-| `profile_sign_out` | Yes | Revokes this server's access to the person's account and deletes the stored session. |
+| `profile_sign_out` | Yes | Signs the account out of ItFtI and reports separately whether Bluesky acknowledged revocation. |
 | `project_list` | Yes | Lists projects held in your account and their theory versions, with current CIDs. Unclaimed projects include inferred theories. |
 | `project_publish` | Yes | Validates a local project draft and returns its account, fields or diff and theory text. Returns an `approvalId` for eligible text changes or a browser `pendingId` and `confirmUrl`. Does not write. |
 | `project_unpublish` | Yes | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove the listed theories too. Does not write. |
@@ -132,6 +132,10 @@ At sign-in, check **Allow this app to publish updates to my ItFtI profile** if y
 Review the diff in OpenCode and say **publish** when it matches what you want. The client uses the `updateId` from the draft. That ID expires after ten minutes and can be used once, by the connection that prepared it. If the profile has changed, review a newly prepared draft before publishing. An uncertain save should be checked by reading the profile before making another attempt.
 
 The publishing grant delegates write authority to the client. The server can verify the grant, the exact prepared draft and the profile revision; it relies on the client to ask the person before calling the tool. To remove the grant, ask OpenCode to call `profile_revoke_publishing`. Full sign-out also removes grants from all connections for that account.
+
+`profile_sign_out` clears the account's ItFtI connections, browser sessions and pending actions even if Bluesky is unavailable. `signedOut` reports the local result. `remoteRevocation` is `acknowledged`, `failed` (a provider error response), or `unconfirmed`; the existing `remoteRevoked` flag is true only when the provider acknowledged revocation and no earlier tracked attempt remains unconfirmed. An acknowledgment does not prove that grants ItFtI no longer holds have disappeared. You can remove remaining ItFtI grants in Bluesky’s Connected Apps. Signing out of the browser alone still clears only that browser session.
+
+A successful Bluesky reauthorization replaces the saved account credentials and attempts to revoke the superseded grant. A failed replacement or provider cleanup does not discard the working sign-in.
 
 ### Confirm a write in the browser
 
