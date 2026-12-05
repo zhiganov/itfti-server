@@ -314,16 +314,18 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
     },
     {
       name: 'profile_sign_out',
-      description: "Sign the person out: revoke this server's access to their account and delete the stored session.",
+      description: 'End the ItFtI sign-in for this account and report whether Bluesky acknowledged revocation.',
       inputSchema: { type: 'object', properties: {} },
       annotations: { readOnlyHint: false },
       requiresAuth: true,
       async handler(args, ctx) {
         pending.removeAll(ctx.did);
-        const { remoteRevoked } = await auth.signOut(ctx.did);
-        logger.info(`Signed out ${ctx.did} (remote revoke ${remoteRevoked ? 'done' : 'not done'})`);
-        const result = { signedOut: true, remoteRevoked };
-        if (!remoteRevoked) result.note = 'The stored session was deleted here, but the access could not be revoked at your account server. You can remove it in your Bluesky settings.';
+        const { remoteRevoked, remoteRevocation } = await auth.signOut(ctx.did);
+        logger.info(`Signed out ${ctx.did} (Bluesky revocation ${remoteRevoked ? 'acknowledged' : 'unconfirmed'})`);
+        const result = { signedOut: true, remoteRevoked, remoteRevocation };
+        if (!remoteRevoked) {
+          result.note = 'You’re signed out of ItFtI. Revocation of all known Bluesky sessions was not confirmed. You can remove any remaining ItFtI sessions in Bluesky’s Connected Apps.';
+        }
         return result;
       },
     },

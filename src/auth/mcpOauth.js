@@ -208,6 +208,8 @@ export function createMcpOauth({
   store.register('mcp-signed-out', signedOutAt, { encrypted: true });
   // did -> number of sign-outs since this process started; lets a grant in flight notice one.
   const signOutCount = new Map();
+  let signOutSequence = 0;
+  const signOutGeneration = (did) => did === undefined ? signOutSequence : (signOutCount.get(did) ?? 0);
 
   const refreshHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
   const profileResource = `${publicBaseUrl}/mcp`;
@@ -387,7 +389,7 @@ export function createMcpOauth({
   // dropped. A client still bound, with no sign-out, keeps refusing a different DID.
   async function revokeDid(did) {
     signedOutAt.set(did, Math.max(now(), (signedOutAt.get(did) ?? 0) + 1));
-    signOutCount.set(did, (signOutCount.get(did) ?? 0) + 1);
+    signOutCount.set(did, ++signOutSequence);
     store.markDirty('mcp-signed-out');
     const unbound = new Set();
     for (const client of clients.list()) {
@@ -505,10 +507,10 @@ export function createMcpOauth({
   }
 
   // If `state` belongs to an MCP flow, issues a one-time code carrying the DID and
-  // returns the redirect URL for the MCP client. Otherwise returns null. The DID is
+  // returns its outcome and redirect URL. Otherwise returns null. The DID is
   // NOT bound to the client here: anyone who knows a client_id can start a flow, so
   // binding happens at token exchange and never changes afterwards.
-  async function tryMcpCallback(state, did) {
+  function completeMcpCallback(state, did) {
     if (!isString(state)) return null;
     const pending = pendingAuths.get(state);
     if (!pending || pending.kind !== 'atproto') return null;
@@ -519,11 +521,12 @@ export function createMcpOauth({
 
   function finishConsent(pending, did) {
     if (pending.createdAt < now() - PENDING_TTL_MS || !grantMatches(pending, pending.resource)) {
-      return clientRedirect(pending, { error: 'access_denied' });
+      return { redirect: clientRedirect(pending, { error: 'access_denied' }), acceptGrant: false };
     }
-    if (!clients.get(pending.mcpClientId)) {
+    const client = clients.get(pending.mcpClientId);
+    if (!client) {
       logger.warn(`MCP callback: client ${pending.mcpClientId} is no longer registered`);
-      return clientRedirect(pending, { error: 'access_denied' });
+      return { redirect: clientRedirect(pending, { error: 'access_denied' }), acceptGrant: false };
     }
     const code = crypto.randomBytes(32).toString('hex');
     sweep(authCodes, CODE_TTL_MS, now);
@@ -539,7 +542,7 @@ export function createMcpOauth({
       createdAt: now(),
     });
     store.markDirty('mcp-auth-codes');
-    return clientRedirect(pending, { code });
+    return { redirect: clientRedirect(pending, { code }), acceptGrant: !client.did || client.did === did };
   }
 
   const router = Router();
@@ -661,7 +664,7 @@ export function createMcpOauth({
       if (getBrowserSession(req)?.did !== pending.browserDid) {
         return sendSignInRestart(res, 'Your signed-in account changed. Start again to choose which identity to share.');
       }
-      return res.redirect(finishConsent(pending, pending.browserDid));
+      return res.redirect(finishConsent(pending, pending.browserDid).redirect);
     }
     // An already-open consent page can still opt in to the narrower profile-update grant.
     const allowTextPublishing = !external && allow_text_publishing === 'yes';
@@ -798,5 +801,5 @@ export function createMcpOauth({
     }
   });
 
-  return { router, checkMcpCallback, retryMcpCallback, tryMcpCallback, verifyMcpToken, revokeDid, canPublishProfileUpdate, canPublishText, revokeProfileUpdates };
+  return { router, checkMcpCallback, retryMcpCallback, completeMcpCallback, verifyMcpToken, revokeDid, signOutGeneration, canPublishProfileUpdate, canPublishText, revokeProfileUpdates };
 }

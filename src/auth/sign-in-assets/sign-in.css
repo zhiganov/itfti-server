@@ -187,17 +187,19 @@ button {
   transition: background-color .2s ease-out, border-color .2s ease-out, color .2s ease-out;
 }
 
-button:hover {
+button:not([aria-disabled="true"]):hover {
   background: var(--ink-hover);
   border-color: var(--ink-hover);
 }
-button:active { transform: translateY(1px); }
+button:not([aria-disabled="true"]):active { transform: translateY(1px); }
+
+button[aria-disabled="true"] { cursor: wait; }
 
 button.deny {
   background: var(--paper);
   color: var(--ink);
 }
-button.deny:hover {
+button.deny:not([aria-disabled="true"]):hover {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--paper);
@@ -229,5 +231,5 @@ footer a {
 
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
-  button:active { transform: none; }
+  button:not([aria-disabled="true"]):active { transform: none; }
 }

@@ -1,12 +1,14 @@
 // Ported from Citizen-Infra/avails server/src/routes/auth.js and server/src/lib/sessionStore.js (AGPL-3.0)
 import { Router } from 'express';
 import cookieParser from 'cookie-parser';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import { JoseKey } from '@atproto/jwk-jose';
+import { OAuthResponseError } from '@atproto/oauth-client-node';
 import rateLimit from 'express-rate-limit';
 import { SCOPE } from '../rules/config.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
-import { BudgetedOAuthClient } from './budgetedOAuthClient.js';
+import { BudgetedOAuthClient, oauthSessionLock } from './budgetedOAuthClient.js';
 import { createExternalTokens, IDENTITY_SCOPE } from './externalTokens.js';
 import { createMcpOauth, sendHandlePage, sendSignInRestart } from './mcpOauth.js';
 import { cleanHandle } from '../html.js';
@@ -80,6 +82,14 @@ function parseKey(privateKeyB64) {
   return JoseKey.fromImportable(json);
 }
 
+function sameGrant(left, right) {
+  const one = left?.tokenSet;
+  const two = right?.tokenSet;
+  if (!one || !two) return false;
+  return one.access_token === two.access_token ||
+    (one.refresh_token && one.refresh_token === two.refresh_token);
+}
+
 /**
  * Builds the sign-in chain. Nothing here touches the network until a request
  * needs it: the ATProto client is built lazily and sessions are restored only
@@ -119,18 +129,32 @@ export async function createAuth({
   store.register('browser-sessions', browserSessions, { encrypted: true });
 
   const requestLock = createLock();
+  const signInCallback = new AsyncLocalStorage();
   const key = atprotoClient ? null : await parseKey(privateKeyB64);
+  function saveProfileSession(did, value) {
+    oauthSessions.set(did, value);
+    store.markDirty('atproto-sessions');
+  }
+  function deleteProfileSession(did) {
+    if (oauthSessions.delete(did)) store.markDirty('atproto-sessions');
+  }
   const profileSessionStore = {
     async set(sub, value) {
-      oauthSessions.set(sub, value);
-      store.markDirty('atproto-sessions');
+      const callback = signInCallback.getStore();
+      if (callback) {
+        // The SDK saves before returning the verified state. Accept a new grant
+        // only after the request has also passed ItFtI's browser and flow checks.
+        callback.grant = { did: sub, value };
+      } else {
+        const priorRevocationUnconfirmed = oauthSessions.get(sub)?.priorRevocationUnconfirmed;
+        saveProfileSession(sub, { ...value, ...(priorRevocationUnconfirmed && { priorRevocationUnconfirmed }) });
+      }
     },
     async get(sub) {
       return oauthSessions.get(sub);
     },
     async del(sub) {
-      oauthSessions.delete(sub);
-      store.markDirty('atproto-sessions');
+      deleteProfileSession(sub);
     },
   };
   // The SDK checks the returned DID against the upstream issuer. This flow needs
@@ -207,25 +231,69 @@ export async function createAuth({
     }
   }
 
-  // Revokes the person's ATProto session where the SDK allows it, then removes every
-  // local trace: the OAuth session and each browser session for the DID.
-  async function signOut(did) {
-    let remoteRevoked = false;
-    const session = await restoreSession(did);
-    if (session && typeof session.signOut === 'function') {
-      try {
-        await session.signOut();
-        remoteRevoked = true;
-      } catch (err) {
-        logger.warn(`Could not revoke the ATProto session for ${did} (${err.name || 'error'})`);
-      }
+  async function revokeProfileGrant(value) {
+    if (!value || !client.revokeStoredSession) return 'unconfirmed';
+    try {
+      if (await client.revokeStoredSession(value)) return 'acknowledged';
+      return 'unconfirmed';
+    } catch (err) {
+      logger.warn('Bluesky did not acknowledge a profile grant revocation.');
+      return err instanceof OAuthResponseError ? 'failed' : 'unconfirmed';
     }
-    if (oauthSessions.delete(did)) store.markDirty('atproto-sessions');
-    let browserChanged = false;
-    for (const [id, b] of browserSessions) if (b.did === did) browserChanged = browserSessions.delete(id) || browserChanged;
-    if (browserChanged) store.markDirty('browser-sessions');
-    await mcp.revokeDid(did);
-    return { remoteRevoked };
+  }
+
+  // Called with the per-DID session lock held. Commit the new credentials first:
+  // failed validation or storage must not revoke the working grant.
+  async function acceptProfileGrant(callback) {
+    if (!callback.grant) return true;
+    const { did, value } = callback.grant;
+    const previous = oauthSessions.get(did);
+    const retirePrevious = !!previous && !sameGrant(previous, value);
+    const priorRevocationUnconfirmed = !!previous?.priorRevocationUnconfirmed;
+    const next = { ...value, priorRevocationUnconfirmed: priorRevocationUnconfirmed || retirePrevious };
+    saveProfileSession(did, next);
+    if (await store.saveNow() === false) {
+      if (previous) saveProfileSession(did, previous);
+      else deleteProfileSession(did);
+      await store.saveNow();
+      return false;
+    }
+    callback.grant = undefined;
+    if (retirePrevious && await revokeProfileGrant(previous) === 'acknowledged' && !priorRevocationUnconfirmed) {
+      saveProfileSession(did, { ...next, priorRevocationUnconfirmed: false });
+      await store.saveNow();
+    }
+    return true;
+  }
+
+  async function discardProfileGrant(callback) {
+    if (!callback.grant) return;
+    const { did, value } = callback.grant;
+    callback.grant = undefined;
+    const current = oauthSessions.get(did);
+    if (sameGrant(current, value)) return;
+    const outcome = await revokeProfileGrant(value);
+    if (current && outcome !== 'acknowledged') {
+      saveProfileSession(did, { ...current, priorRevocationUnconfirmed: true });
+      await store.saveNow();
+    }
+  }
+
+  // Local sign-out takes effect even if the provider cannot be reached.
+  async function signOut(did) {
+    return requestLock(oauthSessionLock(did), async () => {
+      const session = oauthSessions.get(did);
+      deleteProfileSession(did);
+      let browserChanged = false;
+      for (const [id, b] of browserSessions) if (b.did === did) browserChanged = browserSessions.delete(id) || browserChanged;
+      if (browserChanged) store.markDirty('browser-sessions');
+      await mcp.revokeDid(did);
+      const current = await revokeProfileGrant(session);
+      const remoteRevocation = current === 'acknowledged' && session.priorRevocationUnconfirmed
+        ? 'unconfirmed'
+        : current;
+      return { remoteRevoked: remoteRevocation === 'acknowledged', remoteRevocation };
+    });
   }
 
   const limit = (max) =>
@@ -345,10 +413,13 @@ export async function createAuth({
         ? sendSignInRestart(res, 'This sign-in didn’t start in this browser.')
         : sendSignInRestart(res);
     }
+    const signOutGeneration = mcp.signOutGeneration();
+    const callback = {};
     let result;
     try {
-      result = await callbackClient.callback(params);
+      result = await signInCallback.run(callback, () => callbackClient.callback(params));
     } catch (err) {
+      if (callback.grant) await requestLock(oauthSessionLock(callback.grant.did), () => discardProfileGrant(callback));
       logger.warn(`Sign-in callback failed (${err.name || 'error'})`);
       return mcpCheck
         ? mcp.retryMcpCallback(res, appState)
@@ -356,32 +427,52 @@ export async function createAuth({
     }
     try {
       const did = result.session.did || result.session.sub;
-      if (mcpCheck) {
-        if (result.state !== appState) return sendSignInRestart(res);
-        const mcpRedirect = await mcp.tryMcpCallback(result.state, did);
-        if (!mcpRedirect) return sendSignInRestart(res);
-        return res.status(302).set('Location', mcpRedirect).end();
-      }
+      return await requestLock(oauthSessionLock(did), async () => {
+        if (mcp.signOutGeneration(did) > signOutGeneration) {
+          await discardProfileGrant(callback);
+          return sendSignInRestart(res);
+        }
 
-      const browser = decodeBrowserState(result.state);
-      if (!browser) return sendSignInRestart(res);
-      const cookieNonce = req.cookies?.[LOGIN_COOKIE];
-      res.clearCookie(LOGIN_COOKIE, { httpOnly: true, secure: true, sameSite: 'lax', path: '/auth' });
-      if (typeof cookieNonce !== 'string' || cookieNonce !== browser.nonce) {
-        logger.warn('Sign-in callback refused: it was not started in this browser');
-        return sendSignInRestart(res, 'This sign-in didn’t start in this browser.');
-      }
-      res.cookie(SESSION_COOKIE, createBrowserSession(did), {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'lax',
-        maxAge: SESSION_MAX_AGE_MS,
-        path: '/',
+        if (mcpCheck) {
+          const completion = result.state === appState ? mcp.completeMcpCallback(result.state, did) : null;
+          if (!completion?.acceptGrant) await discardProfileGrant(callback);
+          if (!completion) return sendSignInRestart(res);
+          if (completion.acceptGrant && !await acceptProfileGrant(callback)) {
+            await discardProfileGrant(callback);
+            return sendSignInRestart(res, 'Couldn’t save your Bluesky sign-in.', 503);
+          }
+          return res.status(302).set('Location', completion.redirect).end();
+        }
+
+        const browser = decodeBrowserState(result.state);
+        const cookieNonce = req.cookies?.[LOGIN_COOKIE];
+        if (browser) res.clearCookie(LOGIN_COOKIE, { httpOnly: true, secure: true, sameSite: 'lax', path: '/auth' });
+        if (!browser || typeof cookieNonce !== 'string' || cookieNonce !== browser.nonce) {
+          await discardProfileGrant(callback);
+          if (!browser) return sendSignInRestart(res);
+          logger.warn('Sign-in callback refused: it was not started in this browser');
+          return sendSignInRestart(res, 'This sign-in didn’t start in this browser.');
+        }
+        if (!await acceptProfileGrant(callback)) {
+          await discardProfileGrant(callback);
+          return sendSignInRestart(res, 'Couldn’t save your Bluesky sign-in.', 503);
+        }
+        res.cookie(SESSION_COOKIE, createBrowserSession(did), {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'lax',
+          maxAge: SESSION_MAX_AGE_MS,
+          path: '/',
+        });
+        res.redirect(browser.returnPath);
       });
-      res.redirect(browser.returnPath);
     } catch (err) {
       logger.error(`Sign-in callback error (${err.name || 'error'})`);
       return sendSignInRestart(res, 'Couldn’t finish signing in with Bluesky.', 500);
+    } finally {
+      if (callback.grant) {
+        await requestLock(oauthSessionLock(callback.grant.did), () => discardProfileGrant(callback));
+      }
     }
   }
 
@@ -414,6 +505,6 @@ export async function createAuth({
     revokeProfileUpdates: mcp.revokeProfileUpdates,
     getBrowserSession,
     // Completes an MCP authorization once ATProto sign-in has finished: (state, did) -> redirect URL | null.
-    tryMcpCallback: mcp.tryMcpCallback,
+    tryMcpCallback: (state, did) => mcp.completeMcpCallback(state, did)?.redirect ?? null,
   };
 }
