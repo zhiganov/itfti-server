@@ -153,9 +153,10 @@ async function openConsent(t, who, { client, ...params } = {}) {
   });
   const page = who.keep(await fetch(`${t.url}/mcp/authorize?${query}`, { headers: who.header('/mcp/authorize') }));
   assert.equal(page.status, 200);
+  const csp = page.headers.get('content-security-policy');
   const html = await page.text();
   const consentId = html.match(/name="consent_id" value="([^"]+)"/)[1];
-  return { client, verifier, consentId, html, query };
+  return { client, verifier, consentId, html, query, csp };
 }
 
 const post = (t, who, pathname, body) =>
@@ -663,6 +664,7 @@ test('a signed-in browser can share only the DID shown on the consent page', () 
   const flow = await openConsent(t, signedIn, { resource: RESOURCE });
   assert.ok(flow.html.includes(USER));
   assert.match(flow.html, /Share this identity/);
+  assert.equal(flow.csp.split('; ').at(-1), "form-action 'self' http://127.0.0.1:9999");
   const consent = await post(t, signedIn, '/mcp/consent', { consent_id: flow.consentId, decision: 'allow' });
   const response = await exchange(t, flow, returnedCode(flow, consent), { resource: RESOURCE });
   assert.equal(response.status, 200);
@@ -673,6 +675,26 @@ test('a signed-in browser can share only the DID shown on the consent page', () 
   const refused = await post(t, signedIn, '/mcp/consent', { consent_id: stale.consentId, decision: 'allow' });
   assert.equal(refused.status, 400);
   assert.match(await refused.text(), /signed-in account changed/);
+}));
+
+test('hosted consent allows the selected callback without interpolating the raw URI into its policy', () => externalServer(async (t) => {
+  const me = browser(t.clock);
+  const cases = [
+    [REDIRECT, 'http://127.0.0.1:9999'],
+    ['https://callback.example.test/return?example=value', 'https://callback.example.test'],
+    ['com.example.app://return', 'com.example.app:'],
+    ['https://callback;example.test/return', ''],
+  ];
+  const client = await (await fetch(`${t.url}/mcp/register`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: cases.map(([uri]) => uri), client_name: 'Test client' }),
+  })).json();
+  for (const [uri, source] of cases) {
+    const hosted = await openConsent(t, me, { client, redirect_uri: uri, resource: RESOURCE });
+    assert.equal(hosted.csp.split('; ').at(-1), ["form-action 'self'", source].filter(Boolean).join(' '));
+  }
+  const profile = await openConsent(t, me, { client });
+  assert.equal(profile.csp.split('; ').at(-1), "form-action 'self'");
 }));
 
 test('an upstream identity response with broader scope does not finish sign-in', () => externalServer(async (t) => {

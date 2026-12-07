@@ -55,6 +55,7 @@ function sweep(map, ttl, now) {
 
 const SIGN_IN_ASSETS = '/assets/itfti-sign-in';
 const HANDLE_DIRECTORY = 'https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead';
+const PAGE_CSP = "default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const HANDLE_PAGE_CSP = `frame-ancestors 'none'; default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src ${HANDLE_DIRECTORY}; base-uri 'none'`;
 const PAGE_HEAD = `<!DOCTYPE html>
 <html lang="en">
@@ -74,7 +75,7 @@ const PAGE_END = `</main>
 </html>`;
 
 // Sign-in pages are never framed or cached, and send no Referer off-site.
-export function sendPage(res, html, { csp = "default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" } = {}) {
+export function sendPage(res, html, { csp = PAGE_CSP } = {}) {
   res.set({
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'same-origin', // no-referrer would make browsers send Origin: null on form POSTs
@@ -123,6 +124,14 @@ function consentPage({ clientName, redirectUri, consentId }) {
   </div>
 </form>
 ${PAGE_END}`;
+}
+
+// Chromium applies form-action to the redirect after the consent POST too.
+function identityConsentCsp(redirectUri) {
+  const { origin, protocol } = new URL(redirectUri);
+  const callback = origin === 'null' ? protocol : origin;
+  // Omit query strings and reject URL hosts that contain CSP delimiters.
+  return /^[a-z0-9+.:/[\]-]+$/i.test(callback) ? `${PAGE_CSP} ${callback}` : PAGE_CSP;
 }
 
 function identityConsentPage({ clientName, redirectUri, consentId, resource, did }) {
@@ -642,7 +651,12 @@ export function createMcpOauth({
     });
     setFlowCookie(res, nonce);
     const page = { clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId };
-    return sendPage(res, external ? identityConsentPage({ ...page, resource, did: browserDid }) : consentPage(page));
+    if (external) {
+      return sendPage(res, identityConsentPage({ ...page, resource, did: browserDid }), {
+        csp: identityConsentCsp(redirect_uri),
+      });
+    }
+    return sendPage(res, consentPage(page));
   });
 
   // Step 2: Continue or Cancel. The consent id is a single-use secret from the page above,
