@@ -4,7 +4,7 @@ The hosted server behind `mcp.itfti.org`. It serves ItF profiles and browser-con
 
 - **Public profile index.** It collects published profiles from the network so they can be listed and searched.
 - **Profile MCP.** Coding agents can read, prepare and publish a person's profile after they sign in with their own Bluesky account. Browser confirmation is the default. A person can opt in to approving updates to their existing profile in their MCP client.
-- **Project MCP.** Agents can list a person's projects and prepare project or theory-of-change changes. Every write needs approval in the browser.
+- **Project MCP.** Agents can list a person's projects and prepare project or theory-of-change changes. Writes need approval in the browser, or in the connected app for text-only changes when the person opted in at sign-in.
 
 Profiles stay in each person's own account. The server keeps an index of public records and the sign-in sessions people create through the MCP. It never stores private evidence.
 
@@ -139,7 +139,7 @@ A successful Bluesky reauthorization replaces the saved account credentials and 
 
 ### Confirm a write in the browser
 
-First publication and removal still use browser confirmation. This path is also available for updates.
+This is the default for every write, and the only path for connections that haven't opted in to text publishing, for connections with the earlier updates-only grant (first publication and removal), and for new theory-of-change diagrams.
 
 1. The agent calls `profile_publish` or `profile_unpublish`. The server stores a pending action and returns a `confirmUrl`. The link works once and expires after 10 minutes.
 2. The person opens the link in their browser. If they are not signed in, they sign in with Bluesky. It must be the same account the change was prepared for. Otherwise the page says so and offers a way to sign in with another account.
