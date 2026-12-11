@@ -1,7 +1,7 @@
 # Brief: publish projects from an agent (hosted MCP)
 
 **For:** an agent working in this repository. **Design:**
-[Project pages](https://github.com/zhiganov/impact-to-funding/blob/main/docs/project-pages-design.md)
+[Project pages](https://github.com/zhiganov/itfti-website/blob/main/docs/design/project-pages-design.md)
 in ItF. The app already publishes projects (itfti-website `app/`, slice 4,
 PR #77). This brief lets a connected agent ask to publish one, with the person
 approving in the browser.

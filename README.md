@@ -120,7 +120,7 @@ that public page available.
 ### Handing a page over
 
 A page moves to another account in three approved steps, as in the app
-([design](https://github.com/zhiganov/impact-to-funding/blob/main/docs/project-handover-design.md)):
+([design](https://github.com/zhiganov/itfti-website/blob/main/docs/design/project-handover-design.md)):
 
 1. The holder calls `project_offer`. The page gets `offeredTo`. Nobody is
    notified: the result gives a start link to send.
@@ -248,8 +248,8 @@ An entry shows only while its project is in the project index: in the same
 account as the funding record, not moved, and not suppressed. On an unclaimed
 project, only entries with an evidence link show, as on the project page.
 Accounts without an ItFtI profile are included. These are statements by the
-project, not confirmed by the funder. The design is in impact-to-funding
-`docs/funder-pages-design.md`.
+project, not confirmed by the funder. The design is in itfti-website
+`docs/design/funder-pages-design.md`.
 
 ## Environment variables
 
