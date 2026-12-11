@@ -54,7 +54,7 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
     return page(res, 200, confirmPage({
       id,
       action: action.action,
-      handle: current?.handle ?? session.did,
+      handle: current?.handle ?? '',
       did: session.did,
       pds: source ? originOf(source) : null,
       currentCid: current?.cid ?? null,

@@ -100,11 +100,6 @@ form { margin-block-start: 1.5rem; }
   accent-color: var(--ink);
 }
 
-#bluesky-handle-example {
-  margin-block: .25rem .5rem;
-  font-size: .875rem;
-}
-
 input[type="text"] {
   display: block;
   width: 100%;
@@ -118,30 +113,54 @@ input[type="text"] {
   font: inherit;
 }
 
+input::placeholder {
+  color: var(--ink);
+  opacity: 1;
+  font-style: italic;
+}
+
+#handle-field label {
+  display: block;
+  margin-block-end: .5rem;
+}
+
+.hint {
+  margin-block: .5rem 0;
+  font-size: .875rem;
+}
+
+.hint:empty {
+  margin: 0;
+}
+
+/* Suggestions open in the flow under the field, as in the app, so they never cover its help or the buttons. */
 .handle-suggestions {
   list-style: none;
   border: 2px solid var(--ink);
   border-block-start: 0;
   margin: 0;
   padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+/* Older results wait for newer ones under a dashed rule. */
+.handle-suggestions.is-stale {
+  border-style: dashed;
 }
 
 .handle-suggestions li {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
+  align-items: center;
+  gap: .75rem;
   min-height: 48px;
-  padding: .375rem .75rem;
+  padding: .5rem .75rem;
   cursor: pointer;
 }
 
 .handle-suggestions li + li {
-  border-block-start: 1px solid var(--ink);
+  border-block-start: 2px solid var(--ink);
   margin-block-start: 0;
-}
-
-.handle-suggestions li:hover {
-  text-decoration: underline;
 }
 
 .handle-suggestions [aria-selected="true"] {
@@ -149,23 +168,55 @@ input[type="text"] {
   color: var(--paper);
 }
 
-.handle-suggestions span,
-#handle-search-status {
-  font-size: .875rem;
+.account-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 2px solid currentColor;
+  object-fit: cover;
 }
 
-#handle-search-status {
-  margin: 0;
+.account-avatar-initial {
+  color: var(--paper);
+  background: var(--ink);
+  font: 700 1rem/1 var(--display);
 }
 
-#handle-search-status:not(:empty) {
-  margin-block-start: .5rem;
+.handle-suggestions [aria-selected="true"] .account-avatar-initial {
+  color: var(--ink);
+  background: var(--paper);
 }
 
-#handle-error {
-  border-block: 2px solid var(--ink);
-  padding-block: .75rem;
+.account-option-text {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: .5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* With the list open, the focus ring sits inside the field instead of cutting across the first option. */
+#bluesky-handle[aria-expanded="true"]:focus-visible {
+  outline-offset: -7px;
+}
+
+.field-error {
+  margin-block: .375rem 0;
   font-weight: 600;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .actions {

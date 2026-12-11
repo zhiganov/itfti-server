@@ -312,6 +312,7 @@ export async function createAuth({
 
   const mcp = createMcpOauth({
     store, publicBaseUrl, jwtSecret, externalTokens, logger, getAtprotoClient, getIdentityClient, getBrowserSession, limiters, now,
+    fetch,
   });
 
   // --- Browser sessions (cookie -> DID) ---

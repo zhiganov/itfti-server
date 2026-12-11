@@ -12,6 +12,7 @@ import { IDENTITY_SCOPE } from './externalTokens.js';
 import { signToken, verifyToken } from './jwt.js';
 import { isSameOrigin } from './sameOrigin.js';
 import { cleanHandle, escapeHtml, SOURCE_FOOTER } from '../html.js';
+import { handleOf } from '../accountNames.js';
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const CODE_TTL_MS = 5 * 60 * 1000;
@@ -55,8 +56,11 @@ function sweep(map, ttl, now) {
 
 const SIGN_IN_ASSETS = '/assets/itfti-sign-in';
 const HANDLE_DIRECTORY = 'https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead';
+// Suggestions show account photos from Bluesky's image host only.
+const HANDLE_AVATARS = 'https://cdn.bsky.app';
+const PROFILE_READER = 'https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile';
 const PAGE_CSP = "default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-const HANDLE_PAGE_CSP = `frame-ancestors 'none'; default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src ${HANDLE_DIRECTORY}; base-uri 'none'`;
+const HANDLE_PAGE_CSP = `frame-ancestors 'none'; default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src ${HANDLE_DIRECTORY}; img-src ${HANDLE_AVATARS}; base-uri 'none'`;
 const PAGE_HEAD = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -134,12 +138,14 @@ function identityConsentCsp(redirectUri) {
   return /^[a-z0-9+.:/[\]-]+$/i.test(callback) ? `${PAGE_CSP} ${callback}` : PAGE_CSP;
 }
 
-function identityConsentPage({ clientName, redirectUri, consentId, resource, did }) {
+function identityConsentPage({ clientName, redirectUri, consentId, resource, did, signedInAs }) {
   return `${PAGE_HEAD}
 <h1>Share your Bluesky identity</h1>
 <p><strong>${escapeHtml(clientName?.trim() || 'An unnamed app')}</strong> wants to sign you in to <strong>${escapeHtml(resource)}</strong>. After sign-in you’ll return to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
 <p>This service will receive your Bluesky account identifier (DID). This sign-in gives it no permission to publish or change your profile.</p>
-${did ? `<p><strong>Signed in as:</strong> ${escapeHtml(did)}</p>` : ''}
+${did ? signedInAs
+    ? `<p><strong>Signed in as:</strong> ${escapeHtml(signedInAs)}</p>`
+    : '<p>You’re signed in on this browser, but your handle couldn’t be read. If this might not be your account, choose Use another account.</p>' : ''}
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
   <div class="actions">
@@ -160,7 +166,7 @@ export function sendHandlePage(res, { flowId, allowProfileUpdates, allowTextPubl
     : allowProfileUpdates
     ? 'The connected app can publish updates to your existing profile. It is responsible for asking for your approval before it publishes.'
     : 'You review and confirm updates in your browser.';
-  const description = error ? 'handle-error bluesky-handle-example' : 'bluesky-handle-example';
+  const description = error ? 'handle-error bluesky-handle-example handle-search-status' : 'bluesky-handle-example handle-search-status';
   return sendPage(res, `${PAGE_HEAD}
 <h1>Sign in to ItFtI</h1>
 <p>${browser ? 'Enter your Bluesky handle to continue.' : 'After you sign in on Bluesky, you’ll return to the connected app.'}</p>
@@ -168,18 +174,18 @@ ${browser ? '' : resource
     ? `<p>Signing in shares your Bluesky DID with <strong>${escapeHtml(resource)}</strong>. It gives no permission to publish or change your profile.</p>`
     : `<p><strong>Publishing approvals:</strong> ${updatePermission}</p>`}
 ${resource ? '' : '<p>Bluesky will ask for access to your profile, projects and theories of change. New theory-of-change diagrams need browser approval.</p>'}
-${error ? `<p id="handle-error" role="alert">${escapeHtml(error)}</p>` : ''}
 <form method="${browser ? 'GET' : 'POST'}" action="${browser ? '/auth/login' : '/mcp/handle'}">
   ${browser
     ? `<input type="hidden" name="return" value="${escapeHtml(returnPath)}">`
     : `<input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">`}
-  <label for="bluesky-handle"><strong>Bluesky handle</strong></label>
-  <div id="bluesky-handle-example">
-    Example: yourname.bsky.social<span id="handle-search-help" hidden><br>Type 3 or more characters to search Bluesky’s public directory.</span>
-  </div>
-  <input type="text" id="bluesky-handle" name="handle" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="${description}" value="${escapeHtml(handle)}" required${browser || error ? ' autofocus' : ''}>
+  <div id="handle-field">
+  <label for="bluesky-handle"><strong>Your Bluesky handle</strong></label>
+  <input type="text" id="bluesky-handle" name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="2048" placeholder="name.bsky.social" aria-describedby="${description}"${error ? ' aria-invalid="true"' : ''} value="${escapeHtml(handle)}" required${browser || error ? ' autofocus' : ''}>
   <ul id="handle-suggestions" class="handle-suggestions" role="listbox" aria-label="Matching Bluesky accounts" hidden></ul>
-  <p id="handle-search-status" role="status"></p>
+  ${error ? `<p id="handle-error" class="field-error" role="alert">${escapeHtml(error)}</p>` : ''}
+  <p id="bluesky-handle-example" class="hint">Such as name.bsky.social.<span id="handle-search-help" hidden> Type your name to find it, and choosing it continues to sign-in.</span> Just made your account? Type the full handle Bluesky gave you.</p>
+  <p id="handle-search-status" class="hint" aria-live="polite"></p>
+  </div>
   <div class="actions">
     <button type="submit">Sign in with Bluesky</button>
     ${browser ? '' : '<button type="submit" name="decision" value="deny" class="deny" formnovalidate>Cancel</button>'}
@@ -195,6 +201,7 @@ class GrantRevoked extends Error {}
 export function createMcpOauth({
   store, publicBaseUrl, jwtSecret, externalTokens, logger = console,
   getAtprotoClient, getIdentityClient, getBrowserSession, limiters = {}, now = Date.now,
+  fetch: fetchImpl = globalThis.fetch,
 }) {
   const pass = (req, res, next) => next();
   const limitRegister = limiters.register || pass;
@@ -615,7 +622,20 @@ export function createMcpOauth({
   });
 
   // Step 1: validate, then ask the person whether to let this client sign in.
-  router.get('/mcp/authorize', limitFlow, (req, res) => {
+  // The account signed in on this browser, named by its handle. Bluesky's
+  // public profile says which handle; a failure leaves the page unnamed.
+  async function readHandle(did) {
+    try {
+      const url = `${PROFILE_READER}?${new URLSearchParams({ actor: did })}`;
+      const response = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(2500) });
+      const data = response.ok ? await response.json() : null;
+      return data?.did === did ? handleOf(data) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  router.get('/mcp/authorize', limitFlow, async (req, res) => {
     const { response_type, client_id, redirect_uri, state, code_challenge, code_challenge_method, resource, scope } = req.query;
     if (![response_type, client_id, redirect_uri, state, code_challenge].every(isString)) {
       return res.status(400).json({ error: 'Missing required OAuth parameters (response_type, client_id, redirect_uri, state, code_challenge)' });
@@ -652,7 +672,8 @@ export function createMcpOauth({
     setFlowCookie(res, nonce);
     const page = { clientName: mcpClient.client_name, redirectUri: redirect_uri, consentId };
     if (external) {
-      return sendPage(res, identityConsentPage({ ...page, resource, did: browserDid }), {
+      const signedInAs = browserDid ? await readHandle(browserDid) : '';
+      return sendPage(res, identityConsentPage({ ...page, resource, did: browserDid, signedInAs }), {
         csp: identityConsentCsp(redirect_uri),
       });
     }

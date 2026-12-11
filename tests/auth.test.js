@@ -596,8 +596,9 @@ test('a failed browser sign-in start keeps the typed handle and return path for 
       assert.equal(failed.status, 400);
       assert.match(failed.headers.get('content-type'), /^text\/html/);
       const html = await failed.text();
-      assert.match(html, /id="handle-error" role="alert">Couldn’t start Bluesky sign-in\. Check your handle and try again\./);
-      assert.match(html, /aria-describedby="handle-error bluesky-handle-example"/);
+      assert.match(html, /id="handle-error" class="field-error" role="alert">Couldn’t start Bluesky sign-in\. Check your handle and try again\./);
+      assert.match(html, /aria-invalid="true"/);
+      assert.match(html, /aria-describedby="handle-error bluesky-handle-example handle-search-status"/);
       assert.match(html, /<form method="GET" action="\/auth\/login">/);
       assert.ok(html.includes(`name="return" value="${escapeHtml(returnPath)}"`));
       assert.ok(html.includes(`value="${escapeHtml(typed)}"`));
@@ -952,7 +953,7 @@ test('handle errors offer a retry without changing the publishing choice', async
     assert.match(blank.headers.get('content-type'), /^text\/html/);
     const blankHtml = await blank.text();
     assert.match(blankHtml, /Enter your Bluesky handle to continue/);
-    assert.match(blankHtml, /aria-describedby="handle-error bluesky-handle-example"/);
+    assert.match(blankHtml, /aria-describedby="handle-error bluesky-handle-example handle-search-status"/);
     assert.equal(fake.calls.authorize.length, 0);
 
     const failed = await submit('mistyped&example.test');
@@ -1672,7 +1673,8 @@ test('browser login shares the MCP handle form, autocomplete and redirect-compat
     assert.equal(csp, handleHeaders.get('content-security-policy'));
     assert.doesNotMatch(csp, /form-action|unsafe-inline/);
     assert.match(csp, /script-src 'self'/);
-    assert.match(csp, /connect-src https:\/\/public\.api\.bsky\.app\/xrpc\/app\.bsky\.actor\.searchActorsTypeahead/);
+    assert.match(csp, /connect-src https:\/\/public\.api\.bsky\.app\/xrpc\/app\.bsky\.actor\.searchActorsTypeahead;/);
+    assert.match(csp, /img-src https:\/\/cdn\.bsky\.app;/);
     assert.equal(page.headers.get('cache-control'), 'no-store');
     assert.equal(page.headers.get('x-frame-options'), 'DENY');
     assert.equal(page.headers.get('referrer-policy'), 'same-origin');
@@ -1686,10 +1688,10 @@ test('browser login shares the MCP handle form, autocomplete and redirect-compat
     const input = (value) => value.match(/<input type="text" id="bluesky-handle"[^>]*>/)?.[0].replace(' autofocus', '');
     assert.ok(input(html));
     assert.equal(input(html), input(handleHtml));
-    assert.match(html, /Example: yourname\.bsky\.social/);
-    assert.match(html, /Type 3 or more characters/);
+    assert.match(html, /Such as name\.bsky\.social\./);
+    assert.match(html, /Type your name to find it/);
     assert.match(html, /id="handle-suggestions"[^>]+role="listbox"[^>]+ hidden/);
-    assert.match(html, /id="handle-search-status" role="status"/);
+    assert.match(html, /id="handle-search-status" class="hint" aria-live="polite"/);
     const script = (value) => value.match(/<script type="module" src="[^"]+" data-directory="[^"]+" id="handle-autocomplete"><\/script>/)?.[0];
     assert.ok(script(html));
     assert.equal(script(html), script(handleHtml));
