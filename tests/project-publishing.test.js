@@ -522,3 +522,14 @@ test('removing an unclaimed project can also remove its listed inferred versions
     assert.deepEqual(world.records.get(foreign.uri), foreign);
   });
 });
+
+test('a draft with funding is refused until the MCP has funding tools, and nothing is written', async () => {
+  const world = projectWorld({ textPublishing: true });
+  await withProjectServer(world, async (base) => {
+    const funding = [{ funder: { name: 'Riverside Trust', website: 'https://riverside-trust.example' }, outcome: 'awarded' }];
+    const response = await call(base, 'project_publish', { draft: { format: DRAFT.format, project: DRAFT.project, funding } });
+    assert.equal(response.body.result.isError, true);
+    assert.match(response.body.result.content[0].text, /Funding entries can’t be published through the MCP yet/);
+    assert.equal(world.writes.length, 0);
+  });
+});

@@ -20,7 +20,9 @@ export function hasLongArray(value, limit = MAX_ARRAY_ITEMS) {
 }
 
 function rejectLongArrays(body) {
-  let start = 0;
+  // Response.json() accepts a leading UTF-8 byte order mark. Apply the same
+  // limit before giving the caller a response it can parse.
+  let start = body[0] === 0xef && body[1] === 0xbb && body[2] === 0xbf ? 3 : 0;
   while (start < body.length && [0x20, 0x09, 0x0a, 0x0d].includes(body[start])) start++;
   if (body[start] !== 0x7b && body[start] !== 0x5b) return; // Only JSON objects and arrays can hold lists.
   let parsed;

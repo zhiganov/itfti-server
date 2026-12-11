@@ -3,14 +3,17 @@ import project from '../lexicons/org.itfti.project.json' with { type: 'json' };
 import theory from '../lexicons/org.itfti.theoryOfChange.json' with { type: 'json' };
 import definitions from '../lexicons/org.itfti.defs.json' with { type: 'json' };
 import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type: 'json' };
+import funding from '../lexicons/org.itfti.funding.json' with { type: 'json' };
 import { DRAFT_MAX_BYTES } from './draft.js';
 import { normaliseArea } from './profile.js';
-import { validateProjectRecord } from './projects.js';
+import { FUNDING, validateProjectRecord } from './projects.js';
 import { tocToMermaid } from './toc-mermaid.mjs';
 
 const format = 'itf.project-draft/0.1-local';
-const wrapperFields = new Set(['format', 'project', 'theoryOfChange', 'projectUri']);
+const wrapperFields = new Set(['format', 'project', 'theoryOfChange', 'funding', 'projectUri']);
 const lexicons = new Lexicons([project, theory, definitions, strongRef]);
+export const MAX_DRAFT_FUNDING = 20;
+const fundingOmitted = ['project', 'createdAt', 'updatedAt'];
 const textEncoder = new TextEncoder();
 // A TID has 13 characters; the first has a smaller alphabet.
 const projectUriPattern = /^at:\/\/[^/]+\/org\.itfti\.project\/[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$/;
@@ -36,6 +39,33 @@ function checkProjectUri(uri, problems) {
   if (!checked.success) problems.push(`projectUri: ${checked.error.message}`);
 }
 
+// Each funding entry becomes its own record once the project exists.
+function checkFunding(entries, problems) {
+  if (!Array.isArray(entries) || !entries.length) {
+    problems.push('funding must be a list with at least one entry.');
+    return;
+  }
+  if (entries.length > MAX_DRAFT_FUNDING) problems.push(`funding: include at most ${MAX_DRAFT_FUNDING} entries.`);
+  const properties = funding.defs.main.record.properties;
+  entries.slice(0, MAX_DRAFT_FUNDING).forEach((entry, index) => {
+    const label = `funding ${index + 1}`;
+    if (!isObject(entry)) {
+      problems.push(`${label} must be a JSON object.`);
+      return;
+    }
+    for (const key of Object.keys(entry)) {
+      if (!Object.hasOwn(properties, key) || fundingOmitted.includes(key)) {
+        problems.push(`${label}: field ${JSON.stringify(key)} is not allowed in a draft.`);
+      }
+    }
+    try {
+      validateProjectRecord(FUNDING, { ...entry, $type: FUNDING, project: placeholderProject.uri, createdAt: placeholderDate });
+    } catch (error) {
+      problems.push(`${label}: ${error.message}`);
+    }
+  });
+}
+
 // The caller resolves projectUri ownership and checks it against the editor route.
 export function parseProjectDraft(text) {
   if (typeof text !== 'string') throw new Error('Choose a JSON project draft.');
@@ -51,9 +81,10 @@ export function parseProjectDraft(text) {
     if (!wrapperFields.has(key)) problems.push(`Unknown draft field ${JSON.stringify(key)}.`);
   }
   if (draft.format !== format) problems.push(`format must be "${format}".`);
-  if (!Object.hasOwn(draft, 'project') && !Object.hasOwn(draft, 'theoryOfChange')) {
-    problems.push('Include project, theoryOfChange, or both.');
+  if (!['project', 'theoryOfChange', 'funding'].some((name) => Object.hasOwn(draft, name))) {
+    problems.push('Include project, theoryOfChange, funding, or more than one of them.');
   }
+  if (Object.hasOwn(draft, 'funding')) checkFunding(draft.funding, problems);
   if (Object.hasOwn(draft, 'projectUri')) checkProjectUri(draft.projectUri, problems);
 
   for (const [name, { schema, omitted }] of Object.entries(parts)) {

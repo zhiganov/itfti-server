@@ -60,6 +60,10 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
 
   async function preparePublish(did, input) {
     const draft = parseProjectDraft(JSON.stringify(input));
+    // The app can publish funding from a draft; the MCP has no funding tools yet.
+    if (Object.hasOwn(draft, 'funding')) {
+      throw new Error('Funding entries can’t be published through the MCP yet. Remove funding from the draft, and add it in the project editor at app.itfti.org.');
+    }
     const ref = draft.projectUri && recordRef(draft.projectUri, PROJECT);
     if (ref && ref.actor !== did) throw new Error('projectUri must belong to the signed-in account.');
     if (!ref && !draft.project) throw new Error('A new project needs its project fields.');

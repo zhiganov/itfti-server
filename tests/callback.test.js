@@ -11,7 +11,7 @@ import { createApp } from '../src/index.js';
 import { createStore } from '../src/store.js';
 import { createAuth, SESSION_COOKIE } from '../src/auth/index.js';
 import { createProfileIndex } from '../src/index/profileIndex.js';
-import { SCOPE } from '../src/rules/config.js';
+import { SERVER_SCOPE as SCOPE } from '../src/auth/scope.js';
 import { did, listen, MCP_HEADERS, stubLogger } from './helpers.js';
 
 const BASE = 'https://mcp.example.test';

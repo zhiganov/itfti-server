@@ -21,6 +21,7 @@ const FILES = [
   ['app/lexicons/org.itfti.theoryOfChange.json', 'src/lexicons/org.itfti.theoryOfChange.json'],
   ['app/lexicons/org.itfti.defs.json', 'src/lexicons/org.itfti.defs.json'],
   ['app/lexicons/com.atproto.repo.strongRef.json', 'src/lexicons/com.atproto.repo.strongRef.json'],
+  ['app/lexicons/org.itfti.funding.json', 'src/lexicons/org.itfti.funding.json'],
 ];
 
 const commit = process.argv[2];

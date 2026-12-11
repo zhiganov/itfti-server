@@ -6,7 +6,7 @@ import { Router } from 'express';
 import express from 'express';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { SCOPE } from '../rules/config.js';
+import { SERVER_SCOPE as SCOPE } from './scope.js';
 import { createClientRegistry } from './clients.js';
 import { IDENTITY_SCOPE } from './externalTokens.js';
 import { signToken, verifyToken } from './jwt.js';

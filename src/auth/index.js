@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { JoseKey } from '@atproto/jwk-jose';
 import { OAuthResponseError } from '@atproto/oauth-client-node';
 import rateLimit from 'express-rate-limit';
-import { SCOPE } from '../rules/config.js';
+import { SERVER_SCOPE as SCOPE } from './scope.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { BudgetedOAuthClient, oauthSessionLock } from './budgetedOAuthClient.js';
 import { createExternalTokens, IDENTITY_SCOPE } from './externalTokens.js';
