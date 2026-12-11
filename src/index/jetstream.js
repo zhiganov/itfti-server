@@ -51,10 +51,10 @@ export function createProfileEventHandler({ profileIndex, readProfile, suppresse
   };
 }
 
-// Turns a project event into an index change. A project event re-reads all of
+// Turns a project (or funding) event into an index change. A project event re-reads all of
 // the account's projects, so a create, edit or delete of any one of them leaves
 // the index matching the account's own server. A failed read keeps the old entry.
-export function createProjectEventHandler({ projectIndex, readProjects, suppressed = suppressedDids, logger = console }) {
+export function createProjectEventHandler({ projectIndex, readProjects, suppressed = suppressedDids, logger = console, label = 'projects' }) {
   return async function handle({ did, operation }) {
     if (!['create', 'update', 'delete'].includes(operation)) return;
     if (suppressed.has(did)) {
@@ -66,7 +66,7 @@ export function createProjectEventHandler({ projectIndex, readProjects, suppress
       if (found) projectIndex.upsert(found);
       else projectIndex.remove(did);
     } catch (err) {
-      logger.error(`Could not read the projects for ${did}: ${err.message}`);
+      logger.error(`Could not read the ${label} for ${did}: ${err.message}`);
     }
   };
 }
