@@ -1,5 +1,6 @@
 // HTML for the confirmation pages. Every dynamic value goes through escapeHtml.
 import { escapeHtml, SOURCE_FOOTER } from '../html.js';
+import { accountLabel } from '../accountNames.js';
 
 // No scripts, no external loads, forms may only post back to this site.
 export const CONFIRM_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -42,10 +43,10 @@ export function loginLinkPage(returnPath) {
   return shell('Sign in', `<h2>Sign in</h2>\n<p>Sign in with the account this change is for, then open the confirmation link again.</p>\n<p><a href="${escapeHtml(`/auth/login?return=${returnPath}`)}">Sign in</a></p>`);
 }
 
-export function confirmPage({ id, action, handle, did, pds, currentCid, candidate, current, diff, expiresAt }) {
+export function confirmPage({ id, action, handle, pds, currentCid, candidate, current, diff, expiresAt }) {
   const heading = action === 'publish' ? 'Publish your ItFtI profile' : 'Remove your published ItFtI profile';
   const rows = [
-    ['Account', `${handle} (${did})`],
+    ['Account', accountLabel({ handle })],
     ['Account server', pds || 'Not known until the profile exists'],
     ['Current version', currentCid || 'None yet (a new profile)'],
     ['Link expires', expiresAt],

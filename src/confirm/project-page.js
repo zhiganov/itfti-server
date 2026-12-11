@@ -4,6 +4,7 @@ import { tocToMermaid, tocToText } from '../rules/toc-mermaid.mjs';
 import { httpsUrl, provenanceLabel, stateLabel, flaggedState } from '../rules/profile.js';
 import { PROJECT_ASSET_ROOT, PROJECT_ASSET_URL } from './assets/paths.js';
 import { fundingText } from '../funding.js';
+import { accountLabel, accountName } from '../accountNames.js';
 
 export const PROJECT_CONFIRM_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -24,7 +25,7 @@ const actions = {
   project_move: ['Mark your project page moved', 'Mark this page moved'],
 };
 
-const who = (account) => account ? (account.displayName ? `${account.displayName} (@${account.handle})` : account.handle === account.did ? account.did : `@${account.handle}`) : 'another account';
+const who = (account) => account ? accountLabel(account) : 'another account';
 
 function handoverPreview(action, candidate) {
   const name = `<strong>${escapeHtml(candidate.current.name)}</strong>`;
@@ -279,12 +280,9 @@ ${record({ action, currentCid, expiresAt, candidate })}
 </details>`;
 }
 
-export function projectConfirmPage({ id, action, handle, displayName, did, pds, currentCid, candidate, expiresAt, now = Date.now() }) {
+export function projectConfirmPage({ id, action, handle, displayName, pds, currentCid, candidate, expiresAt, now = Date.now() }) {
   const project = candidate.project ?? candidate.current;
-  const actor = handle && handle !== 'handle.invalid' ? handle : did;
-  const holder = project?.unclaimed === true ? {
-    name: displayName?.trim() || (actor === did ? did : `@${actor}`),
-  } : null;
+  const holder = project?.unclaimed === true ? { name: accountName({ handle, displayName }) } : null;
   let [title, approve] = actions[action];
   if (action === 'funding_publish' && candidate.current) [title, approve] = ['Publish changes to a funding entry', 'Publish changes'];
   if (action === 'project_offer' && !candidate.offeredTo) [title, approve] = ['Withdraw the offer of your project page', 'Withdraw the offer'];
@@ -296,8 +294,7 @@ export function projectConfirmPage({ id, action, handle, displayName, did, pds, 
     title = !candidate.project ? 'Publish an assessment'
       : candidate.current ? 'Publish changes to an unclaimed project page' : 'Publish an unclaimed project page';
   }
-  const account = `<p class="account">Account: <strong>${escapeHtml(handle || did)}</strong>
-<small>${escapeHtml(did)}</small></p>
+  const account = `<p class="account">Account: <strong>${escapeHtml(accountLabel({ handle, displayName }))}</strong></p>
 <p class="expiry">${escapeHtml(expiryText(expiresAt, now))}</p>
 ${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
   const preview = action === 'project_offer' || action === 'project_move' ? handoverPreview(action, candidate)

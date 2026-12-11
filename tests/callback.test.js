@@ -30,6 +30,11 @@ function fakeNetwork() {
   const net = { sentState: null, pars: [], tokenCalls: 0, revocations: [] };
   net.fetch = async (input, init) => {
     const request = new Request(input, init);
+    const profile = new URL(request.url);
+    if (profile.origin + profile.pathname === 'https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile') {
+      if (net.profileHandle === undefined) return new Response('{}', { status: 404 });
+      return json({ did: profile.searchParams.get('actor'), handle: net.profileHandle });
+    }
     switch (request.url) {
       case `${PDS}/.well-known/oauth-protected-resource`:
         return json({ resource: PDS, authorization_servers: [ISSUER] });
@@ -661,8 +666,15 @@ test('a signed-in browser can share only the DID shown on the consent page', () 
   const query = new URLSearchParams({ return: '/confirm/example', handle: PDS });
   signedIn.keep(await get(t, `/auth/login?${query}`));
   signedIn.keep(await returnFromBluesky(t, signedIn, t.net.sentState));
+  // The page names the account by its handle, never by its DID.
+  t.net.profileHandle = 'alice.example.test';
   const flow = await openConsent(t, signedIn, { resource: RESOURCE });
-  assert.ok(flow.html.includes(USER));
+  assert.match(flow.html, /<strong>Signed in as:<\/strong> @alice\.example\.test/);
+  assert.ok(!flow.html.includes(USER));
+  t.net.profileHandle = undefined;
+  const unnamed = await openConsent(t, signedIn, { resource: RESOURCE });
+  assert.match(unnamed.html, /your handle couldn’t be read/);
+  assert.ok(!unnamed.html.includes(USER));
   assert.match(flow.html, /Share this identity/);
   assert.equal(flow.csp.split('; ').at(-1), "form-action 'self' http://127.0.0.1:9999");
   const consent = await post(t, signedIn, '/mcp/consent', { consent_id: flow.consentId, decision: 'allow' });

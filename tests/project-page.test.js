@@ -56,8 +56,10 @@ test('a new project leads with a readable preview and keeps the complete audit b
   const html = render({ theory: null }, { handle: unsafe, pds: unsafe, expiresAt: unsafe, id: 'a/b"c' });
   const visible = beforeAudit(html);
   assert.match(html, /Publish your ItFtI project/);
-  assert.ok(visible.includes(`<strong>${escapeHtml(unsafe)}</strong>`));
-  assert.match(visible, /<small>did:plc:example<\/small>/);
+  // A handle that isn't one is never shown, and the DID never stands in for it.
+  assert.match(visible, /Account: <strong>Unnamed account<\/strong>/);
+  assert.ok(!visible.includes(unsafe));
+  assert.ok(!visible.includes('did:plc:example'));
   assert.match(visible, /<h2 class="project-name">Repair library<\/h2>/);
   assert.ok(visible.includes(`<p class="project-summary multiline">${escapeHtml(unsafe)}</p>`));
   assert.match(visible, /<h3>Areas of impact<\/h3>/);

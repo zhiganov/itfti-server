@@ -373,8 +373,7 @@ test('GET confirm shows account, PDS, CID, candidate and diff, escaped, with a s
     const html = await r.text();
     assert.equal(r.status, 200);
     assert.match(r.headers.get('content-security-policy'), /form-action 'self'/);
-    assert.match(html, /alice\.example\.test/);
-    assert.ok(html.includes(alice));
+    assert.match(html, /<dd>@alice\.example\.test<\/dd>/);
     assert.ok(html.includes(PDS));
     assert.ok(html.includes('cid-1'));
     assert.ok(!html.includes('<script>alert(1)'));
