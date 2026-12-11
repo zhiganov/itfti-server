@@ -2,7 +2,7 @@ export const COLLECTION = 'org.itfti.profile';
 export const RECORD_KEY = 'self';
 export const DEFAULT_ORIGIN = 'https://app.itfti.org';
 export const APP_ORIGIN = import.meta.env?.VITE_APP_ORIGIN || DEFAULT_ORIGIN;
-export const SCOPE = `atproto repo:${COLLECTION} repo:org.itfti.project repo:org.itfti.theoryOfChange`;
+export const SCOPE = `atproto repo:${COLLECTION} repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding`;
 export const APPVIEW = 'https://public.api.bsky.app';
 
 export function clientMetadata(origin) {

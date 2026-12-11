@@ -1,6 +1,6 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "1106d1c0b17ec9ead3116cd783ab5cc8c324cfae",
+  "commit": "00035a30ecefb7b9d350d458ba4becd2dd7ce56f",
   "files": [
     {
       "upstream": "app/src/profile.js",
@@ -10,7 +10,7 @@
     {
       "upstream": "app/src/config.js",
       "local": "src/rules/config.js",
-      "sha256": "33f68df0ddb7c283123f095159ac1b79815c4f6b85dd70aeb2ac837d9270c78d"
+      "sha256": "6f8aead9fe55f64fd3e845e0290a33688f1f60aa5aa32d40cd536d03f62f7df9"
     },
     {
       "upstream": "app/src/draft.js",
@@ -25,12 +25,12 @@
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "323718c1200927dc60897637330f22496999ba0aa458e90781f7b93d511180d9"
+      "sha256": "39c1f1e91c725a0a85aa16555af7e00a066acfd737431fd0496e7555340b35e8"
     },
     {
       "upstream": "app/src/transport.js",
       "local": "src/rules/transport.js",
-      "sha256": "9fd9c61f50e477cbf963dfe5622352a218febd16cbec26fee6a9b93de5b739d5"
+      "sha256": "0f763f1b1754495c626ba549fc8ca9627ee3d4273f8057c2add99c967f996a7c"
     },
     {
       "upstream": "app/lexicons/org.itfti.profile.json",
@@ -40,12 +40,12 @@
     {
       "upstream": "app/src/projects.js",
       "local": "src/rules/projects.js",
-      "sha256": "b4cad05e4a47d477fe282b534e59c4411bff79efb4b605d4969bdf0e0d9db846"
+      "sha256": "e47a360c32c1231da496bdb50b04fe857a0277a0e10e9fb943df37ff74ed9469"
     },
     {
       "upstream": "app/src/project-draft.js",
       "local": "src/rules/project-draft.js",
-      "sha256": "e5e88529d27b3006d5c2b29ed6fd3cb10b9f72dbcea10aa81b6fb53a27280da4"
+      "sha256": "f6a3e6e174d99e2b591a2b448bc2ab0e1d74a1e33df8f9641812da7ee31ca82a"
     },
     {
       "upstream": "app/src/toc-mermaid.mjs",
@@ -71,6 +71,11 @@
       "upstream": "app/lexicons/com.atproto.repo.strongRef.json",
       "local": "src/lexicons/com.atproto.repo.strongRef.json",
       "sha256": "2d27ecc2a09a86b5065c36e36b987ef726a814023c5e198a1eda8e4c283714e0"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.funding.json",
+      "local": "src/lexicons/org.itfti.funding.json",
+      "sha256": "4ca2d77a94706fb79ddff2a87b04d5b0dffd354e4c0ff41358290f6604bb7ad1"
     }
   ]
 }

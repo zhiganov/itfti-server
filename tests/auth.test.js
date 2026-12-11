@@ -10,7 +10,7 @@ import { createStore } from '../src/store.js';
 import { createAuth, createLock, bearerFrom, safeReturnPath, SESSION_COOKIE } from '../src/auth/index.js';
 import { guardFetcher } from '../src/atproto/safeFetch.js';
 import { signToken, verifyToken } from '../src/auth/jwt.js';
-import { SCOPE } from '../src/rules/config.js';
+import { SERVER_SCOPE as SCOPE } from '../src/auth/scope.js';
 import { escapeHtml } from '../src/html.js';
 import { did, listen, stubLogger, MCP_HEADERS } from './helpers.js';
 
@@ -1739,4 +1739,10 @@ test('a leading @ and surrounding spaces are stripped from the handle at /auth/l
   } finally {
     await t.cleanup();
   }
+});
+
+test('the MCP asks for every app collection except funding, which it cannot write yet', async () => {
+  const { SCOPE: APP_SCOPE } = await import('../src/rules/config.js');
+  assert.match(APP_SCOPE, /repo:org\.itfti\.funding/);
+  assert.equal(SCOPE, APP_SCOPE.split(' ').filter((scope) => scope !== 'repo:org.itfti.funding').join(' '));
 });

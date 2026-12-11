@@ -3,12 +3,14 @@ import project from '../lexicons/org.itfti.project.json' with { type: 'json' };
 import theory from '../lexicons/org.itfti.theoryOfChange.json' with { type: 'json' };
 import definitions from '../lexicons/org.itfti.defs.json' with { type: 'json' };
 import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type: 'json' };
+import funding from '../lexicons/org.itfti.funding.json' with { type: 'json' };
 import { httpsUrl } from './profile.js';
 import { tocToText } from './toc-mermaid.mjs';
 
 export const PROJECT = project.id;
 export const THEORY = theory.id;
-const lexicons = new Lexicons([project, theory, definitions, strongRef]);
+export const FUNDING = funding.id;
+const lexicons = new Lexicons([project, theory, definitions, strongRef, funding]);
 
 export function allowsTheoryView(view, project) {
   return view === 'stated' || (view === 'inferred' && project?.unclaimed === true);
@@ -29,6 +31,27 @@ export function projectPath(actor, key, theoryKey) {
   return theoryKey ? `${path}/toc/${encodeURIComponent(theoryKey)}` : path;
 }
 
+export function parseProjectPath(path) {
+  if (!path.startsWith('/project/')) return null;
+  try {
+    const [, , actor, key, segment, theoryKey, ...extra] = path.split('/').map(decodeURIComponent);
+    if (!actor || !validRkey(key) || extra.length ||
+      (segment !== undefined && (segment !== 'toc' || !validRkey(theoryKey)))) return null;
+    return { actor, key, theoryKey };
+  } catch {
+    return null;
+  }
+}
+
+export async function projectPageHolder(api, did) {
+  const identity = await api.readIdentity(did).catch(() => null);
+  const handle = identity?.handle && identity.handle !== 'handle.invalid' ? identity.handle : did;
+  return {
+    name: identity?.displayName?.trim() || (handle === did ? did : `@${handle}`),
+    url: `https://bsky.app/profile/${encodeURIComponent(handle)}`,
+  };
+}
+
 export class InvalidProjectRecord extends Error {}
 
 export function validateProjectRecord(collection, record) {
@@ -37,9 +60,10 @@ export function validateProjectRecord(collection, record) {
     if (collection === PROJECT && typeof record.name === 'string' && !record.name.trim()) throw new Error('Enter a project name.');
     const checked = lexicons.validate(collection, record);
     if (!checked.success) {
-      throw new Error(checked.error.message
+      const message = checked.error.message
         .replace('Record/areas', 'Areas of impact')
-        .replace('Record/supportProfile', 'The support link'));
+        .replace('Record/supportProfile', 'The support link');
+      throw new Error(collection === FUNDING ? message.replace(/^Record\//, '').replace(/^Record /, 'The entry ') : message);
     }
     if (collection === PROJECT) {
       if (record.movedTo && !recordRef(record.movedTo, PROJECT)) throw new Error('The replacement project address is invalid.');
@@ -49,6 +73,12 @@ export function validateProjectRecord(collection, record) {
         httpsUrl(report.url, 'Report link');
         if (report.statusUrl) httpsUrl(report.statusUrl, 'Report status link');
       }
+    } else if (collection === FUNDING) {
+      if (!recordRef(record.project, PROJECT)) throw new Error('The funding record must point to a project.');
+      httpsUrl(record.funder.website, "The funder's website");
+      if (record.funder.funderFile) httpsUrl(record.funder.funderFile, "The funder's file");
+      if (record.evidence) httpsUrl(record.evidence, 'The evidence link');
+      if (record.amount && !/^[A-Z]{3}$/.test(record.amount.currency)) throw new Error('Write the currency as a three-letter code, such as GBP.');
     } else {
       // Lexicon validation checks the fields; the generator checks the graph.
       tocToText(record);
@@ -57,4 +87,16 @@ export function validateProjectRecord(collection, record) {
   } catch (error) {
     throw new InvalidProjectRecord(error.message);
   }
+}
+
+// A funding record counts for a project only when the same account holds both.
+export function fundingForProject(entries, projectUri) {
+  const holder = recordRef(projectUri, PROJECT)?.actor;
+  return entries.filter(({ record }) => record.project === projectUri && recordRef(record.project, PROJECT)?.actor === holder);
+}
+
+// Newest first: by year, then when the entry was written.
+export function sortFunding(entries) {
+  return [...entries].sort((a, b) => (b.record.year ?? 0) - (a.record.year ?? 0) ||
+    Date.parse(b.record.createdAt) - Date.parse(a.record.createdAt) || b.key.localeCompare(a.key));
 }

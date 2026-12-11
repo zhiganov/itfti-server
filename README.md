@@ -62,10 +62,13 @@ and `repo:org.itfti.theoryOfChange`. To approve text-only writes in chat,
 choose **Allow this app to publish or remove text-only ItFtI records** at
 sign-in. Connections with the earlier grant retain permission to edit an
 existing profile. A session that lacks project scopes must sign in again.
+The app at app.itfti.org also asks for `repo:org.itfti.funding`. The MCP does
+not, because it has no funding tools yet (`src/auth/scope.js`).
 
 Call `project_publish` with a `draft` object in the
 `itf.project-draft/0.1-local` format. It can include project fields, a
-`theoryOfChange`, or both. Use `projectUri` to edit a project in the signed-in
+`theoryOfChange`, or both. A draft with `funding` is refused: add funding in
+the app's project editor. Use `projectUri` to edit a project in the signed-in
 account. A theory without project fields needs an existing `projectUri`.
 Show the returned account and exact preview. If an `approvalId` is returned,
 ask the person to approve in chat before calling `project_confirm`. If a

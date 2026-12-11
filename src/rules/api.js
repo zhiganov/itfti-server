@@ -4,7 +4,7 @@ import { isValidNsid, isValidTid } from '@atproto/syntax';
 import { APPVIEW, COLLECTION, RECORD_KEY } from './config.js';
 import { httpsUrl, normaliseArea, validDid, recordUri, validateRecord } from './profile.js';
 import { boundedFetch } from './transport.js';
-import { allowsTheoryView, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
+import { allowsTheoryView, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
   constructor(message, { mustReload = false } = {}) {
@@ -23,10 +23,12 @@ export class ProjectWriteError extends Error {
 }
 
 export class ProjectPermissionError extends ProjectWriteError {
-  constructor() {
-    super('Projects need a new approval. Sign in again to make this change.', { code: 'ProjectPermissionRequired' });
+  constructor(message = 'Projects need a new approval. Sign in again to make this change.') {
+    super(message, { code: 'ProjectPermissionRequired' });
   }
 }
+
+const fundingPermission = () => new ProjectPermissionError('Funding needs a new approval. Sign in again to add or change funding.');
 
 const repoActions = ['create', 'update', 'delete'];
 const validCid = (cid) => typeof cid === 'string' && validateCidString(cid);
@@ -36,7 +38,16 @@ export function newProjectKey() {
   return TID.nextStr();
 }
 
-export async function hasProjectScope(session) {
+export function hasProjectScope(session) {
+  return hasRepoScope(session, [PROJECT, THEORY]);
+}
+
+// Funding is a separate approval, so earlier sign-ins keep working for projects.
+export function hasFundingScope(session) {
+  return hasRepoScope(session, [FUNDING]);
+}
+
+async function hasRepoScope(session, wanted) {
   let token;
   try {
     // OAuthSession.getTokenInfo() uses the current token, refreshing if needed.
@@ -46,7 +57,7 @@ export async function hasProjectScope(session) {
   }
   if (typeof token?.scope !== 'string' || token.expired || (token.sub && token.sub !== session.sub)) return false;
 
-  const granted = new Map([[PROJECT, new Set()], [THEORY, new Set()]]);
+  const granted = new Map(wanted.map(collection => [collection, new Set()]));
   for (const scope of token.scope.split(' ')) {
     const match = /^repo(?::([^?]+))?(?:\?(.*))?$/.exec(scope);
     if (!match) continue;
@@ -77,7 +88,19 @@ function postRecord(session, action, body) {
   });
 }
 
-export function createApi(fetcher = boundedFetch) {
+function pdsRequestUrl(pds, method, query) {
+  const url = new URL(pds);
+  const basePath = url.pathname.replace(/\/$/, '');
+  url.pathname = `${basePath}/xrpc/com.atproto.repo.${method}`;
+  url.search = query.toString();
+  return url.href;
+}
+
+export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } = {}) {
+  // The browser client is long-lived. Only the share function opts in, with
+  // one client per request to keep identity and PDS selection consistent.
+  const didDocuments = reuseDidDocuments ? new Map() : null;
+
   async function read(url) {
     const response = await fetcher(url, { cache: 'no-store', credentials: 'omit' });
     let data;
@@ -106,6 +129,19 @@ export function createApi(fetcher = boundedFetch) {
     return { profiles: data.profiles, cursor: data.cursor };
   }
 
+  async function projectsByArea(input, cursor = null) {
+    const area = normaliseArea(input);
+    if (!area) throw new Error('Choose an area of impact.');
+    const query = new URLSearchParams({ area, limit: '12' });
+    if (cursor) query.set('cursor', cursor);
+    const { response, data } = await read(`${PROFILE_INDEX}/api/projects?${query}`);
+    if (!response.ok || !Array.isArray(data?.projects) ||
+      !(data.cursor === null || (typeof data.cursor === 'string' && data.cursor))) {
+      throw new Error('The project index is unavailable.');
+    }
+    return { projects: data.projects, cursor: data.cursor };
+  }
+
   async function resolveDid(input) {
     const value = input.trim().replace(/^@/, '');
     if (validDid(value)) return value;
@@ -120,7 +156,13 @@ export function createApi(fetcher = boundedFetch) {
     return data.did;
   }
 
-  async function didDocument(did) {
+  function didDocument(did) {
+    if (!didDocuments) return fetchDidDocument(did);
+    if (!didDocuments.has(did)) didDocuments.set(did, fetchDidDocument(did));
+    return didDocuments.get(did);
+  }
+
+  async function fetchDidDocument(did) {
     if (!validDid(did)) throw new Error('This profile URL does not contain a valid DID.');
     let url = `https://plc.directory/${encodeURIComponent(did)}`;
     if (did.startsWith('did:web:')) {
@@ -138,13 +180,17 @@ export function createApi(fetcher = boundedFetch) {
       entry.type === 'AtprotoPersonalDataServer' && [ '#atproto_pds', `${did}#atproto_pds` ].includes(entry.id)
     );
     if (!service || typeof service.serviceEndpoint !== 'string') throw new Error('This account does not advertise a personal data server.');
-    return httpsUrl(service.serviceEndpoint, 'Account server').replace(/\/$/, '');
+    const endpoint = httpsUrl(service.serviceEndpoint, 'Account server');
+    if (endpoint.includes('?') || endpoint.includes('#')) {
+      throw new Error('The account server address must not contain a query or fragment.');
+    }
+    return endpoint;
   }
 
   async function readRecord(did) {
     const pds = await pdsFor(did);
     const query = new URLSearchParams({ repo: did, collection: COLLECTION, rkey: RECORD_KEY });
-    const source = `${pds}/xrpc/com.atproto.repo.getRecord?${query}`;
+    const source = pdsRequestUrl(pds, 'getRecord', query);
     const { response, data } = await read(source);
     if ([400, 404].includes(response.status) && data.error === 'RecordNotFound') return { record: null, cid: null, source };
     if (!response.ok) throw new Error('The impact record could not be loaded. Try again before editing.');
@@ -169,13 +215,14 @@ export function createApi(fetcher = boundedFetch) {
     if (!validRkey(rkey)) throw new InvalidProjectRecord();
     const pds = await pdsFor(did);
     const query = new URLSearchParams({ repo: did, collection, rkey });
-    const { response, data } = await read(`${pds}/xrpc/com.atproto.repo.getRecord?${query}`);
+    const source = pdsRequestUrl(pds, 'getRecord', query);
+    const { response, data } = await read(source);
     if ([400, 404].includes(response.status) && data?.error === 'RecordNotFound') return null;
     if (!response.ok) throw new Error('The account server could not load this record.');
     if (data?.uri !== `at://${did}/${collection}/${rkey}` || typeof data.cid !== 'string' || !data.cid) {
       throw new InvalidProjectRecord();
     }
-    return { record: data.value, cid: data.cid };
+    return { record: data.value, cid: data.cid, source };
   }
 
   async function listProjectRecords(did, collection) {
@@ -184,7 +231,7 @@ export function createApi(fetcher = boundedFetch) {
     const seenCursors = new Set();
     const records = new Map();
     for (let page = 0; page < 100; page++) {
-      const { response, data } = await read(`${pds}/xrpc/com.atproto.repo.listRecords?${query}`);
+      const { response, data } = await read(pdsRequestUrl(pds, 'listRecords', query));
       if (!response.ok || !Array.isArray(data?.records)) throw new Error('The account server could not list these records.');
       for (const entry of data.records) {
         const ref = recordRef(entry?.uri, collection);
@@ -276,9 +323,14 @@ export function createApi(fetcher = boundedFetch) {
           throw new InvalidProjectRecord('Only stated theories can be published here unless the project is unclaimed.');
         }
       }
+      if (collection === FUNDING && recordRef(record.project, PROJECT)?.actor !== repo) {
+        throw new InvalidProjectRecord('Funding must point to a project in your account.');
+      }
     }
     const body = JSON.stringify({ repo, collection, rkey, ...fields });
-    if (!await hasProjectScope(session)) throw new ProjectPermissionError();
+    if (collection === FUNDING ? !await hasFundingScope(session) : !await hasProjectScope(session)) {
+      throw collection === FUNDING ? fundingPermission() : new ProjectPermissionError();
+    }
 
     const uncertain = () => new ProjectWriteError('The account server did not confirm the change. Reload the record before trying again.',
       { code: 'WriteUncertain', mustReload: true, uncertain: true });
@@ -297,7 +349,7 @@ export function createApi(fetcher = boundedFetch) {
           { code: 'InvalidSwap', mustReload: true });
       }
       if (response.status === 403 && /\berror="insufficient_scope"/.test(response.headers.get('www-authenticate') || '')) {
-        throw new ProjectPermissionError();
+        throw collection === FUNDING ? fundingPermission() : new ProjectPermissionError();
       }
       throw new ProjectWriteError('The account server refused the change.');
     }
@@ -311,7 +363,7 @@ export function createApi(fetcher = boundedFetch) {
 
   return {
     resolveDid, readRecord, readIdentity, publish, unpublish,
-    listAreas, profilesByArea,
+    listAreas, profilesByArea, projectsByArea,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),
     readTheory: (did, key) => readProjectRecord(did, THEORY, key),
     listProjects: (did) => listProjectRecords(did, PROJECT),
@@ -321,5 +373,10 @@ export function createApi(fetcher = boundedFetch) {
     createTheory: (session, record, key) => writeProject(session, 'createRecord', THEORY, key, { record }),
     deleteProject: (session, key, cid) => writeProject(session, 'deleteRecord', PROJECT, key, { swapRecord: cid }),
     deleteTheory: (session, key, cid) => writeProject(session, 'deleteRecord', THEORY, key, { swapRecord: cid }),
+    listFunding: (did) => listProjectRecords(did, FUNDING),
+    readFunding: (did, key) => readProjectRecord(did, FUNDING, key),
+    createFunding: (session, record, key) => writeProject(session, 'createRecord', FUNDING, key, { record }),
+    updateFunding: (session, key, record, cid) => writeProject(session, 'putRecord', FUNDING, key, { record, swapRecord: cid }),
+    deleteFunding: (session, key, cid) => writeProject(session, 'deleteRecord', FUNDING, key, { swapRecord: cid }),
   };
 }
