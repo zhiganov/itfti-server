@@ -51,12 +51,34 @@ export function createProfileEventHandler({ profileIndex, readProfile, suppresse
   };
 }
 
-// Follows Jetstream for profile commits. Messages are handled one at a time, in
-// order, and the cursor moves only after a message has been handled.
+// Turns a project event into an index change. A project event re-reads all of
+// the account's projects, so a create, edit or delete of any one of them leaves
+// the index matching the account's own server. A failed read keeps the old entry.
+export function createProjectEventHandler({ projectIndex, readProjects, suppressed = suppressedDids, logger = console }) {
+  return async function handle({ did, operation }) {
+    if (!['create', 'update', 'delete'].includes(operation)) return;
+    if (suppressed.has(did)) {
+      projectIndex.remove(did);
+      return;
+    }
+    try {
+      const found = await readProjects(did);
+      if (found) projectIndex.upsert(found);
+      else projectIndex.remove(did);
+    } catch (err) {
+      logger.error(`Could not read the projects for ${did}: ${err.message}`);
+    }
+  };
+}
+
+// Follows Jetstream for ItFtI commits. Messages are handled one at a time, in
+// order, and the cursor moves only after a message has been handled. `routes`
+// lists { collection, rkey?, onEvent }; `onEvent` alone means profile commits.
 export function createJetstream({
   url,
   cursorStore,
   onEvent,
+  routes = [{ collection: COLLECTION, rkey: RECORD_KEY, onEvent }],
   WebSocketImpl = WebSocket,
   timers = { setTimeout, clearTimeout },
   logger = console,
@@ -67,9 +89,16 @@ export function createJetstream({
   let delay = MIN_DELAY_MS;
   let queue = Promise.resolve();
 
+  // A configured URL that predates a route still gets that route's collection.
+  const streamUrl = (() => {
+    const wanted = new URL(url).searchParams.getAll('wantedCollections');
+    const missing = routes.map((route) => route.collection).filter((c, i, all) => !wanted.includes(c) && all.indexOf(c) === i);
+    return missing.reduce((u, c) => `${u}&wantedCollections=${encodeURIComponent(c)}`, url);
+  })();
+
   function connectUrl() {
     const cursor = cursorStore.get();
-    return cursor ? `${url}&cursor=${cursor}` : url;
+    return cursor ? `${streamUrl}&cursor=${cursor}` : streamUrl;
   }
 
   async function handleMessage(raw) {
@@ -79,9 +108,11 @@ export function createJetstream({
     } catch {
       return;
     }
-    if (msg?.kind === 'commit' && msg.commit?.collection === COLLECTION && msg.commit.rkey === RECORD_KEY) {
+    const route = msg?.kind === 'commit' && routes.find((r) =>
+      msg.commit?.collection === r.collection && (r.rkey === undefined || msg.commit.rkey === r.rkey));
+    if (route) {
       try {
-        await onEvent({ did: msg.did, operation: msg.commit.operation, time_us: msg.time_us });
+        await route.onEvent({ did: msg.did, operation: msg.commit.operation, rkey: msg.commit.rkey, time_us: msg.time_us });
       } catch (err) {
         // A failing event must not stall the stream; backfill repairs the gap.
         logger.error(`Could not handle a Jetstream event: ${err.message}`);

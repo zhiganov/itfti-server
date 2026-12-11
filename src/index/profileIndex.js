@@ -93,8 +93,9 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
     return { profiles: page, cursor: next };
   }
 
-  function listAreas() {
-    const counts = new Map();
+  // `extra` adds counts from other indexed records (projects) to the profiles'.
+  function listAreas(extra = new Map()) {
+    const counts = new Map(extra);
     for (const entry of profiles.values()) {
       if (suppressed.has(entry.did)) continue;
       for (const area of recordAreas(entry.record)) counts.set(area, (counts.get(area) || 0) + 1);

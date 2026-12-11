@@ -2,7 +2,7 @@
 
 The hosted server behind `mcp.itfti.org`. It serves ItF profiles and browser-confirmed project publishing in people's own ATProto accounts:
 
-- **Public profile index.** It collects published profiles from the network so they can be listed and searched.
+- **Public profile and project index.** It collects published profiles and projects from the network so they can be listed and searched. Projects are indexed whether or not their account has a profile.
 - **Profile MCP.** Coding agents can read, prepare and publish a person's profile after they sign in with their own Bluesky account. Browser confirmation is the default. A person can opt in to approving updates to their existing profile in their MCP client.
 - **Project MCP.** Agents can list a person's projects and prepare project or theory-of-change changes. Writes need approval in the browser, or in the connected app for text-only changes when the person opted in at sign-in.
 
@@ -39,6 +39,8 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | --- | --- | --- |
 | `profile_get` | No | Reads one published profile by Bluesky handle or DID, with the person's Bluesky display name. |
 | `profile_search` | No | Searches the public index by text, including display names, and areas of impact. |
+| `project_get` | No | Reads one project by `at://` URI from its account, with its newest theory of change (as text and record) and its earlier versions. A moved project returns only where it moved. |
+| `project_search` | No | Searches the public project index by text and areas of impact, with each project's app link, status and whether it is unclaimed. Includes accounts without a profile. Leaves out moved projects. |
 | `profile_prepare_update` | Yes | Returns the account, candidate, exact diff and current `expectedCid`. A connection with text publishing can receive a one-use `updateId` for first publication or an edit. Legacy grants still cover edits. Does not write. |
 | `profile_publish_update` | Yes, plus a publishing grant | Publishes the exact reviewed `updateId`. Returns a public profile link after reading the write back. |
 | `profile_publish` | Yes | Stores a pending action for a prepared candidate and returns a `confirmUrl`. The person must confirm before anything is written to their account. |
@@ -183,8 +185,19 @@ A fictional tag-list response:
 Both public endpoints use open CORS and the same ETag-based conditional GET
 behavior. Suppressed accounts never contribute to the filter or tag list.
 
-Projects are not indexed yet. When they are, `area` and `/api/areas` must cover
-them with the same rule.
+Projects use the same rule:
+
+- `GET /api/projects?area=repair` lists indexed projects whose own `areas`
+  contain the whole normalized tag, newest first (`updatedAt`, else
+  `createdAt`). It takes `q`, `limit` (1 to 100, default 20) and `cursor` like
+  `/api/profiles`. `q` matches the project name and summary, the holder's
+  handle and display name, and tags. Each entry has `uri`, `did`, `key`,
+  `handle`, `displayName`, `record` and `cid`.
+- Projects held by accounts without an ItFtI profile are included. Moved
+  projects (`movedTo`) and suppressed accounts are left out.
+- `project_search` takes the same `q`, `area` and `limit`.
+- `GET /api/areas` counts each listed project once per tag, added to the
+  profile counts.
 
 ## Environment variables
 
@@ -194,7 +207,7 @@ them with the same rule.
 | `PORT` | `3000` | The default is used. Railway sets it. |
 | `DATA_DIR` | `/data` | The default is used. Mount the Railway volume here. If the folder cannot be written, the server still runs, logs `Could not save store`, and keeps everything in memory only. |
 | `SESSION_ENCRYPTION_KEY` | none | A warning is logged. The server runs, and the public index is still saved, but the encrypted stores (sign-in sessions, MCP clients, pending confirmations) are not. After a restart everyone signs in again. The value is 32 random bytes in base64. |
-| `ATPROTO_PRIVATE_KEY` | none | The server starts without sign-in: the index, the API and the two read tools work. There are no account tools and no confirm page. The value is a signing key (ES256, as a JWK) in base64. A key that cannot be read does the same and logs why. |
+| `ATPROTO_PRIVATE_KEY` | none | The server starts without sign-in: the index, the API and the four read tools work. There are no account tools and no confirm page. The value is a signing key (ES256, as a JWK) in base64. A key that cannot be read does the same and logs why. |
 | `MCP_JWT_SECRET` | none | Same as a missing `ATPROTO_PRIVATE_KEY`. It must be at least 32 characters. |
 | `EXTERNAL_MCP_RESOURCE_URL` | none | Sign-in for another MCP server (fti-discovery) is off. Set all three `EXTERNAL_MCP_` variables to turn it on. If one is missing or wrong, it stays off and the log says why. The value is that server's resource URL. It must match the other server's own setting exactly (for fti-discovery, `FTI_RESOURCE_URL`), including the `/mcp` path. |
 | `EXTERNAL_MCP_SCOPE` | none | Same as a missing `EXTERNAL_MCP_RESOURCE_URL`. It must be the scope the other server checks. For fti-discovery that is `fti:discover`, fixed in its code. |
@@ -239,7 +252,7 @@ DATA_DIR=./data PORT=3000 PUBLIC_BASE_URL=http://localhost:3000 node src/index.j
 
 Node 22.12 or newer is needed. The tests use fictional accounts and make no network calls.
 
-Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/areas` and the two read tools. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
+Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/projects`, `GET /api/areas` and the four read tools. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
 
 ## Deploying
 
@@ -261,7 +274,9 @@ Limits per client address: `POST /mcp` allows 60 requests a minute without a val
 
 ## Index updates
 
-The index follows profile changes from Jetstream and re-checks profiles at start-up and every six hours. The re-check reads profiles from their own account servers, including profiles the relay no longer lists. A confirmed missing or invalid record is removed even if it is the last indexed profile. A transient read failure is not treated as an invalid record.
+The index follows profile and project changes from Jetstream and re-checks both at start-up and every six hours. A project change re-reads all of that account's projects, so a create, edit or delete leaves the index matching the account. If `JETSTREAM_URL` is set without `wantedCollections=org.itfti.project`, the server adds it. The project re-check lists accounts by `org.itfti.project` and follows the same removal safeguards as profiles.
+
+The re-check reads profiles from their own account servers, including profiles the relay no longer lists. A confirmed missing or invalid record is removed even if it is the last indexed profile. A transient read failure is not treated as an invalid record.
 
 The Jetstream connection sends a WebSocket ping every 30 seconds after the previous matching pong and waits up to 10 seconds for a matching reply. A quiet connection that replies stays open. A missed reply or a connection that does not open within 10 seconds is logged, terminated and reconnected with backoff from the saved stream position.
 
@@ -269,7 +284,7 @@ For profiles omitted by the relay that cannot be read, the existing safeguard st
 
 ## Hiding a profile
 
-The server can hide a DID without touching the person's account. A hidden DID is not added to the index, not listed and not served by the API, and `profile_get` answers as if it had no profile. If the profile was saved before it was hidden, that copy stays in `profiles.json` until the profile changes or a re-check removes it. Re-checks can remove nothing if the relay cannot be reached.
+The server can hide a DID without touching the person's account. A hidden DID is not added to the index, not listed and not served by the API, and `profile_get` answers as if it had no profile. Its projects are hidden the same way, from `/api/projects`, `project_search` and `project_get`. If the profile was saved before it was hidden, that copy stays in `profiles.json` until the profile changes or a re-check removes it. Re-checks can remove nothing if the relay cannot be reached.
 
 1. Add the DID to `suppressedDids` in `app/src/moderation.js` in [itfti-website](https://github.com/zhiganov/itfti-website). Do this only after the takedown request has been reviewed.
 2. Here, run `node scripts/sync-rules.mjs <full commit sha of that change>`. It copies the rules byte for byte and records the commit in `src/rules/SOURCE.json`. Keep vendored files as exact upstream copies.
@@ -282,6 +297,7 @@ Everything is in `DATA_DIR`. Changes are written about every 30 seconds and when
 | File | Holds | Encrypted |
 | --- | --- | --- |
 | `profiles.json` | The public index: handle, display name, record and CID for each published profile. | No |
+| `projects.json` | The public project index: handle, display name, and each project's key, record and CID, per account. | No |
 | `jetstream.json` | Where to resume the Jetstream stream. | No |
 | `atproto-sessions.enc` | The sign-in session for each person's Bluesky account, as the OAuth library keeps it. | Yes |
 | `atproto-states.enc` | Sign-ins that have started and not finished. | Yes |

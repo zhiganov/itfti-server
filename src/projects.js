@@ -226,5 +226,17 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     return { status: 'approved', uris, publicUrl };
   }
 
-  return { account, list, preparePublish, prepareRemoval, assertCurrent, publish, remove, theoryText: tocToText };
+  // A public project as its page shows it: the record, the newest matching
+  // theory of change and earlier versions. Null if there is no such project.
+  async function readPublic(did, key) {
+    const found = await read(did, PROJECT, key);
+    if (!found) return null;
+    const uri = uriFor(did, PROJECT, key);
+    if (found.record.movedTo) return { uri, cid: found.cid, record: found.record, theories: [] };
+    const theories = (await readVersions(did, uri, found.record))
+      .sort((a, b) => Date.parse(b.record.createdAt) - Date.parse(a.record.createdAt) || b.key.localeCompare(a.key));
+    return { uri, cid: found.cid, record: found.record, theories };
+  }
+
+  return { account, list, readPublic, preparePublish, prepareRemoval, assertCurrent, publish, remove, theoryText: tocToText };
 }

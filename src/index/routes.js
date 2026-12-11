@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import { validDid } from '../rules/profile.js';
 
-// Public, read-only profile API. CORS is open for these GETs and nothing else.
-export function createIndexRoutes({ profileIndex }) {
+// Public, read-only profile and project API. CORS is open for these GETs and nothing else.
+export function createIndexRoutes({ profileIndex, projectIndex }) {
   const router = Router();
 
-  router.use(['/api/profiles', '/api/areas'], (req, res, next) => {
+  router.use(['/api/profiles', '/api/projects', '/api/areas'], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     next();
   });
@@ -22,8 +22,22 @@ export function createIndexRoutes({ profileIndex }) {
     );
   });
 
+  if (projectIndex) {
+    router.get('/api/projects', (req, res) => {
+      const { q, area, limit, cursor } = req.query;
+      res.json(
+        projectIndex.search({
+          q: typeof q === 'string' ? q : '',
+          area: typeof area === 'string' ? area : undefined,
+          limit: typeof limit === 'string' ? limit : undefined,
+          cursor: typeof cursor === 'string' ? cursor : undefined,
+        }),
+      );
+    });
+  }
+
   router.get('/api/areas', (req, res) => {
-    res.json({ areas: profileIndex.listAreas() });
+    res.json({ areas: profileIndex.listAreas(projectIndex?.areaCounts()) });
   });
 
   router.get('/api/profiles/:did', (req, res) => {

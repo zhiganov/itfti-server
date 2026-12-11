@@ -24,8 +24,8 @@ const forLog = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u20
 
 const publicTool = ({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations });
 
-export function createMcpRouter({ auth, identity, profileIndex, publicBaseUrl, logger = console, tools, suppressed, rateLimits = {} } = {}) {
-  const registry = tools || buildReadTools({ identity, profileIndex, suppressed });
+export function createMcpRouter({ auth, identity, profileIndex, projectIndex, projects, publicBaseUrl, logger = console, tools, suppressed, rateLimits = {} } = {}) {
+  const registry = tools || buildReadTools({ identity, profileIndex, projectIndex, projects, suppressed });
   const byName = new Map(registry.map((t) => [t.name, t]));
   const router = Router();
 

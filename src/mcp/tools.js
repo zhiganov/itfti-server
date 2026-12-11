@@ -39,8 +39,92 @@ export function validateArgs(schema, args) {
   return null;
 }
 
+const appProjectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
+const AT_PROJECT = /^at:\/\/([^/]+)\/org\.itfti\.project\/([^/?#]+)$/;
+
+// project_get reads live from the account; project_search reads the index.
+function buildProjectReadTools({ identity, projectIndex, projects, suppressed }) {
+  const tools = [];
+  if (projects) tools.push({
+    name: 'project_get',
+    description: 'Read a published ItF project by its at:// URI, with its newest theory of change and a list of earlier versions. No sign-in needed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        uri: { type: 'string', minLength: 1, maxLength: 600, description: 'The project record URI: at://<DID or handle>/org.itfti.project/<key>.' },
+      },
+      required: ['uri'],
+    },
+    annotations: { readOnlyHint: true },
+    requiresAuth: false,
+    async handler({ uri }) {
+      const match = AT_PROJECT.exec(uri.trim());
+      if (!match) throw new ToolError('Use a project URI like at://<DID or handle>/org.itfti.project/<key>.');
+      const [, actor, key] = match;
+      let did;
+      try {
+        did = await identity.resolveActor(actor);
+      } catch {
+        throw new ToolError(`Could not find an account for ${actor}.`);
+      }
+      if (suppressed.has(did)) return 'No published ItF project at that address.';
+      let found;
+      try {
+        found = await projects.readPublic(did, key);
+      } catch (err) {
+        throw new ToolError(err instanceof Error && err.message ? err.message : 'The project could not be read.');
+      }
+      if (!found) return 'No published ItF project at that address.';
+      if (found.record.movedTo) return { uri: found.uri, movedTo: found.record.movedTo };
+      const account = await projects.account(did);
+      const [latest, ...earlier] = found.theories;
+      return {
+        uri: found.uri, url: appProjectUrl(did, key), account, cid: found.cid, project: found.record,
+        theoryOfChange: latest ? {
+          uri: latest.uri, cid: latest.cid, record: latest.record, text: projects.theoryText(latest.record),
+        } : null,
+        earlierVersions: earlier.map(({ uri: theoryUri, record }) => ({ uri: theoryUri, title: record.title, createdAt: record.createdAt })),
+      };
+    },
+  });
+  if (projectIndex) tools.push({
+    name: 'project_search',
+    description: 'Search the public index of ItF projects by text and areas of impact. Includes projects held by accounts without an ItF profile. No sign-in needed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        q: { type: 'string', maxLength: MAX_QUERY, description: 'Optional text matched against project name, summary, the holder\'s handle and display name, and areas of impact.' },
+        area: { type: 'string', maxLength: 800, description: 'Optional exact area of impact tag. Case, whitespace and Unicode NFC are normalised.' },
+        limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `Results to return, 1 to ${MAX_LIMIT} (default ${DEFAULT_LIMIT}).` },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    requiresAuth: false,
+    async handler({ q, area, limit }) {
+      const max = Math.min(MAX_LIMIT, Math.max(1, limit ?? DEFAULT_LIMIT));
+      const { projects: found } = projectIndex.search({ q: q ?? '', ...(area !== undefined ? { area } : {}), limit: max });
+      return {
+        projects: found.map((p) => ({
+          uri: p.uri,
+          url: appProjectUrl(p.did, p.key),
+          did: p.did,
+          handle: p.handle,
+          name: p.record?.name,
+          summary: p.record?.summary,
+          status: p.record?.status ?? null,
+          unclaimed: p.record?.unclaimed === true,
+          areas: p.record?.areas ?? [],
+          updatedAt: p.record?.updatedAt ?? p.record?.createdAt,
+        })),
+      };
+    },
+  });
+  return tools;
+}
+
 // `suppressed` is the set of DIDs hidden by the operator; tests may pass their own.
-export function buildReadTools({ identity, profileIndex, suppressed = suppressedDids }) {
+// The project tools are included when a project index or reader is given.
+export function buildReadTools({ identity, profileIndex, projectIndex, projects, suppressed = suppressedDids }) {
   return [
     {
       name: 'profile_get',
@@ -98,6 +182,7 @@ export function buildReadTools({ identity, profileIndex, suppressed = suppressed
         };
       },
     },
+    ...buildProjectReadTools({ identity, projectIndex, projects, suppressed }),
   ];
 }
 
