@@ -202,6 +202,24 @@ Projects use the same rule:
 - `GET /api/areas` counts each listed project once per tag, added to the
   profile counts.
 
+## Funders
+
+`GET /api/funders/<host>` lists the awarded funding that projects state for one
+funder, newest first (year, then when written), with `limit` (1 to 100,
+default 20) and `cursor`. The host is the funder's https website host,
+lowercased and without `www.`, such as `riverside-trust.example`. The answer
+is `{ funder: { host, name }, entries, cursor }`; `funder` is null when no
+entry matches, and `name` comes from the newest entry. Each entry has `uri`,
+`did`, `handle`, `project` (`uri`, `key`, `name`, `unclaimed`), `programme`,
+`year`, `kind` and `evidence`. There are no amounts and no totals.
+
+An entry shows only while its project is in the project index: in the same
+account as the funding record, not moved, and not suppressed. On an unclaimed
+project, only entries with an evidence link show, as on the project page.
+Accounts without an ItFtI profile are included. These are statements by the
+project, not confirmed by the funder. The design is in impact-to-funding
+`docs/funder-pages-design.md`.
+
 ## Environment variables
 
 | Variable | Default | If it is missing |
@@ -277,7 +295,7 @@ Limits per client address: `POST /mcp` allows 60 requests a minute without a val
 
 ## Index updates
 
-The index follows profile and project changes from Jetstream and re-checks both at start-up and every six hours. A project change re-reads all of that account's projects, so a create, edit or delete leaves the index matching the account. If `JETSTREAM_URL` is set without `wantedCollections=org.itfti.project`, the server adds it. The project re-check lists accounts by `org.itfti.project` and follows the same removal safeguards as profiles.
+The index follows profile, project and funding changes from Jetstream and re-checks each at start-up and every six hours. A project change re-reads all of that account's projects, so a create, edit or delete leaves the index matching the account. If `JETSTREAM_URL` is set without `wantedCollections=org.itfti.project`, the server adds it. The project re-check lists accounts by `org.itfti.project` and follows the same removal safeguards as profiles.
 
 The re-check reads profiles from their own account servers, including profiles the relay no longer lists. A confirmed missing or invalid record is removed even if it is the last indexed profile. A transient read failure is not treated as an invalid record.
 
@@ -301,6 +319,7 @@ Everything is in `DATA_DIR`. Changes are written about every 30 seconds and when
 | --- | --- | --- |
 | `profiles.json` | The public index: handle, display name, record and CID for each published profile. | No |
 | `projects.json` | The public project index: handle, display name, and each project's key, record and CID, per account. | No |
+| `funding.json` | Awarded funding records, with handle and display name, per account. | No |
 | `jetstream.json` | Where to resume the Jetstream stream. | No |
 | `atproto-sessions.enc` | The sign-in session for each person's Bluesky account, as the OAuth library keeps it. | Yes |
 | `atproto-states.enc` | Sign-ins that have started and not finished. | Yes |

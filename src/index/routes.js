@@ -2,10 +2,10 @@ import { Router } from 'express';
 import { validDid } from '../rules/profile.js';
 
 // Public, read-only profile and project API. CORS is open for these GETs and nothing else.
-export function createIndexRoutes({ profileIndex, projectIndex }) {
+export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex }) {
   const router = Router();
 
-  router.use(['/api/profiles', '/api/projects', '/api/areas'], (req, res, next) => {
+  router.use(['/api/profiles', '/api/projects', '/api/funders', '/api/areas'], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     next();
   });
@@ -33,6 +33,21 @@ export function createIndexRoutes({ profileIndex, projectIndex }) {
           cursor: typeof cursor === 'string' ? cursor : undefined,
         }),
       );
+    });
+  }
+
+  if (fundingIndex) {
+    // One funder's awarded funding, as the projects that hold it state it.
+    router.get('/api/funders/:host', (req, res) => {
+      const { host } = req.params;
+      if (!/^[a-z0-9.-]{1,253}$/i.test(host) || !host.includes('.')) {
+        return res.status(400).json({ error: 'Use the funder website host, such as example.org.' });
+      }
+      const { limit, cursor } = req.query;
+      res.json(fundingIndex.byFunder(host, {
+        limit: typeof limit === 'string' ? limit : undefined,
+        cursor: typeof cursor === 'string' ? cursor : undefined,
+      }));
     });
   }
 

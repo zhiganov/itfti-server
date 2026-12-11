@@ -117,9 +117,25 @@ export function createIdentity({ fetcher, lookup } = {}) {
     return { did, handle, displayName, projects: projects.map(({ key, record, cid }) => ({ key, record, cid })) };
   }
 
+  // All of an account's valid funding records, or null when it holds none.
+  async function readFunding(did) {
+    const entries = await api.listFunding(did);
+    if (!entries.length) return null;
+    let handle = did;
+    let displayName = '';
+    try {
+      const found = await api.readIdentity(did);
+      handle = found.handle;
+      displayName = cleanDisplayName(found.displayName);
+    } catch {
+      // A missing Bluesky profile must not hide the records.
+    }
+    return { did, handle, displayName, entries: entries.map(({ key, record, cid }) => ({ key, record, cid })) };
+  }
+
   // Like readProfile, but also answers for a person with no record yet: { record: null, cid: null, source }.
   // Its source names the account server that would receive a write.
   const readTarget = readRecord;
 
-  return { resolveActor, readProfile, readProjects, readTarget, readIdentity: api.readIdentity };
+  return { resolveActor, readProfile, readProjects, readFunding, readTarget, readIdentity: api.readIdentity };
 }
