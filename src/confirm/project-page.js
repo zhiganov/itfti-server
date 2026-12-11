@@ -116,7 +116,7 @@ function unclaimedNotice(project, holder, hasTheory) {
   const attribution = `${project.name} hasn't claimed it${hasTheory ? " and didn't write the theory of change below" : ''}.`;
   return `<aside class="project-disclosure" aria-label="Unclaimed project">
 <p><strong>${escapeHtml(holder.name)}</strong> made this page. ${escapeHtml(attribution)}</p>
-<p>If you run ${escapeHtml(project.name)}, you can claim this page or ask for it to be removed: ${userLink(holder.url, 'Contact the page holder on Bluesky')}</p>
+<p>If you run ${escapeHtml(project.name)} and want this page claimed, changed or removed, email <a href="mailto:hello@citizeninfra.org">hello@citizeninfra.org</a>.</p>
 </aside>`;
 }
 
@@ -259,7 +259,6 @@ export function projectConfirmPage({ id, action, handle, displayName, did, pds, 
   const actor = handle && handle !== 'handle.invalid' ? handle : did;
   const holder = project?.unclaimed === true ? {
     name: displayName?.trim() || (actor === did ? did : `@${actor}`),
-    url: `https://bsky.app/profile/${encodeURIComponent(actor)}`,
   } : null;
   let [title, approve] = actions[action];
   if (action === 'funding_publish' && candidate.current) [title, approve] = ['Publish changes to a funding entry', 'Publish changes'];
