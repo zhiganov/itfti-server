@@ -4,7 +4,8 @@ export const PENDING_TTL_MS = 10 * 60 * 1000;
 export const MAX_PENDING_PER_DID = 10;
 const MAX_WAIT_MS = 50_000;
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-const PROJECT_ACTIONS = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry']);
+// Funding entries follow the project flow: claim, then settle, with a waiter.
+const PROJECT_ACTIONS = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', 'funding_publish', 'funding_unpublish']);
 
 export const validPendingId = (id) => typeof id === 'string' && ID_PATTERN.test(id);
 

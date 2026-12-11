@@ -219,7 +219,7 @@ test('well-known documents point at this origin and the profile and project scop
     const server = await (await fetch(`${t.url}/.well-known/oauth-authorization-server`)).json();
     assert.equal(server.issuer, BASE);
     assert.equal(server.registration_endpoint, `${BASE}/mcp/register`);
-    assert.deepEqual(server.scopes_supported, ['atproto', 'repo:org.itfti.profile', 'repo:org.itfti.project', 'repo:org.itfti.theoryOfChange']);
+    assert.deepEqual(server.scopes_supported, ['atproto', 'repo:org.itfti.profile', 'repo:org.itfti.project', 'repo:org.itfti.theoryOfChange', 'repo:org.itfti.funding']);
     assert.deepEqual(server.code_challenge_methods_supported, ['S256']);
   } finally {
     await t.cleanup();
@@ -1741,8 +1741,8 @@ test('a leading @ and surrounding spaces are stripped from the handle at /auth/l
   }
 });
 
-test('the MCP asks for every app collection except funding, which it cannot write yet', async () => {
+test('the MCP asks for every app collection, funding included, now that it has funding tools', async () => {
   const { SCOPE: APP_SCOPE } = await import('../src/rules/config.js');
-  assert.match(APP_SCOPE, /repo:org\.itfti\.funding/);
-  assert.equal(SCOPE, APP_SCOPE.split(' ').filter((scope) => scope !== 'repo:org.itfti.funding').join(' '));
+  assert.match(SCOPE, /repo:org\.itfti\.funding/);
+  assert.equal(SCOPE, APP_SCOPE);
 });

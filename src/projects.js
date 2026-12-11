@@ -6,6 +6,7 @@ import { recordsEqual } from './rules/profile.js';
 import { diffRecords } from './confirm/diff.js';
 import { tocToText } from './rules/toc-mermaid.mjs';
 import { guardedSession } from './auth/guarded-session.js';
+import { createFunding, fundingRecord } from './funding.js';
 
 const managed = ['contributors', 'readings', 'movedTo', 'createdAt'];
 export const projectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
@@ -16,6 +17,7 @@ const matchingTheories = (theories, uri, project) => theories.filter(({ record }
 // Reads and writes use the app's pinned API, with the server's destination guard.
 // The API is injectable so tests never need a real account.
 export function createProjects({ api = createApi(guardFetcher()), now = () => new Date().toISOString(), newKey = newProjectKey } = {}) {
+  const funding = createFunding({ api, now, newKey });
   async function read(did, collection, key) {
     if (!validRkey(key)) throw new Error('Use a valid record key.');
     const found = await (collection === PROJECT ? api.readProject(did, key) : api.readTheory(did, key));
@@ -60,10 +62,6 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
 
   async function preparePublish(did, input) {
     const draft = parseProjectDraft(JSON.stringify(input));
-    // The app can publish funding from a draft; the MCP has no funding tools yet.
-    if (Object.hasOwn(draft, 'funding')) {
-      throw new Error('Funding entries can’t be published through the MCP yet. Remove funding from the draft, and add it in the project editor at app.itfti.org.');
-    }
     const ref = draft.projectUri && recordRef(draft.projectUri, PROJECT);
     if (ref && ref.actor !== did) throw new Error('projectUri must belong to the signed-in account.');
     if (!ref && !draft.project) throw new Error('A new project needs its project fields.');
@@ -88,9 +86,14 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       if (!allowsTheoryView(view, target)) throw new Error('Only stated theories can be published here unless the project is unclaimed.');
       if (view === 'inferred' && target.movedTo) throw new Error('This project moved. Publish theories from the account that holds its new record.');
     }
+    const projectUri = uriFor(did, PROJECT, key);
+    // Funding entries are written after the project, one record each. Check
+    // them now against the project they will belong to.
+    const fundingEntries = draft.funding ? structuredClone(draft.funding) : [];
+    for (const entry of fundingEntries) fundingRecord(entry, projectUri, project ?? current.record, { now: now() });
     const candidate = {
-      projectKey: key, projectUri: uriFor(did, PROJECT, key),
-      project, current: current?.record ?? null,
+      projectKey: key, projectUri,
+      project, current: current?.record ?? null, fundingEntries,
       theory: draft.theoryOfChange ? structuredClone(draft.theoryOfChange) : null,
       theoryKey: draft.theoryOfChange ? newKey() : null,
       theories: [], diff: project ? diffRecords(current?.record ?? null, project) : [],
@@ -193,9 +196,20 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       } catch {
         return {
           status: 'partial', uris, publicUrl,
-          message: `${uris.length ? 'The project is saved.' : 'The project is unchanged.'} Its theory of change could not be confirmed. Review the theory before retrying it alone.`,
+          message: `${uris.length ? 'The project is saved.' : 'The project is unchanged.'} Its theory of change could not be confirmed. Review the theory before retrying it alone.${candidate.fundingEntries?.length ? ' Its funding entries are published with the retry.' : ''}`,
           retryCandidate: { ...candidate, project: null, current: candidate.project ?? candidate.current, theory, diff: [] },
           projectCid: project.cid,
+        };
+      }
+    }
+    if (candidate.fundingEntries?.length) {
+      try {
+        uris.push(...await funding.publishDraftEntries(session, candidate.fundingEntries, project.uri,
+          candidate.project ?? candidate.current, { canWrite }));
+      } catch {
+        return {
+          status: 'partial', uris, publicUrl,
+          message: 'The project is saved. Some funding entries could not be confirmed. List them with funding_list and publish the missing ones with funding_publish.',
         };
       }
     }
