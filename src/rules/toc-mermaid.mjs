@@ -113,11 +113,20 @@ function sentence(text) {
 // details on demand: full and short labels for both ends.
 export function tocLinks(record) {
   const indexes = indexNodes(record);
+  // Each node's note goes with the first link that mentions the node.
+  const noted = new Set();
+  const notesFor = (id, node) => {
+    if (noted.has(id)) return [];
+    noted.add(id);
+    const note = plainText(node.note ?? '');
+    return note ? [{ label: shortNodeLabel(node), note }] : [];
+  };
   return record.links.map((link) => {
     const support = describeLink({ support: link.support }).label;
     const from = record.nodes[indexes.get(link.from)];
     const to = record.nodes[indexes.get(link.to)];
     return {
+      notes: [...notesFor(link.from, from), ...notesFor(link.to, to)],
       from: plainText(from.label),
       to: plainText(to.label),
       fromShort: shortNodeLabel(from),

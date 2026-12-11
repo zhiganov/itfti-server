@@ -92,7 +92,11 @@ test('a page not offered to the account can’t be started from, and a withdrawn
     assert.equal(projectWrites(w).length, 0);
 
     const unclaimed = { format: DRAFT.format, project: { ...DRAFT.project, movedFrom: oldUri, unclaimed: true } };
-    assert.match((await call(base, 'project_publish', { draft: unclaimed }, 'other-owner')).body.result.content[0].text, /belongs to the project/);
+    // A page can also move between two accounts that don't run the project.
+    w.seed(PROJECT, KEY, publishedProject({ offeredTo: OTHER, unclaimed: true }));
+    const outside = payload(await call(base, 'project_publish', { draft: unclaimed }, 'other-owner'));
+    assert.equal(outside.unclaimed, true);
+    assert.equal(outside.project.movedFrom, oldUri);
   });
 });
 

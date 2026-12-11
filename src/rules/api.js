@@ -142,6 +142,21 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     return { projects: data.projects, cursor: data.cursor };
   }
 
+  // Pages that say who needs to act: offered to an account, started from a
+  // page, or naming an account. The index can lag the account servers, so
+  // callers check a page again before acting on it.
+  async function projectsWhere(filters) {
+    const query = new URLSearchParams({ limit: '100' });
+    for (const name of ['offeredTo', 'movedFrom', 'contributor']) if (filters[name]) query.set(name, filters[name]);
+    const { response, data } = await read(`${PROFILE_INDEX}/api/projects?${query}`);
+    if (!response.ok || !Array.isArray(data?.projects)) throw new Error('The project index is unavailable.');
+    // Check each record matches, in case the index doesn't know a filter.
+    return data.projects.filter(({ record }) => record
+      && (!filters.offeredTo || record.offeredTo === filters.offeredTo)
+      && (!filters.movedFrom || record.movedFrom === filters.movedFrom)
+      && (!filters.contributor || (Array.isArray(record.contributors) && record.contributors.includes(filters.contributor))));
+  }
+
   async function fundingByFunder(host, cursor = null) {
     const query = new URLSearchParams({ limit: '12' });
     if (cursor) query.set('cursor', cursor);
@@ -380,7 +395,7 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
 
   return {
     resolveDid, readRecord, readIdentity, publish, unpublish,
-    listAreas, profilesByArea, projectsByArea, fundingByFunder,
+    listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),
     readTheory: (did, key) => readProjectRecord(did, THEORY, key),
     listProjects: (did) => listProjectRecords(did, PROJECT),
