@@ -124,7 +124,7 @@ test('tools/list advertises the profile and project approval tools', async () =>
     assert.deepEqual(Object.keys(tools).sort(), [
       'profile_confirm_removal', 'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
       'profile_revoke_publishing', 'profile_search', 'profile_sign_out', 'profile_unpublish',
-      'project_confirm', 'project_list', 'project_publish', 'project_publish_wait', 'project_unpublish', 'theory_unpublish',
+      'project_confirm', 'project_get', 'project_list', 'project_publish', 'project_publish_wait', 'project_unpublish', 'theory_unpublish',
     ]);
     assert.equal(tools.profile_prepare_update.annotations.readOnlyHint, true);
     for (const n of ['profile_publish', 'profile_publish_update', 'profile_unpublish', 'profile_confirm_removal']) {

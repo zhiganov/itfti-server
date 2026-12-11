@@ -9,12 +9,16 @@ const CONCURRENCY = 5;
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
 // Lists accounts from the relay and re-reads both listed and missing profiles.
+// The project index uses it too: pass it as `profileIndex`, its account reader
+// as `readProfile`, with `collection` and `label` set for projects.
 // Confirmed missing/invalid records are removed; failed reads retain the relay's
 // bulk-removal safeguard. It repairs anything the Jetstream stream missed.
 export function createBackfill({
   profileIndex,
   readProfile,
   relayUrl,
+  collection = COLLECTION,
+  label = 'profile',
   fetcher = boundedFetch,
   suppressed = suppressedDids,
   intervalMs = SIX_HOURS_MS,
@@ -30,7 +34,7 @@ export function createBackfill({
     const dids = [];
     let cursor;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const query = new URLSearchParams({ collection: COLLECTION, limit: String(PAGE_LIMIT) });
+      const query = new URLSearchParams({ collection, limit: String(PAGE_LIMIT) });
       if (cursor) query.set('cursor', cursor);
       const response = await fetcher(`${relayUrl}/xrpc/com.atproto.sync.listReposByCollection?${query}`, {
         cache: 'no-store',
@@ -64,10 +68,10 @@ export function createBackfill({
       if (profileIndex.version(did) !== before) return null;
       if (err instanceof InvalidProfileError) {
         profileIndex.remove(did);
-        logger.warn(`Backfill removed an invalid profile for ${did}`);
+        logger.warn(`Backfill removed an invalid ${label} for ${did}`);
         return null;
       }
-      logger.error(`Backfill could not read the profile for ${did}: ${err.message}`);
+      logger.error(`Backfill could not read the ${label} for ${did}: ${err.message}`);
       return { did, version: before };
     }
     return null;
@@ -96,7 +100,7 @@ export function createBackfill({
       try {
         listing = await listDids();
       } catch (err) {
-        logger.error(`Backfill could not list profiles: ${err.message}. Nothing was removed.`);
+        logger.error(`Backfill could not list ${label}s: ${err.message}. Nothing was removed.`);
         return;
       }
       if (!listing.complete) {
@@ -116,7 +120,7 @@ export function createBackfill({
         // Keep the existing conservative relay fallback only for failed source reads.
         if (unverified.length && (!listed.size || unverified.length > indexed.length / 2)) {
           logger.error(
-            `Backfill refused to remove ${unverified.length} of ${indexed.length} indexed profiles without a confirmed source read (relay listed ${listed.size}).`,
+            `Backfill refused to remove ${unverified.length} of ${indexed.length} indexed ${label}s without a confirmed source read (relay listed ${listed.size}).`,
           );
         } else {
           for (const { did, version } of unverified) {

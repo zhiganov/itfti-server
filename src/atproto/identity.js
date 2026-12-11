@@ -100,9 +100,26 @@ export function createIdentity({ fetcher, lookup } = {}) {
     return { did, handle, displayName, record, cid, source };
   }
 
+  // All of an account's valid projects, with its handle and display name, or
+  // null when it holds none. Invalid records are left out by the vendored reader.
+  async function readProjects(did) {
+    const projects = await api.listProjects(did);
+    if (!projects.length) return null;
+    let handle = did;
+    let displayName = '';
+    try {
+      const found = await api.readIdentity(did);
+      handle = found.handle;
+      displayName = cleanDisplayName(found.displayName);
+    } catch {
+      // A missing Bluesky profile must not hide the projects.
+    }
+    return { did, handle, displayName, projects: projects.map(({ key, record, cid }) => ({ key, record, cid })) };
+  }
+
   // Like readProfile, but also answers for a person with no record yet: { record: null, cid: null, source }.
   // Its source names the account server that would receive a write.
   const readTarget = readRecord;
 
-  return { resolveActor, readProfile, readTarget, readIdentity: api.readIdentity };
+  return { resolveActor, readProfile, readProjects, readTarget, readIdentity: api.readIdentity };
 }
