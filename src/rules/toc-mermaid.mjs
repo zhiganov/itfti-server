@@ -1,12 +1,17 @@
 const nodeIdPattern = /^[a-z0-9-]{1,32}$/;
 const nodeKinds = new Set(['activity', 'output', 'outcome', 'impact', 'condition']);
+// Visible words for each support value. The record values stay as they are.
 const supportStyles = new Map([
   ['supported', { arrow: '==>', label: 'supported' }],
   ['partly-supported', { arrow: '-->', label: 'partly supported' }],
-  ['insufficient', { arrow: '-.->', label: 'insufficient' }],
-  ['conflicting', { arrow: '-.->', label: 'conflicting' }],
+  ['insufficient', { arrow: '-.->', label: 'not enough evidence' }],
+  ['conflicting', { arrow: '-.->', label: 'evidence conflicts' }],
 ]);
-const notAssessed = { arrow: '-.->', label: 'not assessed' };
+const notAssessed = { arrow: '-.->', label: 'not checked yet' };
+
+// Diagram labels stay short; the full label is shown on demand. A first clause
+// is kept whole up to this length, so it isn't cut mid-phrase.
+const SHORT_MAX = 60;
 
 const classes = [
   'classDef activity fill:#fff,stroke:#8a0000',
@@ -47,19 +52,44 @@ function escapeMermaid(text) {
   return singleLine(text).replace(/[&"<>#%;`\\]/g, (char) => `#${char.charCodeAt(0)};`);
 }
 
+// A node's diagram label: its shortLabel, or the first clause of its label,
+// cut at a word if it is longer than 60 characters.
+export function shortNodeLabel(node) {
+  const own = plainText(node.shortLabel ?? '');
+  if (own) return own;
+  const full = plainText(node.label);
+  const clause = full.split(/[,;:(]|\s[-–—]\s/)[0].trim() || full;
+  if ([...clause].length <= SHORT_MAX) return clause;
+  // Prefer ending at a whole phrase: before a joining word, if enough is left.
+  const joins = [...clause.matchAll(/ (?:and|while|through|with|by|for|so|to|in|at) /g)]
+    .map(({ index }) => index).filter((index) => index >= 15 && index <= SHORT_MAX);
+  if (joins.length) return clause.slice(0, joins.at(-1));
+  let cut = '';
+  for (const word of clause.split(' ')) {
+    const next = cut ? `${cut} ${word}` : word;
+    if ([...next].length > SHORT_MAX - 1) break;
+    cut = next;
+  }
+  return `${cut || [...clause].slice(0, SHORT_MAX - 1).join('')}…`;
+}
+
 // The record has already passed lexicon validation. Check its graph here.
+// Line style carries support, so only assessed links and conditions get words.
+// Impact nodes get their own shape, so the end point reads without colour.
 export function tocToMermaid(record, { direction = 'LR' } = {}) {
   if (direction !== 'LR' && direction !== 'TD') {
     throw new Error('Invalid Mermaid direction: expected LR or TD');
   }
   const indexes = indexNodes(record);
-  const nodes = record.nodes.map(({ kind, label }, index) => {
-    const nodeClass = nodeKinds.has(kind) ? kind : 'activity';
-    return `n${index}["${escapeMermaid(label)}"]:::${nodeClass}`;
+  const nodes = record.nodes.map((node, index) => {
+    const nodeClass = nodeKinds.has(node.kind) ? node.kind : 'activity';
+    const text = `"${escapeMermaid(shortNodeLabel(node))}"`;
+    return `n${index}${nodeClass === 'impact' ? `[[${text}]]` : `[${text}]`}:::${nodeClass}`;
   });
   const links = record.links.map((link) => {
     const { arrow, label } = describeLink(link);
-    return `n${indexes.get(link.from)} ${arrow}|"${label}"| n${indexes.get(link.to)}`;
+    const words = supportStyles.has(link.support) ? label : link.relation === 'condition' ? 'condition' : '';
+    return `n${indexes.get(link.from)} ${arrow}${words ? `|"${words}"|` : ''} n${indexes.get(link.to)}`;
   });
   const lines = [
     `accTitle: ${escapeMermaid(record.title)}`,
@@ -77,6 +107,39 @@ function plainText(text) {
 
 function sentence(text) {
   return /[.!?…]$/.test(text) ? text : `${text}.`;
+}
+
+// Every link as data, for pages that show the short line first and the
+// details on demand: full and short labels for both ends.
+export function tocLinks(record) {
+  const indexes = indexNodes(record);
+  return record.links.map((link) => {
+    const support = describeLink({ support: link.support }).label;
+    const from = record.nodes[indexes.get(link.from)];
+    const to = record.nodes[indexes.get(link.to)];
+    return {
+      from: plainText(from.label),
+      to: plainText(to.label),
+      fromShort: shortNodeLabel(from),
+      toShort: shortNodeLabel(to),
+      support: support[0].toUpperCase() + support.slice(1),
+      condition: link.relation === 'condition',
+      mechanism: plainText(link.mechanism ?? ''),
+      assumptions: (link.assumptions ?? []).map(plainText).filter(Boolean),
+      evidence: (link.evidence ?? []).map(({ title, url }) => ({ title: plainText(title), url })).filter(({ title }) => title),
+    };
+  });
+}
+
+// How many links have each support, in the order of the support scale.
+export function supportCounts(record) {
+  const order = [...supportStyles.values(), notAssessed].map(({ label }) => label);
+  const counts = new Map(order.map((label) => [label, 0]));
+  for (const link of record.links) {
+    const { label } = supportStyles.get(link.support) ?? notAssessed;
+    counts.set(label, counts.get(label) + 1);
+  }
+  return order.filter((label) => counts.get(label) > 0).map((label) => ({ label, count: counts.get(label) }));
 }
 
 export function tocToText(record) {

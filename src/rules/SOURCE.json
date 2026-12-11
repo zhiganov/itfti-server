@@ -1,6 +1,6 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "31a2fb12eca04d97d5e00c2e5c460697d8569225",
+  "commit": "c29d05c070ad3539ff778dc0c918c207c3f302fe",
   "files": [
     {
       "upstream": "app/src/profile.js",
@@ -50,7 +50,7 @@
     {
       "upstream": "app/src/toc-mermaid.mjs",
       "local": "src/rules/toc-mermaid.mjs",
-      "sha256": "3c6848e80fcf480ecfb1503ed218a8a9760ece78aa4aaaaa480257842f12d6a0"
+      "sha256": "d49f5ca3c3ed3744011e20f67c839b7246aabb28aad75afa58fdc4aeff79057c"
     },
     {
       "upstream": "app/lexicons/org.itfti.project.json",
@@ -60,7 +60,7 @@
     {
       "upstream": "app/lexicons/org.itfti.theoryOfChange.json",
       "local": "src/lexicons/org.itfti.theoryOfChange.json",
-      "sha256": "2a90bf31baa997c66c9f5e3331da61ba4dc8c7ea2edea302b5e16eaa300fa1ef"
+      "sha256": "8878b6cb107c0076ca00dd59d70d3e25b6d2e9e5615c8db1f040ea894e61238c"
     },
     {
       "upstream": "app/lexicons/org.itfti.defs.json",

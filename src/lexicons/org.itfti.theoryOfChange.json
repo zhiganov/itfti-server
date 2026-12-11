@@ -50,6 +50,12 @@
             "maxLength": 3000,
             "description": "The biggest gap or open question."
           },
+          "method": {
+            "type": "string",
+            "maxGraphemes": 300,
+            "maxLength": 3000,
+            "description": "How it was made: what was read, the tools or playbook used, and who checked it."
+          },
           "createdAt": {
             "type": "string",
             "format": "datetime"
@@ -80,6 +86,12 @@
           "type": "string",
           "maxGraphemes": 120,
           "maxLength": 1200
+        },
+        "shortLabel": {
+          "type": "string",
+          "maxGraphemes": 40,
+          "maxLength": 400,
+          "description": "A few words for the diagram. The full label is shown on demand. Without it, the diagram uses the label's first clause."
         },
         "note": {
           "type": "string",
