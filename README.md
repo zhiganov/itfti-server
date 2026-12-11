@@ -208,10 +208,14 @@ Projects use the same rule:
 funder, newest first (year, then when written), with `limit` (1 to 100,
 default 20) and `cursor`. The host is the funder's https website host,
 lowercased and without `www.`, such as `riverside-trust.example`. The answer
-is `{ funder: { host, name }, entries, cursor }`; `funder` is null when no
-entry matches, and `name` comes from the newest entry. Each entry has `uri`,
-`did`, `handle`, `project` (`uri`, `key`, `name`, `unclaimed`), `programme`,
-`year`, `kind` and `evidence`. There are no amounts and no totals.
+is `{ funder: { host, name, website }, entries, cursor }`; `funder` is null
+when no entry matches. `name` and `website` (an origin) are what projects give:
+entries from projects that run their own page count first, then the most
+common value, then the newest, so one record can't rename a funder. Each entry
+has `uri`, `did`, `handle`, `outcome` (always `awarded`), `project` (`uri`,
+`key`, `name`, `unclaimed`, `status` and the first line of its `summary`),
+`programme`, `year`, `kind` and `evidence`. There are no amounts and no
+totals.
 
 An entry shows only while its project is in the project index: in the same
 account as the funding record, not moved, and not suppressed. On an unclaimed
