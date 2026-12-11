@@ -20,7 +20,7 @@ const funding = (letter, projectKey, over = {}) => ({
 function world(suppressed = new Set()) {
   const projectIndex = createProjectIndex({ store: fakeStore(), suppressed });
   projectIndex.upsert({ did: did('a'), handle: 'a.example.test', projects: [
-    { key: key(0), record: project('Tool Library') },
+    { key: key(0), record: project('Tool Library', { summary: '\n  Lend tools.\nSecond line.', status: 'active' }) },
     { key: key(1), record: project('Old Tool Library', { movedTo: `at://${did('a')}/org.itfti.project/${key(0)}` }) },
   ] });
   projectIndex.upsert({ did: did('b'), handle: 'b.example.test', projects: [{ key: key(0), record: project('Seed Swap', { unclaimed: true }) }] });
@@ -50,12 +50,12 @@ test('a funder is its https website host, lowercased, without www', () => {
 test('a funder lists awarded entries whose project is listed in the same account, newest first', () => {
   const { fundingIndex } = world();
   const found = fundingIndex.byFunder('WWW.riverside-trust.example');
-  assert.deepEqual(found.funder, { host: 'riverside-trust.example', name: 'Riverside Trust' });
+  assert.deepEqual(found.funder, { host: 'riverside-trust.example', name: 'Riverside Trust', website: 'https://www.riverside-trust.example' });
   assert.deepEqual(found.entries.map((e) => e.programme), ['Open Tools Fund', 'Small Grants', 'With evidence']);
   assert.deepEqual(found.entries[0], {
     uri: `at://${did('a')}/org.itfti.funding/${key(5)}`, did: did('a'), handle: 'a.example.test',
-    project: { uri: `at://${did('a')}/org.itfti.project/${key(0)}`, key: key(0), name: 'Tool Library', unclaimed: false },
-    programme: 'Open Tools Fund', year: 2025, kind: 'grant', evidence: 'https://riverside-trust.example/g',
+    project: { uri: `at://${did('a')}/org.itfti.project/${key(0)}`, key: key(0), name: 'Tool Library', unclaimed: false, summary: 'Lend tools.', status: 'active' },
+    outcome: 'awarded', programme: 'Open Tools Fund', year: 2025, kind: 'grant', evidence: 'https://riverside-trust.example/g',
   });
   assert.equal(found.entries[2].project.unclaimed, true, 'an unclaimed page shows only entries with evidence');
   assert.equal(fundingIndex.byFunder('hillside.example').entries.length, 1);
@@ -111,4 +111,19 @@ test('GET /api/funders/:host answers with CORS open and refuses a malformed host
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('the funder name and website come from claimed projects first, then the most common, then the newest', () => {
+  const projectIndex = createProjectIndex({ store: fakeStore(), suppressed: new Set() });
+  for (const [letter, unclaimed] of [['a', false], ['b', true], ['c', true]]) {
+    projectIndex.upsert({ did: did(letter), handle: `${letter}.example.test`, projects: [{ key: key(0), record: project(`P${letter}`, unclaimed ? { unclaimed: true } : {}) }] });
+  }
+  const index = createFundingIndex({ store: fakeStore(), suppressed: new Set(), projectIndex });
+  const named = (letter, name, year, website = 'https://riverside-trust.example') => ({ did: did(letter), handle: `${letter}.example.test`, entries: [
+    { key: key(4), record: funding(letter, key(0), { year, evidence: 'https://e.example', funder: { name, website } }) }] });
+  index.upsert(named('a', 'Riverside Trust', 2023));
+  index.upsert(named('b', 'Riverside Trst', 2025, 'https://www.riverside-trust.example'));
+  index.upsert(named('c', 'Riverside Trst', 2024, 'https://www.riverside-trust.example'));
+  assert.deepEqual(index.byFunder('riverside-trust.example').funder,
+    { host: 'riverside-trust.example', name: 'Riverside Trust', website: 'https://riverside-trust.example' });
 });
