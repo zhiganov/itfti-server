@@ -8,7 +8,9 @@ import { tocToText } from './rules/toc-mermaid.mjs';
 import { guardedSession } from './auth/guarded-session.js';
 import { createFunding, fundingRecord } from './funding.js';
 
-const managed = ['contributors', 'readings', 'movedTo', 'createdAt'];
+// Fields a draft can't change on an existing project: the editor names contributors,
+// and the handover fields are written by their own approved actions.
+const managed = ['contributors', 'readings', 'movedTo', 'offeredTo', 'movedFrom', 'createdAt'];
 export const projectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
 const uriFor = (did, collection, key) => `at://${did}/${collection}/${key}`;
 const changed = () => new ProjectWriteError('This record changed elsewhere. Ask your agent to prepare it again.', { code: 'InvalidSwap' });
@@ -46,6 +48,23 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     return source?.record.unclaimed === true ? source : null;
   }
 
+  // The page offered to `did` that a draft starts from (movedFrom). The holder
+  // must have offered it to this account, and it must not have moved.
+  async function readOffered(did, movedFrom) {
+    const ref = recordRef(movedFrom, PROJECT);
+    const holder = ref && await api.resolveDid(ref.actor).catch(() => null);
+    if (!holder) throw new Error('The account that holds the page in movedFrom could not be found.');
+    if (holder === did) throw new Error('movedFrom names a page already in your account.');
+    const found = await api.readProject(holder, ref.key);
+    if (!found) throw new Error('No published page at the movedFrom address.');
+    const record = validateProjectRecord(PROJECT, found.record);
+    if (record.movedTo) throw new Error(`${record.name} has already moved to another account.`);
+    if (record.offeredTo !== did) {
+      throw new Error(`${record.name} isn’t offered to your account. Its holder offers it with project_offer or in the app.`);
+    }
+    return { uri: uriFor(holder, PROJECT, ref.key), did: holder, key: ref.key, cid: found.cid, record };
+  }
+
   async function list(did) {
     const [projects, theories] = await Promise.all([api.listProjects(did), api.listTheories(did)]);
     return {
@@ -53,6 +72,9 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
         const uri = uriFor(did, PROJECT, key);
         return {
           key, uri, cid, name: record.name, status: record.status ?? null, unclaimed: record.unclaimed === true,
+          ...(record.offeredTo && { offeredTo: record.offeredTo }),
+          ...(record.movedFrom && { movedFrom: record.movedFrom }),
+          ...(record.movedTo && { movedTo: record.movedTo }),
           theories: matchingTheories(theories, uri, record).map(({ key, cid, record: theory }) =>
             ({ key, cid, title: theory.title, view: theory.view, createdAt: theory.createdAt })),
         };
@@ -68,11 +90,23 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     const key = ref?.key ?? newKey();
     const current = ref ? await read(did, PROJECT, key) : null;
     if (ref && !current) throw changed();
+    const offered = draft.project?.movedFrom ? await readOffered(did, draft.project.movedFrom) : null;
     let project = null;
     if (draft.project) {
       project = { ...draft.project, $type: PROJECT, createdAt: current?.record.createdAt ?? now() };
+      if (offered) {
+        // A page started from an offered one keeps its contributors, and its
+        // readings unless the draft lists its own.
+        project.movedFrom = offered.uri;
+        if (offered.record.contributors?.length) project.contributors = structuredClone(offered.record.contributors);
+        if (!Object.hasOwn(draft.project, 'readings') && offered.record.readings?.length) project.readings = structuredClone(offered.record.readings);
+      }
       if (current) {
-        for (const field of managed) if (Object.hasOwn(current.record, field)) project[field] = structuredClone(current.record[field]);
+        for (const field of managed) {
+          if (field === 'readings' && Object.hasOwn(draft.project, 'readings')) continue;
+          if (Object.hasOwn(current.record, field)) project[field] = structuredClone(current.record[field]);
+          else if (field !== 'createdAt') delete project[field];
+        }
         if (!Object.hasOwn(project, 'unclaimed') && Object.hasOwn(current.record, 'unclaimed')) {
           project.unclaimed = current.record.unclaimed;
         }
@@ -97,6 +131,7 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       theory: draft.theoryOfChange ? structuredClone(draft.theoryOfChange) : null,
       theoryKey: draft.theoryOfChange ? newKey() : null,
       theories: [], diff: project ? diffRecords(current?.record ?? null, project) : [],
+      ...(offered && { offered: { uri: offered.uri, did: offered.did, key: offered.key, name: offered.record.name, holder: await account(offered.did) } }),
     };
     return { candidate, expectedCid: current?.cid ?? null };
   }
@@ -145,6 +180,12 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     if (recordRef(candidate.projectUri, PROJECT)?.actor !== did) throw new Error('This project belongs to a different account.');
     const found = await read(did, PROJECT, candidate.projectKey);
     if ((found?.cid ?? null) !== expectedCid) throw changed();
+    if (candidate.offered && !found) {
+      const old = await api.readProject(candidate.offered.did, candidate.offered.key);
+      if (!old || old.record.offeredTo !== did || old.record.movedTo) {
+        throw new ProjectWriteError(`${candidate.offered.holder.displayName || candidate.offered.holder.handle} has withdrawn the offer, or the page has moved. Nothing was published.`, { code: 'InvalidSwap' });
+      }
+    }
     if (action === 'project_unpublish' && candidate.includeTheories) {
       const live = await readVersions(did, candidate.projectUri, found.record);
       const versions = (items) => items.map((t) => `${t.key}:${t.cid}`).sort();

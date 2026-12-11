@@ -20,7 +20,29 @@ const actions = {
   theory_retry: ['Publish your theory of change', 'Publish theory of change'],
   funding_publish: ['Publish a funding entry', 'Publish funding'],
   funding_unpublish: ['Remove a funding entry', 'Remove funding entry'],
+  project_offer: ['Offer your project page to another account', 'Offer this page'],
+  project_move: ['Mark your project page moved', 'Mark this page moved'],
 };
+
+const who = (account) => account ? (account.displayName ? `${account.displayName} (@${account.handle})` : account.handle === account.did ? account.did : `@${account.handle}`) : 'another account';
+
+function handoverPreview(action, candidate) {
+  const name = `<strong>${escapeHtml(candidate.current.name)}</strong>`;
+  if (action === 'project_offer') {
+    if (!candidate.offeredTo) {
+      return `<p>Withdraw the offer of ${name} to ${escapeHtml(who(candidate.withdrawnFrom))}.</p>
+${candidate.startedPage ? `<p><strong>They have already published a page from this one:</strong> ${escapeHtml(candidate.startedPage.name)}. If you withdraw, their page stays, but this page won’t link to it.</p>` : '<p>Nothing else changes.</p>'}`;
+    }
+    return `<p>Offer ${name} to <strong>${escapeHtml(who(candidate.offeredTo))}</strong>.</p>
+<ol><li>They start their own page from it and choose what to keep.</li><li>You mark this page moved. Anyone who opens it then finds a link to theirs.</li></ol>
+<p>Anyone can see who a page is offered to. We don’t notify them, so send them this link after you approve:</p>
+<p><code>${escapeHtml(candidate.startUrl)}</code></p>`;
+  }
+  const removes = [...candidate.leftBehind.theories.map((entry) => `Theory of change: ${entry.title}`), ...candidate.leftBehind.funding.map((entry) => `Funding: ${entry.title}`)];
+  return `<p><strong>You can’t undo this.</strong> ${name} will only link to <strong>${escapeHtml(candidate.newPage.name)}</strong>, the page ${escapeHtml(who(candidate.newOwner))} started from it, and you can’t edit it again. Its theory and funding stop showing anywhere.</p>
+${removes.length ? `<h2>Also removed from your account</h2><ul>${removes.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul><p>Theories the new page keeps as a reading are never removed.</p>`
+    : '<p>Its theory versions and funding entries stay in your account.</p>'}`;
+}
 
 const record = (value) => `<pre>${escapeHtml(JSON.stringify(value, null, 2) ?? 'Not set')}</pre>`;
 const details = (rows) => `<dl>${rows.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join('')}</dl>`;
@@ -208,7 +230,9 @@ ${diff.map(({ field, before, after }) =>
   const unchanged = !project ? '<p>This adds a new theory of change to the project. The project record will stay as it is.</p>' : '';
   const funding = candidate.fundingEntries?.length
     ? `<h2>Funding, published after the project</h2>${fundingList(candidate.fundingEntries, holder, (project || current)?.name)}` : '';
-  return `${projectPreview(project || current, holder, !!theory)}\n${unchanged}\n${changes}\n${theory ? theoryPreview(theory, holder) : ''}\n${funding}`;
+  const startsFrom = candidate.offered
+    ? `<p>This page starts from <strong>${escapeHtml(candidate.offered.name)}</strong> by ${escapeHtml(who(candidate.offered.holder))}. After you publish, they mark that page moved. We don’t notify them, so tell them your page is ready.</p>` : '';
+  return `${startsFrom}\n${projectPreview(project || current, holder, !!theory)}\n${unchanged}\n${changes}\n${theory ? theoryPreview(theory, holder) : ''}\n${funding}`;
 }
 
 function theoryRemoval({ record: value }) {
@@ -262,6 +286,7 @@ export function projectConfirmPage({ id, action, handle, displayName, did, pds, 
   } : null;
   let [title, approve] = actions[action];
   if (action === 'funding_publish' && candidate.current) [title, approve] = ['Publish changes to a funding entry', 'Publish changes'];
+  if (action === 'project_offer' && !candidate.offeredTo) [title, approve] = ['Withdraw the offer of your project page', 'Withdraw the offer'];
   if (action === 'project_publish') {
     if (!candidate.project) [title, approve] = actions.theory_retry;
     else if (candidate.current) [title, approve] = ['Publish changes to your ItFtI project', 'Publish changes'];
@@ -274,7 +299,8 @@ export function projectConfirmPage({ id, action, handle, displayName, did, pds, 
 <small>${escapeHtml(did)}</small></p>
 <p class="expiry">${escapeHtml(expiryText(expiresAt, now))}</p>
 ${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
-  const preview = action === 'funding_publish' || action === 'funding_unpublish' ? fundingPreview(action, candidate, holder)
+  const preview = action === 'project_offer' || action === 'project_move' ? handoverPreview(action, candidate)
+    : action === 'funding_publish' || action === 'funding_unpublish' ? fundingPreview(action, candidate, holder)
     : action === 'project_unpublish' || action === 'theory_unpublish'
       ? removalPreview(action, candidate, holder)
       : publicationPreview(candidate, holder);
@@ -298,12 +324,14 @@ function localRetryPath(url) {
   return /^https?:\/\/[^/?#]+(\/confirm\/[A-Za-z0-9_-]+)$/.exec(url)?.[1] ?? null;
 }
 
-export function projectMessagePage({ title, message, publicUrl, retryUrl, note }) {
+export function projectMessagePage({ title, message, publicUrl, retryUrl, note, startUrl }) {
   const publicLink = typeof publicUrl === 'string' && publicUrl.startsWith('https://app.itfti.org/project/')
-    ? `<p><a href="${escapeHtml(publicUrl)}">View your published project</a></p>` : '';
+    ? `<p><a href="${escapeHtml(publicUrl)}">View the project page</a></p>` : '';
+  const start = typeof startUrl === 'string' && startUrl.startsWith('https://app.itfti.org/projects/edit/new?from=')
+    ? `<p>Send them this link to start their page:</p><p><code>${escapeHtml(startUrl)}</code></p>` : '';
   const retryPath = localRetryPath(retryUrl);
   const retryLabel = retryPath?.startsWith('/auth/login?') ? 'Sign in again' : 'Review and retry the theory of change';
   const retryLink = retryPath ? `<p><a href="${escapeHtml(retryPath)}">${escapeHtml(retryLabel)}</a></p>` : '';
   const feedback = note ? `<h2>Note to your agent</h2><p class="multiline">${escapeHtml(note)}</p>` : '';
-  return shell(title, `<p>${escapeHtml(message)}</p>\n${feedback}\n${publicLink}\n${retryLink}`);
+  return shell(title, `<p>${escapeHtml(message)}</p>\n${start}\n${feedback}\n${publicLink}\n${retryLink}`);
 }

@@ -48,11 +48,21 @@ export async function projectPageHolder(api, did) {
   const handle = identity?.handle && identity.handle !== 'handle.invalid' ? identity.handle : did;
   return {
     name: identity?.displayName?.trim() || (handle === did ? did : `@${handle}`),
+    handle: handle === did ? did : `@${handle}`,
     url: `https://bsky.app/profile/${encodeURIComponent(handle)}`,
   };
 }
 
 export class InvalidProjectRecord extends Error {}
+
+// A handover is complete only when all three records agree: the holder offered
+// the page to the new account, the new page names the old one, and the old page
+// points to the new one. Before the holder confirms, movedTo is still missing.
+export function handoverAgrees(oldUri, oldRecord, newUri, newRecord, { confirmed = true } = {}) {
+  const newActor = recordRef(newUri, PROJECT)?.actor;
+  if (!newActor || newRecord?.movedFrom !== oldUri) return false;
+  return confirmed ? oldRecord?.movedTo === newUri : oldRecord?.offeredTo === newActor && !oldRecord.movedTo;
+}
 
 export function validateProjectRecord(collection, record) {
   try {
@@ -67,6 +77,8 @@ export function validateProjectRecord(collection, record) {
     }
     if (collection === PROJECT) {
       if (record.movedTo && !recordRef(record.movedTo, PROJECT)) throw new Error('The replacement project address is invalid.');
+      if (record.movedFrom && !recordRef(record.movedFrom, PROJECT)) throw new Error('The address of the page this one started from is invalid.');
+      if (record.movedFrom && record.unclaimed === true) throw new Error('A page started from an offered one belongs to the project, so it can’t be marked as not run by you.');
       if (record.supportProfile) httpsUrl(record.supportProfile, 'The support link');
       for (const entry of record.links || []) httpsUrl(entry.url, 'Project link');
       for (const report of record.reports || []) {
@@ -100,3 +112,17 @@ export function sortFunding(entries) {
   return [...entries].sort((a, b) => (b.record.year ?? 0) - (a.record.year ?? 0) ||
     Date.parse(b.record.createdAt) - Date.parse(a.record.createdAt) || b.key.localeCompare(a.key));
 }
+
+// A funder is known by its https website host, lowercased and without "www.",
+// as the public index keys it.
+export function funderHost(website) {
+  try {
+    const url = new URL(website);
+    return url.protocol === 'https:' ? url.hostname.toLowerCase().replace(/^www\./, '') : '';
+  } catch {
+    return '';
+  }
+}
+
+export const FUNDER_PREFIX = '/funder/';
+export const funderPath = (host) => `${FUNDER_PREFIX}${encodeURIComponent(host)}`;

@@ -56,6 +56,8 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | `funding_list` | Yes | Lists funding entries in your account, optionally for one project, with keys and current CIDs. |
 | `funding_publish` | Yes | Prepares a funding entry for a project in your account, or an edit of one by `key` and `expectedCid`. Returns the account, the entry as the project page will show it, and an `approvalId` for a connection with text publishing or a browser `confirmUrl`. An unclaimed project needs an evidence link. Does not write. |
 | `funding_unpublish` | Yes | Prepares removal of a funding entry by `key` and `expectedCid`. Does not write. |
+| `project_offer` | Yes | Prepares an offer of a project page, by `key` and `expectedCid`, to another `account` (a handle or DID), or withdraws it with `null`. Returns the start link to send. Does not write. |
+| `project_move` | Yes | Prepares marking a page moved to `newProjectUri`, the page the offered account started from it. Optional `removeLeftBehind` also removes its theory versions and funding entries, except theories the new page keeps as a reading. Can't be undone. Does not write. |
 | `project_publish_wait` | Yes | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
 
 ### Publish a project from an agent
@@ -114,6 +116,21 @@ inferred theories for unclaimed projects and leave readings in other people's
 accounts untouched. The result links to
 `https://app.itfti.org/project/<did>/<key>`. Removing a project does not keep
 that public page available.
+
+### Handing a page over
+
+A page moves to another account in three approved steps, as in the app
+([design](https://github.com/zhiganov/impact-to-funding/blob/main/docs/project-handover-design.md)):
+
+1. The holder calls `project_offer`. The page gets `offeredTo`. Nobody is
+   notified: the result gives a start link to send.
+2. The offered account calls `project_publish` with a draft whose `project`
+   has `movedFrom` set to the old page and no `projectUri`. The server checks
+   the offer again before writing. The new page keeps the old page's
+   contributors, and its readings unless the draft lists its own.
+3. The holder calls `project_move` with the new page's URI. It checks that
+   the offer, the new page's `movedFrom` and the move all agree, writes
+   `movedTo` and clears `offeredTo`.
 
 ### Confirmation diagram assets
 
