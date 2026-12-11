@@ -132,8 +132,8 @@ test('an unclaimed project and inferred theory publish only after the browser sh
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.match(html, /<strong>Fictional Neighbours Network<\/strong> made this page\. Maple Desk hasn&#39;t claimed it and didn&#39;t write the theory of change below\./);
-    assert.match(html, /If you run Maple Desk, you can claim this page or ask for it to be removed:/);
-    assert.match(html, /href="https:\/\/bsky\.app\/profile\/maple-desk\.example\.test"/);
+    assert.match(html, /If you run Maple Desk and want this page claimed, changed or removed, email <a href="mailto:hello@citizeninfra\.org">hello@citizeninfra\.org<\/a>\./);
+    assert.doesNotMatch(html, /Contact the page holder/);
     assert.match(html, /<h2>Outside reading by Fictional Neighbours Network<\/h2>/);
     assert.equal(world.writes.length, 0);
 

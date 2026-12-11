@@ -105,11 +105,11 @@ test('the unclaimed preview shows the public notice before details and escapes t
   assert.ok(visible.includes(attribution));
   assert.ok(visible.includes(escapeHtml(`Outside reading by Outside group ${unsafe}`)));
   assert.ok(visible.indexOf(attribution) < visible.indexOf('class="project-summary multiline"'));
-  assert.match(visible, /href="https:\/\/bsky\.app\/profile\/example\.test"/);
+  assert.match(visible, /email <a href="mailto:hello@citizeninfra\.org">hello@citizeninfra\.org<\/a>\./);
+  assert.doesNotMatch(visible, /bsky\.app/);
   assert.ok(!html.includes(unsafe));
 
   const empty = render({ project: unclaimed, theory: null }, { handle: 'handle.invalid' });
-  assert.match(empty, /href="https:\/\/bsky\.app\/profile\/did%3Aplc%3Aexample"/);
   assert.match(empty, /hasn&#39;t claimed it\./);
   assert.doesNotMatch(empty, /didn&#39;t write the theory of change below/);
   assert.doesNotMatch(render(), /aria-label="Unclaimed project"|Outside reading by/);
