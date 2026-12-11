@@ -100,12 +100,13 @@ function theoryPreview(theory, holder) {
     ? `<ul>${lines.split('\n').map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
     : '<p>No links between steps were provided.</p>';
   const uncertainty = escapeHtml(theory.uncertainty || 'None stated.');
-  const title = holder ? `Outside reading by ${holder.name}` : 'Theory of change';
+  const title = holder ? `Assessment by ${holder.name}` : 'Theory of change';
   return `<h2>${escapeHtml(title)}</h2>
 <h3>${escapeHtml(theory.title)}</h3>
 ${linkList}
-<p class="multiline"><strong>Uncertainty:</strong> ${uncertainty}</p>
-<p>Support labels are judgements with reasons, not measurements.</p>
+<p class="multiline"><strong>Main uncertainty:</strong> ${uncertainty}</p>
+<p class="multiline"><strong>How it was made:</strong> ${escapeHtml(theory.method || 'Not stated. Add a method to say what was read, the tools used and who checked it.')}</p>
+<p>Support labels are the author’s judgement, with reasons. They are not measurements.</p>
 ${theoryDiagram(theory)}`;
 }
 
@@ -135,7 +136,7 @@ function userLink(url, label) {
 
 function unclaimedNotice(project, holder, hasTheory) {
   if (!holder) return '';
-  const attribution = `${project.name} hasn't claimed it${hasTheory ? " and didn't write the theory of change below" : ''}.`;
+  const attribution = `${project.name} hasn't claimed it${hasTheory ? " and didn't write the assessment below" : ''}.`;
   return `<aside class="project-disclosure" aria-label="Unclaimed project">
 <p><strong>${escapeHtml(holder.name)}</strong> made this page. ${escapeHtml(attribution)}</p>
 <p>If you run ${escapeHtml(project.name)} and want this page claimed, changed or removed, email <a href="mailto:hello@citizeninfra.org">hello@citizeninfra.org</a>.</p>
@@ -239,7 +240,7 @@ function theoryRemoval({ record: value }) {
   return `<li><h3>${escapeHtml(value.title || 'Theory of change')}</h3>
 ${value.createdAt ? `<p>Published ${escapeHtml(value.createdAt.replace('T', ' ').replace(/Z$/, ' UTC'))}</p>` : ''}
 <p class="multiline">${escapeHtml(tocToText(value))}</p>
-${value.uncertainty ? `<p><strong>Uncertainty:</strong> ${escapeHtml(value.uncertainty)}</p>` : ''}
+${value.uncertainty ? `<p><strong>Main uncertainty:</strong> ${escapeHtml(value.uncertainty)}</p>` : ''}
 <p>Support labels are judgements with reasons, not measurements.</p></li>`;
 }
 
@@ -292,7 +293,7 @@ export function projectConfirmPage({ id, action, handle, displayName, did, pds, 
     else if (candidate.current) [title, approve] = ['Publish changes to your ItFtI project', 'Publish changes'];
   }
   if (holder && (action === 'project_publish' || action === 'theory_retry')) {
-    title = !candidate.project ? 'Publish an outside reading'
+    title = !candidate.project ? 'Publish an assessment'
       : candidate.current ? 'Publish changes to an unclaimed project page' : 'Publish an unclaimed project page';
   }
   const account = `<p class="account">Account: <strong>${escapeHtml(handle || did)}</strong>

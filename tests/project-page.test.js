@@ -100,10 +100,10 @@ test('the unclaimed preview shows the public notice before details and escapes t
   const unclaimed = { ...project, name: `Repair library ${unsafe}`, unclaimed: true };
   const html = render({ project: unclaimed }, { displayName: `Outside group ${unsafe}` });
   const visible = beforeAudit(html);
-  const attribution = `<strong>${escapeHtml(`Outside group ${unsafe}`)}</strong> made this page. ${escapeHtml(`${unclaimed.name} hasn't claimed it and didn't write the theory of change below.`)}`;
+  const attribution = `<strong>${escapeHtml(`Outside group ${unsafe}`)}</strong> made this page. ${escapeHtml(`${unclaimed.name} hasn't claimed it and didn't write the assessment below.`)}`;
   assert.match(visible, /<h1>Publish an unclaimed project page<\/h1>/);
   assert.ok(visible.includes(attribution));
-  assert.ok(visible.includes(escapeHtml(`Outside reading by Outside group ${unsafe}`)));
+  assert.ok(visible.includes(escapeHtml(`Assessment by Outside group ${unsafe}`)));
   assert.ok(visible.indexOf(attribution) < visible.indexOf('class="project-summary multiline"'));
   assert.match(visible, /email <a href="mailto:hello@citizeninfra\.org">hello@citizeninfra\.org<\/a>\./);
   assert.doesNotMatch(visible, /bsky\.app/);
@@ -111,8 +111,8 @@ test('the unclaimed preview shows the public notice before details and escapes t
 
   const empty = render({ project: unclaimed, theory: null }, { handle: 'handle.invalid' });
   assert.match(empty, /hasn&#39;t claimed it\./);
-  assert.doesNotMatch(empty, /didn&#39;t write the theory of change below/);
-  assert.doesNotMatch(render(), /aria-label="Unclaimed project"|Outside reading by/);
+  assert.doesNotMatch(empty, /didn&#39;t write the assessment below/);
+  assert.doesNotMatch(render(), /aria-label="Unclaimed project"|Assessment by/);
 });
 
 test('an edit shows plain Before and After values with exact JSON only in the collapsed audit', () => {
@@ -155,7 +155,9 @@ test('theory text and uncertainty come before a local, accessible diagram', () =
   const line = `${escapeHtml(theory.nodes[0].label)} → Keep tools in use. Partly supported. How: People learn how to make common repairs.`;
   assert.ok(html.includes(escapeHtml(theory.title)));
   assert.ok(html.includes(escapeHtml(theory.uncertainty)));
-  assert.match(html, /Support labels are judgements with reasons, not measurements/);
+  assert.match(html, /Support labels are the author’s judgement, with reasons\. They are not measurements/);
+  assert.match(html, /<strong>How it was made:<\/strong> Not stated\./);
+  assert.match(render({ theory: { ...theory, method: 'Read the fictional website.' } }), /<strong>How it was made:<\/strong> Read the fictional website\./);
   assert.ok(html.indexOf(line) > -1 && html.indexOf(line) < html.indexOf('theory-diagram-box'));
   assert.match(html, /role="region" aria-labelledby="theory-diagram-title" aria-describedby="theory-diagram-description" tabindex="0" hidden/);
   assert.match(html, /<template id="theory-diagram-source">flowchart LR\n/);
