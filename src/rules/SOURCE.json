@@ -1,6 +1,6 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "c29d05c070ad3539ff778dc0c918c207c3f302fe",
+  "commit": "8667a47f03cf4458e9aa973b4ffc1b5a4ab9308d",
   "files": [
     {
       "upstream": "app/src/profile.js",
@@ -25,7 +25,7 @@
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "b4039f88a7c53cad6d51f108c052020b0ee4cef5c5a056d789f1b3f017f98c90"
+      "sha256": "a41b996cd441942209779cca3a4ae5052ccb8c57c3bd258866e6dc8043cca06e"
     },
     {
       "upstream": "app/src/transport.js",
@@ -40,7 +40,7 @@
     {
       "upstream": "app/src/projects.js",
       "local": "src/rules/projects.js",
-      "sha256": "024aab6d6f2861025d1296c53fae160b4b8a243d0d1547c4ce496d40051f982e"
+      "sha256": "f073cf9fb0b506802faba356c3a2a2dc4821f07160029c9358f61724b9bdb57a"
     },
     {
       "upstream": "app/src/project-draft.js",
@@ -50,7 +50,7 @@
     {
       "upstream": "app/src/toc-mermaid.mjs",
       "local": "src/rules/toc-mermaid.mjs",
-      "sha256": "d49f5ca3c3ed3744011e20f67c839b7246aabb28aad75afa58fdc4aeff79057c"
+      "sha256": "7e2e06d78d1e3862b68a8ac15d6ba6690b8173d44a033160fced1ac62d18f5c3"
     },
     {
       "upstream": "app/lexicons/org.itfti.project.json",

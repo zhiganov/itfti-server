@@ -78,7 +78,6 @@ export function validateProjectRecord(collection, record) {
     if (collection === PROJECT) {
       if (record.movedTo && !recordRef(record.movedTo, PROJECT)) throw new Error('The replacement project address is invalid.');
       if (record.movedFrom && !recordRef(record.movedFrom, PROJECT)) throw new Error('The address of the page this one started from is invalid.');
-      if (record.movedFrom && record.unclaimed === true) throw new Error('A page started from an offered one belongs to the project, so it can’t be marked as not run by you.');
       if (record.supportProfile) httpsUrl(record.supportProfile, 'The support link');
       for (const entry of record.links || []) httpsUrl(entry.url, 'Project link');
       for (const report of record.reports || []) {
