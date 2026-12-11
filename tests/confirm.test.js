@@ -125,7 +125,7 @@ test('tools/list advertises the profile and project approval tools', async () =>
       'funding_list', 'funding_publish', 'funding_unpublish',
       'profile_confirm_removal', 'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
       'profile_revoke_publishing', 'profile_search', 'profile_sign_out', 'profile_unpublish',
-      'project_confirm', 'project_get', 'project_list', 'project_publish', 'project_publish_wait', 'project_unpublish', 'theory_unpublish',
+      'project_confirm', 'project_get', 'project_list', 'project_move', 'project_offer', 'project_publish', 'project_publish_wait', 'project_unpublish', 'theory_unpublish',
     ]);
     assert.equal(tools.profile_prepare_update.annotations.readOnlyHint, true);
     for (const n of ['profile_publish', 'profile_publish_update', 'profile_unpublish', 'profile_confirm_removal']) {
@@ -133,7 +133,7 @@ test('tools/list advertises the profile and project approval tools', async () =>
       assert.equal(tools[n].annotations.destructiveHint, true);
     }
     assert.equal(tools.profile_sign_out.annotations.readOnlyHint, false);
-    for (const n of ['project_publish', 'project_unpublish', 'theory_unpublish']) {
+    for (const n of ['project_publish', 'project_unpublish', 'theory_unpublish', 'project_offer', 'project_move']) {
       assert.equal(tools[n].annotations.readOnlyHint, false);
       assert.match(tools[n].description, /approve in their browser/);
     }

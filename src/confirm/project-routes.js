@@ -1,18 +1,20 @@
 import express, { Router } from 'express';
 import { hasFundingScope, hasProjectScope } from '../rules/api.js';
 import { FUNDING_ACTIONS } from '../funding.js';
+import { HANDOVER_ACTIONS } from '../handover.js';
 import { isSameOrigin } from '../auth/sameOrigin.js';
 import { sendPage } from '../auth/mcpOauth.js';
 import { validPendingId } from './pending.js';
 import { differentAccountPage, GONE_MESSAGE } from './page.js';
 import { projectConfirmPage, projectMessagePage, PROJECT_CONFIRM_CSP } from './project-page.js';
 
-const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS]);
-const needsFunding = (action) => FUNDING_ACTIONS.has(action.action) || action.candidate?.fundingEntries?.length > 0;
+const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS, ...HANDOVER_ACTIONS]);
+const needsFunding = (action) => FUNDING_ACTIONS.has(action.action) || action.candidate?.fundingEntries?.length > 0
+  || action.candidate?.leftBehind?.funding?.length > 0;
 const page = (res, status, html) => sendPage(res.status(status), html, { csp: PROJECT_CONFIRM_CSP });
 const message = (res, status, title, text, extra = {}) => page(res, status, projectMessagePage({ title, message: text, ...extra }));
 
-export function createProjectConfirmRoutes({ auth, projects, funding, pending, store, publicBaseUrl, logger = console }) {
+export function createProjectConfirmRoutes({ auth, projects, funding, handover, pending, store, publicBaseUrl, logger = console }) {
   const router = Router();
   const restore = (did) => Promise.resolve().then(() => auth.restoreSession(did)).catch(() => null);
   const signIn = (res, id, withFunding = false) => message(res, 401, 'Sign in again',
@@ -22,7 +24,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, pending, s
     { retryUrl: `/auth/login?return=/confirm/${id}` });
   const permitted = async (session, action) => !!session && session.sub === action.did && await hasProjectScope(session) &&
     (!needsFunding(action) || await hasFundingScope(session));
-  const handler = (action) => FUNDING_ACTIONS.has(action) ? funding : projects;
+  const handler = (action) => FUNDING_ACTIONS.has(action) ? funding : HANDOVER_ACTIONS.has(action) ? handover : projects;
 
   router.get('/confirm/:id', async (req, res, next) => {
     const action = pending.peek(req.params.id);
@@ -106,7 +108,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, pending, s
       return message(res, result.status === 'partial' ? 502 : 200,
         result.status === 'partial' ? 'Change partly confirmed' : 'Change confirmed',
         result.message ?? 'Your account was read back to confirm the change.',
-        { publicUrl: action.action === 'project_unpublish' ? undefined : result.publicUrl, retryUrl });
+        { publicUrl: action.action === 'project_unpublish' ? undefined : result.publicUrl, retryUrl, startUrl: result.startUrl });
     } catch (error) {
       const stale = error.code === 'InvalidSwap';
       const text = stale ? 'This record changed elsewhere. Ask your agent to prepare it again. Nothing was overwritten.'

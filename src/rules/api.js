@@ -142,6 +142,23 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     return { projects: data.projects, cursor: data.cursor };
   }
 
+  async function fundingByFunder(host, cursor = null) {
+    const query = new URLSearchParams({ limit: '12' });
+    if (cursor) query.set('cursor', cursor);
+    const { response, data } = await read(`${PROFILE_INDEX}/api/funders/${encodeURIComponent(host)}?${query}`);
+    if (!response.ok || !Array.isArray(data?.entries) ||
+      !(data.cursor === null || (typeof data.cursor === 'string' && data.cursor))) {
+      throw new Error('The funding index is unavailable.');
+    }
+    const name = typeof data.funder?.name === 'string' ? data.funder.name.trim().slice(0, 300) : '';
+    let website = '';
+    try {
+      const url = new URL(data.funder?.website);
+      if (url.protocol === 'https:' && url.origin === data.funder.website) website = url.origin;
+    } catch { /* No usable website: the page falls back to the host. */ }
+    return { name, website, entries: data.entries, cursor: data.cursor };
+  }
+
   async function resolveDid(input) {
     const value = input.trim().replace(/^@/, '');
     if (validDid(value)) return value;
@@ -363,7 +380,7 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
 
   return {
     resolveDid, readRecord, readIdentity, publish, unpublish,
-    listAreas, profilesByArea, projectsByArea,
+    listAreas, profilesByArea, projectsByArea, fundingByFunder,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),
     readTheory: (did, key) => readProjectRecord(did, THEORY, key),
     listProjects: (did) => listProjectRecords(did, PROJECT),

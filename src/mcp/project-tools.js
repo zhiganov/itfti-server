@@ -2,6 +2,7 @@ import { ToolError, textApprovalId } from './tools.js';
 import { createPending } from '../confirm/pending.js';
 import { hasFundingScope, hasProjectScope } from '../rules/api.js';
 import { FUNDING_ACTIONS, fundingText } from '../funding.js';
+import { HANDOVER_ACTIONS } from '../handover.js';
 
 const pendingId = { type: 'string', minLength: 43, maxLength: 43, description: 'The pendingId returned by a project or theory confirmation tool.' };
 const expectedCid = { type: 'string', minLength: 1, maxLength: 200, description: 'The current record CID.' };
@@ -12,7 +13,7 @@ const tool = (name, description, properties, required, handler, readOnlyHint = f
   annotations: { readOnlyHint }, requiresAuth: true, handler,
 });
 
-export function buildProjectTools({ auth, projects, funding, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
+export function buildProjectTools({ auth, projects, funding, handover, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
   const reviewed = createPending();
   const canPublishText = (ctx) => auth.canPublishText?.(ctx);
   const prepare = async (ctx, action, prepared) => {
@@ -31,6 +32,10 @@ export function buildProjectTools({ auth, projects, funding, pending, publicBase
         ? [{ uri: prepared.candidate.projectUri, cid: prepared.expectedCid, title: prepared.candidate.project.name }, ...theories]
         : action === 'theory_unpublish' ? theories : [],
       notice: 'Support labels are judgements with reasons, not measurements. Other people’s readings are not changed.',
+      ...(prepared.candidate.offered && {
+        startsFrom: { uri: prepared.candidate.offered.uri, name: prepared.candidate.offered.name, holder: prepared.candidate.offered.holder },
+        handoverNotice: `This page starts from ${prepared.candidate.offered.name}. After it is published, its holder marks that page moved. We don’t notify them, so tell them your page is ready.`,
+      }),
       ...(prepared.candidate.fundingEntries?.length > 0 && {
         funding: prepared.candidate.fundingEntries.map((entry) => fundingText(entry, {
           unclaimed: (prepared.candidate.project ?? prepared.candidate.current)?.unclaimed === true,
@@ -88,6 +93,38 @@ export function buildProjectTools({ auth, projects, funding, pending, publicBase
     const { id, expiresAt } = pending.create({ did: ctx.did, action, ...prepared, binding: { clientId: ctx.clientId } });
     return { ...preview, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt };
   };
+  // Offering a page and marking it moved change one project record, so they can
+  // be approved in chat with the publishing grant, or in the browser.
+  const prepareHandover = async (ctx, action, prepared) => {
+    if (!ctx.clientId) throw new Error('Sign in through this connection again.');
+    const account = await projects.account(ctx.did);
+    const { candidate } = prepared;
+    const preview = {
+      account, project: { uri: candidate.projectUri, name: candidate.current.name },
+      ...(action === 'project_offer' ? {
+        offeredTo: candidate.offeredTo, withdrawnFrom: candidate.withdrawnFrom, startUrl: candidate.startUrl,
+        notice: candidate.offeredTo
+          ? 'Anyone can see who a page is offered to. We don’t notify them: after approval, send them the start link. They start their own page from it, then you mark this page moved with project_move.'
+          : candidate.startedPage
+            ? `${candidate.withdrawnFrom.displayName || candidate.withdrawnFrom.handle} has already published a page from this one (${candidate.startedPage.name}). If you withdraw, their page stays, but this page won’t link to it.`
+            : 'Withdrawing removes the offer. Nothing else changes.',
+        ...(candidate.startedPage && { startedPage: candidate.startedPage }),
+      } : {
+        newPage: candidate.newPage, newOwner: candidate.newOwner,
+        removes: [...candidate.leftBehind.theories, ...candidate.leftBehind.funding].map(({ uri, title }) => ({ uri, title })),
+        notice: `You can’t undo this. ${candidate.current.name} will only link to the new page, and you can’t edit it again. Its theory and funding stop showing anywhere.${candidate.removeLeftBehind ? ' The listed records are removed from your account. Theories the new page keeps as a reading are never removed.' : ' They stay in your account unless you pass removeLeftBehind.'}`,
+      }),
+    };
+    if (canPublishText(ctx)) {
+      const { id, expiresAt } = reviewed.create({
+        did: ctx.did, action: 'reviewed-project', candidate: structuredClone({ action, ...prepared }),
+        binding: { clientId: ctx.clientId, grant: ctx.profileUpdateGrant },
+      });
+      return { ...preview, approvalId: id, expiresAt };
+    }
+    const { id, expiresAt } = pending.create({ did: ctx.did, action, ...prepared, binding: { clientId: ctx.clientId } });
+    return { ...preview, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt };
+  };
   const fundingEntry = {
     type: 'object',
     description: 'One funding entry, as in the org.itfti.funding record: funder {name, website (https), orgId?}, outcome (awarded, pending, rejected or withdrawn), and optional programme, year, kind (grant, in-kind, prize, contract), amount {value, currency}, evidence (https). An unclaimed project needs evidence.',
@@ -100,7 +137,7 @@ export function buildProjectTools({ auth, projects, funding, pending, publicBase
     tool('project_list', 'List projects held in your account and their theory versions, including inferred theories for unclaimed projects. Returns keys and current CIDs.', {}, [],
       safe((args, ctx) => projects.list(ctx.did)), true),
     tool('project_publish', `Prepare a project draft. Drafts with a theory diagram use browser approval. ${approvalRule}`, {
-      draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a theoryOfChange, or both. An inferred theory requires an unclaimed project held in this account. An optional projectUri must belong to this account.' },
+      draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a theoryOfChange, or both. An inferred theory requires an unclaimed project held in this account. An optional projectUri must belong to this account. To start a page from one offered to this account, set project.movedFrom to its at:// URI and leave out projectUri: its contributors and readings are copied unless the draft lists readings.' },
     }, ['draft'], safe(async ({ draft }, ctx) => prepare(ctx, 'project_publish', await projects.preparePublish(ctx.did, draft)))),
     tool('project_unpublish', `Prepare removal of a project held in your account and optionally its theory versions. ${approvalRule}`, {
       key, expectedCid, includeTheories: { type: 'boolean', description: 'Also remove the listed theory versions in this account, including inferred versions for an unclaimed project. Other people’s readings stay untouched.' },
@@ -123,6 +160,15 @@ export function buildProjectTools({ auth, projects, funding, pending, publicBase
       key, expectedCid,
     }, ['key', 'expectedCid'], safe(async ({ key: entryKey, expectedCid: cid }, ctx) =>
       prepareFunding(ctx, 'funding_unpublish', await funding.prepareRemoval(ctx.did, entryKey, cid)))),
+    tool('project_offer', `Prepare to offer a project page in your account to another account, such as the project’s own, or withdraw the offer with account null. The other account then starts its own page from it with project_publish (a draft whose project has movedFrom), and you mark this page moved with project_move. Nobody is notified: give the person the startUrl. ${approvalRule}`, {
+      key, expectedCid,
+      account: { type: ['string', 'null'], maxLength: 300, description: 'The Bluesky handle or DID to offer the page to, or null to withdraw the offer.' },
+    }, ['key', 'expectedCid', 'account'], safe(async (args, ctx) => prepareHandover(ctx, 'project_offer', await handover.prepareOffer(ctx.did, args)))),
+    tool('project_move', `Prepare to mark a project page in your account moved to the page the offered account started from it. This can’t be undone: the old page only links to the new one. Optionally remove the old page’s theory versions and funding entries left in your account. ${approvalRule}`, {
+      key, expectedCid,
+      newProjectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the new page, in the account the page was offered to. Its movedFrom must be this page.' },
+      removeLeftBehind: { type: 'boolean', description: 'Also remove this page’s theory versions and funding entries from your account. Theories the new page keeps as a reading are never removed. Default false.' },
+    }, ['key', 'expectedCid', 'newProjectUri'], safe(async (args, ctx) => prepareHandover(ctx, 'project_move', await handover.prepareMove(ctx.did, args)))),
     tool('project_confirm', 'Apply the exact reviewed text-only project or funding publication, edit or removal. Call only after the person has seen the signed-in account and exact preview and explicitly approved the change in chat.', {
       approvalId: textApprovalId,
     }, ['approvalId'], safe(async ({ approvalId }, ctx) => {
@@ -135,7 +181,7 @@ export function buildProjectTools({ auth, projects, funding, pending, publicBase
       reviewed.take(approvalId);
       const session = await Promise.resolve().then(() => auth.restoreSession(ctx.did)).catch(() => null);
       const { action, candidate, expectedCid } = draft.candidate;
-      const needsFunding = FUNDING_ACTIONS.has(action) || candidate.fundingEntries?.length > 0;
+      const needsFunding = FUNDING_ACTIONS.has(action) || candidate.fundingEntries?.length > 0 || candidate.leftBehind?.funding?.length > 0;
       if (session?.sub !== ctx.did || !await hasProjectScope(session) || (needsFunding && !await hasFundingScope(session))) {
         throw new Error(needsFunding
           ? 'Sign in again with project and funding permissions, then prepare and review the change.'
@@ -144,6 +190,7 @@ export function buildProjectTools({ auth, projects, funding, pending, publicBase
       if (!canWrite() || candidate.theory) throw new Error('This text approval is no longer available.');
       if (action === 'funding_publish') return funding.publish(session, action, candidate, expectedCid, { canWrite });
       if (action === 'funding_unpublish') return funding.remove(session, action, candidate, expectedCid, { canWrite });
+      if (HANDOVER_ACTIONS.has(action)) return handover.publish(session, action, candidate, expectedCid, { canWrite });
       return action === 'project_publish'
         ? projects.publish(session, action, candidate, expectedCid, { canWrite })
         : projects.remove(session, action, candidate, expectedCid, { canWrite });

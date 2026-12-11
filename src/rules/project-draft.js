@@ -17,6 +17,7 @@ const fundingOmitted = ['project', 'createdAt', 'updatedAt'];
 const textEncoder = new TextEncoder();
 // A TID has 13 characters; the first has a smaller alphabet.
 const projectUriPattern = /^at:\/\/[^/]+\/org\.itfti\.project\/[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$/;
+const theoryUriPattern = /^at:\/\/[^/]+\/org\.itfti\.theoryOfChange\/[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$/;
 
 // Supply the record-managed fields only to the validator.
 const placeholderDate = '1970-01-01T00:00:00Z';
@@ -25,7 +26,9 @@ const placeholderProject = {
   cid: 'bafkreifoetmfh2grx6ewkt4yojsikrgywjy3ruhph3hxf5w3bozatxwg3q',
 };
 const parts = {
-  project: { schema: project, omitted: ['createdAt', 'updatedAt', 'movedTo', 'contributors', 'readings'] },
+  // The holder writes offeredTo and movedTo with their own approval; contributors
+  // are named in the editor, never by a draft.
+  project: { schema: project, omitted: ['createdAt', 'updatedAt', 'movedTo', 'offeredTo', 'contributors'] },
   theoryOfChange: { schema: theory, omitted: ['project', 'createdAt', 'updatedAt'] },
 };
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -66,6 +69,25 @@ function checkFunding(entries, problems) {
   });
 }
 
+// A page started from an offered one is a new project its new owner runs. The
+// editor checks the offer itself against the signed-in account.
+function checkHandover(draft, problems) {
+  const { movedFrom, readings } = draft.project;
+  if (movedFrom !== undefined) {
+    if (typeof movedFrom !== 'string' || !projectUriPattern.test(movedFrom)) {
+      problems.push('project: movedFrom must be an at:// URI for one org.itfti.project record with a TID key.');
+    }
+    if (Object.hasOwn(draft, 'projectUri')) problems.push('project: movedFrom starts a new page, so leave out projectUri.');
+  }
+  if (Array.isArray(readings)) {
+    readings.forEach((reading, index) => {
+      if (isObject(reading) && typeof reading.uri === 'string' && !theoryUriPattern.test(reading.uri)) {
+        problems.push(`project: reading ${index + 1} must point to one org.itfti.theoryOfChange record.`);
+      }
+    });
+  }
+}
+
 // The caller resolves projectUri ownership and checks it against the editor route.
 export function parseProjectDraft(text) {
   if (typeof text !== 'string') throw new Error('Choose a JSON project draft.');
@@ -86,6 +108,7 @@ export function parseProjectDraft(text) {
   }
   if (Object.hasOwn(draft, 'funding')) checkFunding(draft.funding, problems);
   if (Object.hasOwn(draft, 'projectUri')) checkProjectUri(draft.projectUri, problems);
+  if (isObject(draft.project)) checkHandover(draft, problems);
 
   for (const [name, { schema, omitted }] of Object.entries(parts)) {
     if (!Object.hasOwn(draft, name)) continue;

@@ -75,9 +75,20 @@
             },
             "description": "Inferred theories of change by others that the project owner chooses to show."
           },
+          "offeredTo": {
+            "type": "string",
+            "format": "did",
+            "description": "The account the holder offers this page to. Cleared when the page moves or the offer is withdrawn."
+          },
+          "movedFrom": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "The org.itfti.project record this page was started from. A move is valid only when that record's offeredTo is this record's account and its movedTo is this record."
+          },
           "movedTo": {
             "type": "string",
-            "format": "at-uri"
+            "format": "at-uri",
+            "description": "The org.itfti.project record that replaces this one."
           },
           "createdAt": {
             "type": "string",
