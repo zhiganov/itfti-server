@@ -52,7 +52,10 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | `project_publish` | Yes | Validates a local project draft and returns its account, fields or diff and theory text. Returns an `approvalId` for eligible text changes or a browser `pendingId` and `confirmUrl`. Does not write. |
 | `project_unpublish` | Yes | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove the listed theories too. Does not write. |
 | `theory_unpublish` | Yes | Prepares removal of a listed theory by `key` and `expectedCid`. Does not write. |
-| `project_confirm` | Yes, plus a text publishing grant | Applies a reviewed text-only publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
+| `project_confirm` | Yes, plus a text publishing grant | Applies a reviewed text-only project or funding publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
+| `funding_list` | Yes | Lists funding entries in your account, optionally for one project, with keys and current CIDs. |
+| `funding_publish` | Yes | Prepares a funding entry for a project in your account, or an edit of one by `key` and `expectedCid`. Returns the account, the entry as the project page will show it, and an `approvalId` for a connection with text publishing or a browser `confirmUrl`. An unclaimed project needs an evidence link. Does not write. |
+| `funding_unpublish` | Yes | Prepares removal of a funding entry by `key` and `expectedCid`. Does not write. |
 | `project_publish_wait` | Yes | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
 
 ### Publish a project from an agent
@@ -62,13 +65,15 @@ and `repo:org.itfti.theoryOfChange`. To approve text-only writes in chat,
 choose **Allow this app to publish or remove text-only ItFtI records** at
 sign-in. Connections with the earlier grant retain permission to edit an
 existing profile. A session that lacks project scopes must sign in again.
-The app at app.itfti.org also asks for `repo:org.itfti.funding`. The MCP does
-not, because it has no funding tools yet (`src/auth/scope.js`).
+Sign-in also asks for `repo:org.itfti.funding`, for the funding tools. A
+connection that signed in before must sign in again before its first funding
+write; its project permissions keep working until then.
 
 Call `project_publish` with a `draft` object in the
 `itf.project-draft/0.1-local` format. It can include project fields, a
-`theoryOfChange`, or both. A draft with `funding` is refused: add funding in
-the app's project editor. Use `projectUri` to edit a project in the signed-in
+`theoryOfChange`, or both, and a `funding` list. Funding entries are written
+after the project, one record each, and need the funding permission. Use
+`projectUri` to edit a project in the signed-in
 account. A theory without project fields needs an existing `projectUri`.
 Show the returned account and exact preview. If an `approvalId` is returned,
 ask the person to approve in chat before calling `project_confirm`. If a

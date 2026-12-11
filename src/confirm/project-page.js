@@ -3,6 +3,7 @@ import { escapeHtml, SOURCE_FOOTER } from '../html.js';
 import { tocToMermaid, tocToText } from '../rules/toc-mermaid.mjs';
 import { httpsUrl, provenanceLabel, stateLabel, flaggedState } from '../rules/profile.js';
 import { PROJECT_ASSET_ROOT, PROJECT_ASSET_URL } from './assets/paths.js';
+import { fundingText } from '../funding.js';
 
 export const PROJECT_CONFIRM_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -17,6 +18,8 @@ const actions = {
   project_unpublish: ['Remove your published ItFtI project', 'Remove project'],
   theory_unpublish: ['Remove your theory of change', 'Remove theory of change'],
   theory_retry: ['Publish your theory of change', 'Publish theory of change'],
+  funding_publish: ['Publish a funding entry', 'Publish funding'],
+  funding_unpublish: ['Remove a funding entry', 'Remove funding entry'],
 };
 
 const record = (value) => `<pre>${escapeHtml(JSON.stringify(value, null, 2) ?? 'Not set')}</pre>`;
@@ -137,6 +140,8 @@ const fieldLabels = {
   label: 'Label', url: 'URL', id: 'Report ID', title: 'Title', revision: 'Revision',
   provenance: 'Report basis', state: 'State', period: 'Period', published: 'Published',
   statusUrl: 'Report status URL',
+  funder: 'Funder', website: 'Website', orgId: 'Organisation ID', funderFile: 'Funder file', outcome: 'Outcome',
+  programme: 'Programme or call', year: 'Year', kind: 'Kind of support', amount: 'Amount', value: 'Amount', currency: 'Currency', evidence: 'Evidence link',
 };
 const fieldLabel = (field) => Object.hasOwn(fieldLabels, field) ? fieldLabels[field] : field.replace(/([a-z])([A-Z])/g, '$1 $2');
 
@@ -166,6 +171,34 @@ ${project.supportProfile ? `<h3>Support</h3><p>${userLink(project.supportProfile
 </section>`;
 }
 
+// A funding entry as the project page will show it.
+function fundingEntryPreview(record, holder, projectName) {
+  const text = fundingText(record, { unclaimed: !!holder, holder: holder?.name, projectName });
+  return `<li><strong>${escapeHtml(text.line)}</strong>
+${record.outcome !== 'awarded' ? `<p>${escapeHtml(text.outcome)}</p>` : ''}
+${text.evidence ? `<p>${userLink(text.evidence, 'Evidence')}</p>` : ''}</li>`;
+}
+
+function fundingList(records, holder, projectName) {
+  const text = fundingText(records[0], { unclaimed: !!holder, holder: holder?.name, projectName });
+  return `<p>${escapeHtml(text.attribution)}</p><ul>${records.map((record) => fundingEntryPreview(record, holder, projectName)).join('')}</ul>
+<p>The funder didn’t write this. It is a public statement by the account that holds the project.</p>`;
+}
+
+function fundingPreview(action, candidate, holder) {
+  const { project, funding, current, diff } = candidate;
+  const projectName = project?.name ?? 'this project';
+  const forProject = `<p>For the project <strong>${escapeHtml(projectName)}</strong>.</p>`;
+  if (action === 'funding_unpublish') {
+    return `${forProject}<h2>Funding entry to remove</h2>${fundingList([current], holder, projectName)}`;
+  }
+  const changes = current ? `<section aria-label="Funding changes"><h2>What changes</h2>
+${diff.map(({ field, before, after }) =>
+    `<h3>${escapeHtml(fieldLabel(field))}</h3><div class="change-values"><div><h4>Before</h4>${plainValue(before, field)}</div><div><h4>After</h4>${plainValue(after, field)}</div></div>`).join('\n') || '<p>No changes.</p>'}
+</section>` : '';
+  return `${forProject}<h2>This is how it will read on the project page</h2>${fundingList([funding], holder, projectName)}\n${changes}`;
+}
+
 function publicationPreview(candidate, holder) {
   const { project, current, theory, diff } = candidate;
   const changes = current && project ? `<section aria-label="Project changes"><h2>What changes</h2>
@@ -173,7 +206,9 @@ ${diff.map(({ field, before, after }) =>
     `<h3>${escapeHtml(fieldLabel(field))}</h3><div class="change-values"><div><h4>Before</h4>${plainValue(before, field)}</div><div><h4>After</h4>${plainValue(after, field)}</div></div>`).join('\n') || '<p>No project field changes.</p>'}
 </section>` : '';
   const unchanged = !project ? '<p>This adds a new theory of change to the project. The project record will stay as it is.</p>' : '';
-  return `${projectPreview(project || current, holder, !!theory)}\n${unchanged}\n${changes}\n${theory ? theoryPreview(theory, holder) : ''}`;
+  const funding = candidate.fundingEntries?.length
+    ? `<h2>Funding, published after the project</h2>${fundingList(candidate.fundingEntries, holder, (project || current)?.name)}` : '';
+  return `${projectPreview(project || current, holder, !!theory)}\n${unchanged}\n${changes}\n${theory ? theoryPreview(theory, holder) : ''}\n${funding}`;
 }
 
 function theoryRemoval({ record: value }) {
@@ -212,6 +247,7 @@ ${details([
     ['Project key', candidate.projectKey],
     ['Project record URI', candidate.projectUri],
     ...(candidate.theoryKey ? [['Theory key', candidate.theoryKey]] : []),
+    ...(candidate.fundingKey ? [['Funding key', candidate.fundingKey]] : []),
     ['Current CID', currentCid || 'None yet'],
   ])}
 ${record({ action, currentCid, expiresAt, candidate })}
@@ -226,6 +262,7 @@ export function projectConfirmPage({ id, action, handle, displayName, did, pds, 
     url: `https://bsky.app/profile/${encodeURIComponent(actor)}`,
   } : null;
   let [title, approve] = actions[action];
+  if (action === 'funding_publish' && candidate.current) [title, approve] = ['Publish changes to a funding entry', 'Publish changes'];
   if (action === 'project_publish') {
     if (!candidate.project) [title, approve] = actions.theory_retry;
     else if (candidate.current) [title, approve] = ['Publish changes to your ItFtI project', 'Publish changes'];
@@ -238,9 +275,10 @@ export function projectConfirmPage({ id, action, handle, displayName, did, pds, 
 <small>${escapeHtml(did)}</small></p>
 <p class="expiry">${escapeHtml(expiryText(expiresAt, now))}</p>
 ${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
-  const preview = action === 'project_unpublish' || action === 'theory_unpublish'
-    ? removalPreview(action, candidate, holder)
-    : publicationPreview(candidate, holder);
+  const preview = action === 'funding_publish' || action === 'funding_unpublish' ? fundingPreview(action, candidate, holder)
+    : action === 'project_unpublish' || action === 'theory_unpublish'
+      ? removalPreview(action, candidate, holder)
+      : publicationPreview(candidate, holder);
   return shell(title, `${account}
 ${preview}
 <form method="POST" action="/confirm/${escapeHtml(encodeURIComponent(id))}">

@@ -5,6 +5,7 @@ import { createApi } from '../src/rules/api.js';
 import { SCOPE } from '../src/rules/config.js';
 import { PROJECT, THEORY } from '../src/rules/projects.js';
 import { createProjects } from '../src/projects.js';
+import { createFunding } from '../src/funding.js';
 import { createPending } from '../src/confirm/pending.js';
 import { createProfileIndex } from '../src/index/profileIndex.js';
 import { did, fakeStore, listen, MCP_HEADERS, stubLogger } from './helpers.js';
@@ -70,6 +71,7 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
   };
   const api = createApi(fetcher);
   const projects = createProjects({ api, now: () => '2026-12-04T12:00:00Z' });
+  const funding = createFunding({ api, now: () => '2026-12-04T12:00:00Z' });
   const connections = new Map([
     ['owner', { did: OWNER, clientId: 'client-a', profileUpdateGrant: 'grant-a' }],
     ['other-client', { did: OWNER, clientId: 'client-b', profileUpdateGrant: 'grant-b' }],
@@ -105,11 +107,11 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
     signOut: async () => ({ remoteRevoked: true }),
   };
   const app = createApp({
-    auth, projects, pending, profileIndex: createProfileIndex({ suppressed: new Set() }),
+    auth, projects, funding, pending, profileIndex: createProfileIndex({ suppressed: new Set() }),
     identity: { readProfile: async () => null }, publicBaseUrl, logger: stubLogger(),
     projectWaitTimeoutMs: waitTimeoutMs,
   });
-  return { app, auth, pending, projects, records, writes, reads, state, store, seed };
+  return { app, auth, pending, projects, funding, records, writes, reads, state, store, seed };
 }
 
 export async function withProjectServer(world, fn) {

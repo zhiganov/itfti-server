@@ -15,6 +15,7 @@ import { buildReadTools, buildAccountTools } from './mcp/tools.js';
 import { createPending } from './confirm/pending.js';
 import { createConfirmRoutes } from './confirm/routes.js';
 import { createProjects } from './projects.js';
+import { createFunding } from './funding.js';
 import { FUNDING, PROJECT } from './rules/projects.js';
 import { COLLECTION, RECORD_KEY } from './rules/config.js';
 import { buildProjectTools } from './mcp/project-tools.js';
@@ -35,16 +36,17 @@ export function createApp(deps = {}) {
     const logger = deps.logger || console;
     let tools = deps.tools;
     const projects = deps.projects || createProjects();
+    const funding = deps.funding || createFunding();
     const readTools = { identity: deps.identity, profileIndex: deps.profileIndex, projectIndex: deps.projectIndex, projects, suppressed: deps.suppressed };
     // The account tools and the confirmation page exist only where sign-in does.
     if (deps.auth) {
       const pending = deps.pending || createPending({ store: deps.store });
-      app.use(createProjectConfirmRoutes({ auth: deps.auth, projects, pending, store: deps.store, publicBaseUrl, logger }));
+      app.use(createProjectConfirmRoutes({ auth: deps.auth, projects, funding, pending, store: deps.store, publicBaseUrl, logger }));
       app.use(createConfirmRoutes({ auth: deps.auth, identity: deps.identity, profileIndex: deps.profileIndex, pending, publicBaseUrl, logger }));
       tools ||= [
         ...buildReadTools(readTools),
         ...buildAccountTools({ identity: deps.identity, auth: deps.auth, profileIndex: deps.profileIndex, pending, publicBaseUrl, logger }),
-        ...buildProjectTools({ auth: deps.auth, projects, pending, publicBaseUrl, waitTimeoutMs: deps.projectWaitTimeoutMs }),
+        ...buildProjectTools({ auth: deps.auth, projects, funding, pending, publicBaseUrl, waitTimeoutMs: deps.projectWaitTimeoutMs }),
       ];
     }
     app.use(createMcpRouter({ ...readTools, auth: deps.auth, publicBaseUrl, logger, tools, rateLimits: deps.rateLimits }));

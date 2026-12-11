@@ -122,6 +122,7 @@ test('tools/list advertises the profile and project approval tools', async () =>
     const j = await (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
     const tools = Object.fromEntries(j.result.tools.map((t) => [t.name, t]));
     assert.deepEqual(Object.keys(tools).sort(), [
+      'funding_list', 'funding_publish', 'funding_unpublish',
       'profile_confirm_removal', 'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
       'profile_revoke_publishing', 'profile_search', 'profile_sign_out', 'profile_unpublish',
       'project_confirm', 'project_get', 'project_list', 'project_publish', 'project_publish_wait', 'project_unpublish', 'theory_unpublish',
