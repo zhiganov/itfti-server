@@ -28,6 +28,12 @@ function clampLimit(value) {
 
 const sortKey = (p) => p.record?.updatedAt || p.record?.createdAt || '';
 export const projectUri = (did, key) => `at://${did}/${PROJECT}/${key}`;
+const DID_PATTERN = /^did:[a-z]+:[A-Za-z0-9._:%-]{1,2048}$/;
+const PROJECT_URI_PATTERN = /^at:\/\/did:[a-z]+:[A-Za-z0-9._:%-]+\/org\.itfti\.project\/[A-Za-z0-9._~:-]{1,512}$/;
+// Filters on public fields that say who needs to act: pages offered to an
+// account, pages started from a page, and projects that name an account.
+// A value that isn't a DID or a project URI matches nothing.
+const exactFilter = (value, pattern) => (typeof value === 'string' && value ? (pattern.test(value) ? value : null) : undefined);
 const publicView = (account, { key, record, cid }) => ({
   uri: projectUri(account.did, key), did: account.did, key,
   handle: account.handle, displayName: account.displayName ?? '', record, cid,
@@ -83,13 +89,23 @@ export function createProjectIndex({ store, suppressed = suppressedDids } = {}) 
     return project && !project.record?.movedTo ? publicView(accounts.get(did), project) : null;
   }
 
-  function search({ q, area, limit, cursor } = {}) {
+  function search({ q, area, limit, cursor, offeredTo, movedFrom, contributor } = {}) {
+    const filters = {
+      offeredTo: exactFilter(offeredTo, DID_PATTERN),
+      movedFrom: exactFilter(movedFrom, PROJECT_URI_PATTERN),
+      contributor: exactFilter(contributor, DID_PATTERN),
+    };
+    if (Object.values(filters).includes(null)) return { projects: [], cursor: null };
     const needle = typeof q === 'string' ? q.trim().toLowerCase() : '';
     const areaNeedle = typeof area === 'string' ? normaliseArea(area) : '';
     const areaText = typeof q === 'string' ? normaliseArea(q) : '';
     const max = clampLimit(limit);
     const offset = decodeCursor(cursor);
     const matches = [...listed()].filter(({ account, project }) => {
+      const { record } = project;
+      if (filters.offeredTo && record?.offeredTo !== filters.offeredTo) return false;
+      if (filters.movedFrom && record?.movedFrom !== filters.movedFrom) return false;
+      if (filters.contributor && !(Array.isArray(record?.contributors) && record.contributors.includes(filters.contributor))) return false;
       const areas = recordAreas(project.record);
       if (areaNeedle && !areas.has(areaNeedle)) return false;
       if (!needle) return true;

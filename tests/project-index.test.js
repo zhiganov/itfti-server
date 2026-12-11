@@ -256,3 +256,41 @@ test('project_get reads the project with its newest theory and earlier versions'
     assert.equal(bad.result.isError, true);
   });
 });
+
+test('filters find pages offered to an account, pages started from a page, and projects naming an account', () => {
+  const index = createProjectIndex({ store: fakeStore(), suppressed: new Set() });
+  const oldUri = `at://${did('a')}/org.itfti.project/3mwcj3b6uak20`;
+  index.upsert(account('a', [project('Offered page', { offeredTo: did('b'), contributors: [did('c')] })]));
+  index.upsert(account('b', [
+    project('Started from it', { movedFrom: oldUri }),
+    project('Unrelated', { contributors: [did('d')] }),
+  ]));
+  const names = (query) => index.search(query).projects.map((p) => p.record.name);
+  assert.deepEqual(names({ offeredTo: did('b') }), ['Offered page']);
+  assert.deepEqual(names({ movedFrom: oldUri }), ['Started from it']);
+  assert.deepEqual(names({ contributor: did('c') }), ['Offered page']);
+  assert.deepEqual(names({ contributor: did('c'), q: 'nothing like it' }), []);
+  // Values that aren't a DID or a project URI match nothing, rather than everything.
+  assert.deepEqual(names({ offeredTo: 'b.example.test' }), []);
+  assert.deepEqual(names({ movedFrom: 'https://app.itfti.org/project/x' }), []);
+  // A moved page is never listed, so it can't be offered or found again.
+  index.upsert(account('a', [project('Offered page', { offeredTo: did('b'), movedTo: `at://${did('b')}/org.itfti.project/3mwcj3b6uak20` })]));
+  assert.deepEqual(names({ offeredTo: did('b') }), []);
+});
+
+test('the projects API passes the filters through', async () => {
+  const projectIndex = createProjectIndex({ store: fakeStore(), suppressed: new Set() });
+  projectIndex.upsert(account('a', [project('Offered page', { offeredTo: did('b') })]));
+  projectIndex.upsert(account('b', [project('Other page')]));
+  const app = createApp({ profileIndex: createProfileIndex({ suppressed: new Set() }), projectIndex, logger: stubLogger() });
+  const server = await listen(app);
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const found = await (await fetch(`${base}/api/projects?offeredTo=${encodeURIComponent(did('b'))}`)).json();
+    assert.deepEqual(found.projects.map((p) => p.record.name), ['Offered page']);
+    const none = await (await fetch(`${base}/api/projects?contributor=not-a-did`)).json();
+    assert.deepEqual(none.projects, []);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

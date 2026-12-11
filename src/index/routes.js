@@ -24,13 +24,13 @@ export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex }) 
 
   if (projectIndex) {
     router.get('/api/projects', (req, res) => {
-      const { q, area, limit, cursor } = req.query;
+      const { q, area, limit, cursor, offeredTo, movedFrom, contributor } = req.query;
+      const text = (value) => (typeof value === 'string' ? value : undefined);
       res.json(
         projectIndex.search({
           q: typeof q === 'string' ? q : '',
-          area: typeof area === 'string' ? area : undefined,
-          limit: typeof limit === 'string' ? limit : undefined,
-          cursor: typeof cursor === 'string' ? cursor : undefined,
+          area: text(area), limit: text(limit), cursor: text(cursor),
+          offeredTo: text(offeredTo), movedFrom: text(movedFrom), contributor: text(contributor),
         }),
       );
     });
