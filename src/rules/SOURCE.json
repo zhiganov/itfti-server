@@ -5,7 +5,9 @@
     {
       "upstream": "app/src/profile.js",
       "local": "src/rules/profile.js",
-      "sha256": "2c31a0fddfe862cfbfeea2b4bda9aa16d44471aa243d3572788cc59ace87c056"
+      "sha256": "0ea625ae7db888f7377af637c14a0c2588afdd4b7964b4737f2488fa719eca26",
+      "upstreamSha256": "2c31a0fddfe862cfbfeea2b4bda9aa16d44471aa243d3572788cc59ace87c056",
+      "localChanges": "Accepts at:// record addresses for report links, funding evidence and contribution links (evidenceUrl, atRecord, recordWebUrl), ahead of the same change in itfti-website (zhiganov/itfti-website#130). Re-vendor from upstream once that merges."
     },
     {
       "upstream": "app/src/config.js",
@@ -55,7 +57,9 @@
     {
       "upstream": "app/src/projects.js",
       "local": "src/rules/projects.js",
-      "sha256": "0fe57d028e378f223c28f9d5d437ac210ad782606e8a5cbb299ac31087fcaed4"
+      "sha256": "d3ba46f2f7039d93f9c03be240991df77e7590467b4f5604b16e5da38c518ad0",
+      "upstreamSha256": "0fe57d028e378f223c28f9d5d437ac210ad782606e8a5cbb299ac31087fcaed4",
+      "localChanges": "Accepts at:// record addresses for report links, funding evidence and contribution links (evidenceUrl, atRecord, recordWebUrl), ahead of the same change in itfti-website (zhiganov/itfti-website#130). Re-vendor from upstream once that merges."
     },
     {
       "upstream": "app/src/project-draft.js",
