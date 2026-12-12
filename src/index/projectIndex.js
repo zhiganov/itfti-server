@@ -89,11 +89,13 @@ export function createProjectIndex({ store, suppressed = suppressedDids } = {}) 
     return project && !project.record?.movedTo ? publicView(accounts.get(did), project) : null;
   }
 
-  function search({ q, area, limit, cursor, offeredTo, movedFrom, contributor } = {}) {
+  function search({ q, area, limit, cursor, offeredTo, movedFrom, contributor, readingsBy } = {}) {
     const filters = {
       offeredTo: exactFilter(offeredTo, DID_PATTERN),
       movedFrom: exactFilter(movedFrom, PROJECT_URI_PATTERN),
       contributor: exactFilter(contributor, DID_PATTERN),
+      // Projects that list a theory of change this account reconstructed.
+      readingsBy: exactFilter(readingsBy, DID_PATTERN),
     };
     if (Object.values(filters).includes(null)) return { projects: [], cursor: null };
     const needle = typeof q === 'string' ? q.trim().toLowerCase() : '';
@@ -106,6 +108,8 @@ export function createProjectIndex({ store, suppressed = suppressedDids } = {}) 
       if (filters.offeredTo && record?.offeredTo !== filters.offeredTo) return false;
       if (filters.movedFrom && record?.movedFrom !== filters.movedFrom) return false;
       if (filters.contributor && !(Array.isArray(record?.contributors) && record.contributors.includes(filters.contributor))) return false;
+      if (filters.readingsBy && !(Array.isArray(record?.readings)
+        && record.readings.some((ref) => typeof ref?.uri === 'string' && ref.uri.startsWith(`at://${filters.readingsBy}/org.itfti.theoryOfChange/`)))) return false;
       const areas = recordAreas(project.record);
       if (areaNeedle && !areas.has(areaNeedle)) return false;
       if (!needle) return true;

@@ -270,6 +270,13 @@ test('filters find pages offered to an account, pages started from a page, and p
   assert.deepEqual(names({ movedFrom: oldUri }), ['Started from it']);
   assert.deepEqual(names({ contributor: did('c') }), ['Offered page']);
   assert.deepEqual(names({ contributor: did('c'), q: 'nothing like it' }), []);
+  // Projects listing a reconstruction from an account, by the theory's repo.
+  index.upsert(account('c', [project('Lists a reconstruction', {
+    readings: [{ uri: `at://${did('d')}/org.itfti.theoryOfChange/3mwcj3b6uak2a`, cid: 'bafy' }],
+  })]));
+  assert.deepEqual(names({ readingsBy: did('d') }), ['Lists a reconstruction']);
+  assert.deepEqual(names({ readingsBy: did('a') }), []);
+  assert.deepEqual(names({ readingsBy: 'd.example.test' }), []);
   // Values that aren't a DID or a project URI match nothing, rather than everything.
   assert.deepEqual(names({ offeredTo: 'b.example.test' }), []);
   assert.deepEqual(names({ movedFrom: 'https://app.itfti.org/project/x' }), []);
@@ -288,6 +295,8 @@ test('the projects API passes the filters through', async () => {
     const base = `http://127.0.0.1:${server.address().port}`;
     const found = await (await fetch(`${base}/api/projects?offeredTo=${encodeURIComponent(did('b'))}`)).json();
     assert.deepEqual(found.projects.map((p) => p.record.name), ['Offered page']);
+    const listed = await (await fetch(`${base}/api/projects?readingsBy=${encodeURIComponent(did('a'))}`)).json();
+    assert.deepEqual(listed.projects, []);
     const none = await (await fetch(`${base}/api/projects?contributor=not-a-did`)).json();
     assert.deepEqual(none.projects, []);
   } finally {
