@@ -1,6 +1,6 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "8667a47f03cf4458e9aa973b4ffc1b5a4ab9308d",
+  "commit": "0c84c3338ca3ea4527fffddcfb48a6804574371a",
   "files": [
     {
       "upstream": "app/src/profile.js",
@@ -10,7 +10,7 @@
     {
       "upstream": "app/src/config.js",
       "local": "src/rules/config.js",
-      "sha256": "a2a6795fd1232bcdbbfba89b0887f2ebbecc5e36a933a3adbdef443db4875cbd"
+      "sha256": "7294705127512722a7d9f26ed81ed3da42348bbc806c4dd215723e2642b5011a"
     },
     {
       "upstream": "app/src/draft.js",
@@ -20,12 +20,12 @@
     {
       "upstream": "app/src/moderation.js",
       "local": "src/rules/moderation.js",
-      "sha256": "dfd5731f099abf239c2e83cd781ac257f3cfd4804c5b4e36c7ae5c9452372294"
+      "sha256": "7d2bef7c245397844126666a1f038835173413e03c1d54f21a04263f0a979744"
     },
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "a41b996cd441942209779cca3a4ae5052ccb8c57c3bd258866e6dc8043cca06e"
+      "sha256": "fce715fc6dffa34b64b774736fb6be132eb4fdcf6890ee8534c311cce5d623f0"
     },
     {
       "upstream": "app/src/transport.js",
@@ -38,14 +38,29 @@
       "sha256": "2d776fa14d0b41ce2afe6eec42b6de231ccf1bfa393ce96d8f3954e996b43751"
     },
     {
+      "upstream": "app/src/account-names.js",
+      "local": "src/rules/account-names.js",
+      "sha256": "af3ab2ae73fb85d2b13ce5c36fbf66df47b6afc256676d184e437900ba5dc547"
+    },
+    {
+      "upstream": "app/src/account-search.js",
+      "local": "src/rules/account-search.js",
+      "sha256": "1f2532c0d8e8703078f172fadd3369ee943c65cf0a8cb7a7f49fa72dd0fe38a9"
+    },
+    {
+      "upstream": "app/src/dom.js",
+      "local": "src/rules/dom.js",
+      "sha256": "f475092d89b849c1aa933fd7923e1933a73ca84f6b331847285629492bdcba73"
+    },
+    {
       "upstream": "app/src/projects.js",
       "local": "src/rules/projects.js",
-      "sha256": "f073cf9fb0b506802faba356c3a2a2dc4821f07160029c9358f61724b9bdb57a"
+      "sha256": "0fe57d028e378f223c28f9d5d437ac210ad782606e8a5cbb299ac31087fcaed4"
     },
     {
       "upstream": "app/src/project-draft.js",
       "local": "src/rules/project-draft.js",
-      "sha256": "0762c35c0c8c842a7c877d2beba9ef1948bbb96fd2e91675fa95715bce4b6364"
+      "sha256": "d952605b4aaab66e667f683df27b04183db344deeb51130ef46a48e2b1f1ee33"
     },
     {
       "upstream": "app/src/toc-mermaid.mjs",
@@ -65,7 +80,7 @@
     {
       "upstream": "app/lexicons/org.itfti.defs.json",
       "local": "src/lexicons/org.itfti.defs.json",
-      "sha256": "287a5423c1478f2cf0af4a6b81a15ea7926fe9f0cb7ac656a0793cbaf4613dbd"
+      "sha256": "ee2ac506ae104baa4c28c09d3d01fd62760112d0fd3e26bbc392ce2d46974f17"
     },
     {
       "upstream": "app/lexicons/com.atproto.repo.strongRef.json",
@@ -76,6 +91,11 @@
       "upstream": "app/lexicons/org.itfti.funding.json",
       "local": "src/lexicons/org.itfti.funding.json",
       "sha256": "4ca2d77a94706fb79ddff2a87b04d5b0dffd354e4c0ff41358290f6604bb7ad1"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.contribution.json",
+      "local": "src/lexicons/org.itfti.contribution.json",
+      "sha256": "eca2c148526fa23e0484cd2909efd2a1a01710afb5fbe78d2c8a48d201797df6"
     }
   ]
 }

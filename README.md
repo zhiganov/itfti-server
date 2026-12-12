@@ -52,10 +52,13 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 | `project_publish` | Yes | Validates a local project draft and returns its account, fields or diff and theory text. Returns an `approvalId` for eligible text changes or a browser `pendingId` and `confirmUrl`. Does not write. |
 | `project_unpublish` | Yes | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove the listed theories too. Does not write. |
 | `theory_unpublish` | Yes | Prepares removal of a listed theory by `key` and `expectedCid`. Does not write. |
-| `project_confirm` | Yes, plus a text publishing grant | Applies a reviewed text-only project or funding publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
+| `project_confirm` | Yes, plus a text publishing grant | Applies a reviewed text-only project, funding or contribution publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
 | `funding_list` | Yes | Lists funding entries in your account, optionally for one project, with keys and current CIDs. |
 | `funding_publish` | Yes | Prepares a funding entry for a project in your account, or an edit of one by `key` and `expectedCid`. Returns the account, the entry as the project page will show it, and an `approvalId` for a connection with text publishing or a browser `confirmUrl`. An unclaimed project needs an evidence link. Does not write. |
 | `funding_unpublish` | Yes | Prepares removal of a funding entry by `key` and `expectedCid`. Does not write. |
+| `contribution_list` | Yes | Lists the parts you published in projects (`org.itfti.contribution` records), optionally for one project page, with keys and current CIDs. |
+| `contribution_publish` | Yes | Prepares your part in a project page held by any account, or a change to it by `key` and `expectedCid`. One part per project page. Returns the part as your profile and the project page will show it: "Confirmed" only when the project names you. Returns an `approvalId` for a connection with text publishing or a browser `confirmUrl`. Does not write. |
+| `contribution_unpublish` | Yes | Prepares removal of your part by `key` and `expectedCid`. Does not write. |
 | `project_offer` | Yes | Prepares an offer of a project page, by `key` and `expectedCid`, to another `account` (a handle or DID), or withdraws it with `null`. Returns the start link to send. Does not write. |
 | `project_move` | Yes | Prepares marking a page moved to `newProjectUri`, the page the offered account started from it. Optional `removeLeftBehind` also removes its theory versions and funding entries, except theories the new page keeps as a reading. Can't be undone. Does not write. |
 | `project_publish_wait` | Yes | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
@@ -70,6 +73,10 @@ existing profile. A session that lacks project scopes must sign in again.
 Sign-in also asks for `repo:org.itfti.funding`, for the funding tools. A
 connection that signed in before must sign in again before its first funding
 write; its project permissions keep working until then.
+Sign-in also asks for `repo:org.itfti.contribution`, for the contribution
+tools. A part needs only that permission, so a contributor who holds no project
+can confirm their part. A connection that signed in before must sign in again
+before its first contribution write.
 
 Call `project_publish` with a `draft` object in the
 `itf.project-draft/0.1-local` format. It can include project fields, a

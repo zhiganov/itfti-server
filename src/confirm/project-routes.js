@@ -1,30 +1,36 @@
 import express, { Router } from 'express';
-import { hasFundingScope, hasProjectScope } from '../rules/api.js';
+import { hasContributionScope, hasFundingScope, hasProjectScope } from '../rules/api.js';
 import { FUNDING_ACTIONS } from '../funding.js';
 import { HANDOVER_ACTIONS } from '../handover.js';
+import { CONTRIBUTION_ACTIONS } from '../contributions.js';
 import { isSameOrigin } from '../auth/sameOrigin.js';
 import { sendPage } from '../auth/mcpOauth.js';
 import { validPendingId } from './pending.js';
 import { differentAccountPage, GONE_MESSAGE } from './page.js';
 import { projectConfirmPage, projectMessagePage, PROJECT_CONFIRM_CSP } from './project-page.js';
 
-const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS, ...HANDOVER_ACTIONS]);
+const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS, ...HANDOVER_ACTIONS, ...CONTRIBUTION_ACTIONS]);
 const needsFunding = (action) => FUNDING_ACTIONS.has(action.action) || action.candidate?.fundingEntries?.length > 0
   || action.candidate?.leftBehind?.funding?.length > 0;
 const page = (res, status, html) => sendPage(res.status(status), html, { csp: PROJECT_CONFIRM_CSP });
 const message = (res, status, title, text, extra = {}) => page(res, status, projectMessagePage({ title, message: text, ...extra }));
 
-export function createProjectConfirmRoutes({ auth, projects, funding, handover, pending, store, publicBaseUrl, logger = console }) {
+export function createProjectConfirmRoutes({ auth, projects, funding, handover, contributions, pending, store, publicBaseUrl, logger = console }) {
   const router = Router();
   const restore = (did) => Promise.resolve().then(() => auth.restoreSession(did)).catch(() => null);
-  const signIn = (res, id, withFunding = false) => message(res, 401, 'Sign in again',
-    withFunding
+  const signIn = (res, id, withFunding = false, contribution = false) => message(res, 401, 'Sign in again',
+    contribution ? 'Confirming your part needs a new approval. Sign in again, then review it.'
+    : withFunding
       ? 'This change needs permission to write project and funding records. Sign in again, then review it.'
       : 'Projects need permission to write project and theory-of-change records. Sign in again, then review this change.',
     { retryUrl: `/auth/login?return=/confirm/${id}` });
-  const permitted = async (session, action) => !!session && session.sub === action.did && await hasProjectScope(session) &&
-    (!needsFunding(action) || await hasFundingScope(session));
-  const handler = (action) => FUNDING_ACTIONS.has(action) ? funding : HANDOVER_ACTIONS.has(action) ? handover : projects;
+  // A part needs only the contribution permission: a contributor may hold no projects.
+  const permitted = async (session, action) => !!session && session.sub === action.did && (CONTRIBUTION_ACTIONS.has(action.action)
+    ? await hasContributionScope(session)
+    : await hasProjectScope(session) && (!needsFunding(action) || await hasFundingScope(session)));
+  const askSignIn = (res, id, action) => signIn(res, id, needsFunding(action), CONTRIBUTION_ACTIONS.has(action.action));
+  const handler = (action) => FUNDING_ACTIONS.has(action) ? funding : HANDOVER_ACTIONS.has(action) ? handover
+    : CONTRIBUTION_ACTIONS.has(action) ? contributions : projects;
 
   router.get('/confirm/:id', async (req, res, next) => {
     const action = pending.peek(req.params.id);
@@ -34,7 +40,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
     if (!browser) return res.redirect(`/auth/login?return=/confirm/${id}`);
     if (browser.did !== action.did) return page(res, 403, differentAccountPage(id));
     const session = await restore(action.did);
-    if (!await permitted(session, action)) return signIn(res, id, needsFunding(action));
+    if (!await permitted(session, action)) return askSignIn(res, id, action);
     try {
       await handler(action.action).assertCurrent(action.did, action.action, action.candidate, action.expectedCid);
       const account = await projects.account(action.did);
@@ -68,7 +74,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
     let session;
     if (decision === 'confirm') {
       session = await restore(waiting.did);
-      if (!await permitted(session, waiting)) return signIn(res, id, needsFunding(waiting));
+      if (!await permitted(session, waiting)) return askSignIn(res, id, waiting);
     }
     if (!validPendingId(id)) return message(res, 404, 'Link not found', GONE_MESSAGE);
     const action = pending.claim(id);
@@ -87,7 +93,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
       if (store && await store.saveNow() !== true) throw new Error('Confirmation could not be saved.');
       const canWrite = () => pending.isClaimed(id);
       if (!canWrite()) throw new Error('This confirmation ended.');
-      const removing = ['project_unpublish', 'theory_unpublish', 'funding_unpublish'].includes(action.action);
+      const removing = ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish'].includes(action.action);
       const result = removing
         ? await handler(action.action).remove(session, action.action, action.candidate, action.expectedCid, { canWrite })
         : await handler(action.action).publish(session, action.action, action.candidate, action.expectedCid, { canWrite });
@@ -112,10 +118,11 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
     } catch (error) {
       const stale = error.code === 'InvalidSwap';
       const text = stale ? 'This record changed elsewhere. Ask your agent to prepare it again. Nothing was overwritten.'
+        : CONTRIBUTION_ACTIONS.has(action.action) ? 'The change could not be confirmed. Check your part before preparing another change.'
         : 'The change could not be confirmed. Check your project before preparing another change.';
       await finish({ status: 'cancelled', message: text });
       logger.info(`Confirm ${action.action} for ${action.did}: ${stale ? 'changed elsewhere' : 'not confirmed'}`);
-      return message(res, stale ? 409 : 502, stale ? 'Changed elsewhere' : 'Check your project', text);
+      return message(res, stale ? 409 : 502, stale ? 'Changed elsewhere' : CONTRIBUTION_ACTIONS.has(action.action) ? 'Check your part' : 'Check your project', text);
     }
   }
   const parseProjectForm = express.urlencoded({ extended: false, limit: '16kb' });

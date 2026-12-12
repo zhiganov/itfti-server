@@ -82,7 +82,7 @@ function checkHandover(draft, problems) {
   if (Array.isArray(readings)) {
     readings.forEach((reading, index) => {
       if (isObject(reading) && typeof reading.uri === 'string' && !theoryUriPattern.test(reading.uri)) {
-        problems.push(`project: reading ${index + 1} must point to one org.itfti.theoryOfChange record.`);
+        problems.push(`project: reconstruction ${index + 1} in readings must point to one org.itfti.theoryOfChange record.`);
       }
     });
   }
