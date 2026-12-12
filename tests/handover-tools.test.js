@@ -115,7 +115,12 @@ test('the holder marks the page moved and removes what is left behind, except a 
     assert.match(prepared.notice, /^You can’t undo this\./);
     assert.deepEqual(prepared.removes.map(({ title }) => title), ['Left behind', 'Riverside Trust']);
     assert.equal(prepared.newPage.uri, newUri);
-    const done = payload(await call(base, 'project_confirm', { approvalId: prepared.approvalId }));
+    // A move can't be undone, so even a chat-publishing connection gets a browser link.
+    assert.equal(prepared.approvalId, undefined);
+    assert.match(prepared.confirmUrl, /\/confirm\//);
+    assert.equal(w.writes.length, 0);
+    assert.equal((await post(base, prepared.pendingId)).status, 200);
+    const done = payload(await call(base, 'project_publish_wait', { pendingId: prepared.pendingId }));
     assert.equal(done.status, 'approved');
     assert.equal(done.publicUrl, `https://app.itfti.org/project/${encodeURIComponent(OTHER)}/${NEW_KEY}`);
     const moved = w.records.get(oldUri).value;

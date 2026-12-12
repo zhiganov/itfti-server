@@ -83,6 +83,11 @@ a:hover { color: var(--ink-hover); }
 
 form { margin-block-start: 1.5rem; }
 
+.approval-choice { margin: 0 0 1.5rem; padding: 0; border: 0; }
+.approval-choice legend { font-weight: 600; margin-block-end: .75rem; padding: 0; }
+.approval-choice .publish-permission + .publish-permission { margin-block-start: 1rem; }
+.publish-permission .hint { display: block; font-weight: 400; margin-block-start: .25rem; }
+
 .publish-permission {
   display: flex;
   align-items: flex-start;

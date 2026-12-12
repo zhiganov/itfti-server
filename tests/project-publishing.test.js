@@ -555,3 +555,14 @@ test('removing an unclaimed project can also remove its listed inferred versions
   });
 });
 
+
+test('a chat preview of an unclaimed page says who made it, as the page will', async () => {
+  const world = projectWorld({ textPublishing: true });
+  await withProjectServer(world, async (base) => {
+    const preview = payload(await call(base, 'project_publish', { draft: { format: DRAFT.format, project: { ...DRAFT.project, unclaimed: true } } }));
+    assert.equal(preview.attribution, `Fictional Neighbours Network made this page. ${DRAFT.project.name} hasn't claimed it.`);
+    assert.ok(preview.approvalId);
+    const claimed = payload(await call(base, 'project_publish', { draft: { format: DRAFT.format, project: DRAFT.project } }));
+    assert.equal(claimed.attribution, undefined);
+  });
+});
