@@ -102,10 +102,10 @@ test('the unclaimed preview shows the public notice before details and escapes t
   const unclaimed = { ...project, name: `Repair library ${unsafe}`, unclaimed: true };
   const html = render({ project: unclaimed }, { displayName: `Outside group ${unsafe}` });
   const visible = beforeAudit(html);
-  const attribution = `<strong>${escapeHtml(`Outside group ${unsafe}`)}</strong> made this page. ${escapeHtml(`${unclaimed.name} hasn't claimed it and didn't write the assessment below.`)}`;
+  const attribution = `<strong>${escapeHtml(`Outside group ${unsafe}`)}</strong> made this page. ${escapeHtml(`${unclaimed.name} hasn't claimed it and didn't write the theory of change below.`)}`;
   assert.match(visible, /<h1>Publish an unclaimed project page<\/h1>/);
   assert.ok(visible.includes(attribution));
-  assert.ok(visible.includes(escapeHtml(`Assessment by Outside group ${unsafe}`)));
+  assert.ok(visible.includes(escapeHtml(`Theory of change, reconstructed by Outside group ${unsafe}`)));
   assert.ok(visible.indexOf(attribution) < visible.indexOf('class="project-summary multiline"'));
   assert.match(visible, /email <a href="mailto:hello@citizeninfra\.org">hello@citizeninfra\.org<\/a>\./);
   assert.doesNotMatch(visible, /bsky\.app/);
@@ -113,8 +113,8 @@ test('the unclaimed preview shows the public notice before details and escapes t
 
   const empty = render({ project: unclaimed, theory: null }, { handle: 'handle.invalid' });
   assert.match(empty, /hasn&#39;t claimed it\./);
-  assert.doesNotMatch(empty, /didn&#39;t write the assessment below/);
-  assert.doesNotMatch(render(), /aria-label="Unclaimed project"|Assessment by/);
+  assert.doesNotMatch(empty, /didn&#39;t write the theory of change below/);
+  assert.doesNotMatch(render(), /aria-label="Unclaimed project"|Theory of change, reconstructed by/);
 });
 
 test('an edit shows plain Before and After values with exact JSON only in the collapsed audit', () => {
