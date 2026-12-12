@@ -1,7 +1,7 @@
 import { createApi, newProjectKey, ProjectWriteError } from './rules/api.js';
 import { guardFetcher } from './atproto/safeFetch.js';
 import { parseProjectDraft } from './rules/project-draft.js';
-import { allowsTheoryView, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './rules/projects.js';
+import { allowsNewTheory, allowsTheoryView, INFERRED_ON_CLAIMED, PROJECT, STATED_ON_UNCLAIMED, THEORY, recordRef, theoriesForPage, validRkey, validateProjectRecord } from './rules/projects.js';
 import { recordsEqual } from './rules/profile.js';
 import { diffRecords } from './confirm/diff.js';
 import { tocToText } from './rules/toc-mermaid.mjs';
@@ -14,8 +14,9 @@ const managed = ['contributors', 'readings', 'movedTo', 'offeredTo', 'movedFrom'
 export const projectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
 const uriFor = (did, collection, key) => `at://${did}/${collection}/${key}`;
 const changed = () => new ProjectWriteError('This record changed elsewhere. Ask your agent to prepare it again.', { code: 'InvalidSwap' });
-const matchingTheories = (theories, uri, project) => theories.filter(({ record }) =>
-  record.project.uri === uri && allowsTheoryView(record.view, project));
+// Every theory version that belongs to a page, shown on it or not, so the
+// holder can always list, remove or leave them behind (itfti-website#145).
+const pageTheories = (theories, uri) => theoriesForPage(theories, uri);
 // Reads and writes use the app's pinned API, with the server's destination guard.
 // The API is injectable so tests never need a real account.
 export function createProjects({ api = createApi(guardFetcher()), now = () => new Date().toISOString(), newKey = newProjectKey } = {}) {
@@ -36,17 +37,12 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     }
   }
 
-  async function readVersions(did, uri, project) {
-    return matchingTheories(await api.listTheories(did), uri, project)
+  async function readVersions(did, uri) {
+    return pageTheories(await api.listTheories(did), uri)
       .map((entry) => ({ ...entry, uri: uriFor(did, THEORY, entry.key) }));
   }
 
-  async function readUnclaimedProject(did, uri) {
-    const ref = recordRef(uri, PROJECT);
-    if (ref?.actor !== did) return null;
-    const source = await read(did, PROJECT, ref.key);
-    return source?.record.unclaimed === true ? source : null;
-  }
+
 
   // The page offered to `did` that a draft starts from (movedFrom). The holder
   // must have offered it to this account, and it must not have moved.
@@ -75,8 +71,8 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
           ...(record.offeredTo && { offeredTo: record.offeredTo }),
           ...(record.movedFrom && { movedFrom: record.movedFrom }),
           ...(record.movedTo && { movedTo: record.movedTo }),
-          theories: matchingTheories(theories, uri, record).map(({ key, cid, record: theory }) =>
-            ({ key, cid, title: theory.title, view: theory.view, createdAt: theory.createdAt })),
+          theories: pageTheories(theories, uri).map(({ key, cid, record: theory }) =>
+            ({ key, cid, title: theory.title, view: theory.view, createdAt: theory.createdAt, shown: allowsTheoryView(theory.view, record) })),
         };
       }),
     };
@@ -117,7 +113,8 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     if (draft.theoryOfChange) {
       const target = project ?? current.record;
       const view = draft.theoryOfChange.view;
-      if (!allowsTheoryView(view, target)) throw new Error('Only stated theories can be published here unless the project is unclaimed.');
+      // A new theory must fit the page; published ones keep showing as they are.
+      if (!allowsNewTheory(view, target)) throw new Error(view === 'inferred' ? INFERRED_ON_CLAIMED : STATED_ON_UNCLAIMED);
       if (view === 'inferred' && target.movedTo) throw new Error('This project moved. Publish theories from the account that holds its new record.');
     }
     const projectUri = uriFor(did, PROJECT, key);
@@ -146,14 +143,14 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     const projectRef = recordRef(projectUri, PROJECT);
     let theoryProject = null;
     if (theory) {
-      if (current.record.view === 'inferred') theoryProject = await readUnclaimedProject(did, projectUri);
-      if (projectRef?.actor !== did || !allowsTheoryView(current.record.view, theoryProject?.record)) {
-        throw new Error('Only theories for projects in your account can be removed here. Inferred theories require an unclaimed project.');
-      }
+      // Any version that belongs to a page in this account can be removed,
+      // including one the page doesn't show.
+      if (projectRef?.actor !== did) throw new Error('Only theories for projects in your account can be removed here.');
+      theoryProject = await read(did, PROJECT, projectRef.key).catch(() => null);
     }
     const theories = theory
       ? [{ key, uri: uriFor(did, THEORY, key), cid: expectedCid, record: current.record }]
-      : includeTheories ? await readVersions(did, projectUri, current.record) : [];
+      : includeTheories ? await readVersions(did, projectUri) : [];
     if (theories.some((entry) => !entry.cid)) throw new Error('The current theory versions could not be verified.');
     return {
       expectedCid,
@@ -161,7 +158,6 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
         projectKey: projectRef?.key ?? key, projectUri,
         project: theory ? null : current.record,
         current: theory ? theoryProject?.record ?? null : current.record,
-        ...(theoryProject && { theoryProjectCid: theoryProject.cid }),
         theory: null, theoryKey: theory ? key : null, theories, diff: [], includeTheories,
       },
     };
@@ -171,10 +167,6 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     if (action === 'theory_unpublish') {
       const found = await read(did, THEORY, candidate.theoryKey);
       if (found?.cid !== expectedCid) throw changed();
-      if (found.record.view === 'inferred') {
-        const project = await readUnclaimedProject(did, found.record.project.uri);
-        if (!project || project.cid !== candidate.theoryProjectCid) throw changed();
-      }
       return;
     }
     if (recordRef(candidate.projectUri, PROJECT)?.actor !== did) throw new Error('This project belongs to a different account.');
@@ -187,7 +179,7 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       }
     }
     if (action === 'project_unpublish' && candidate.includeTheories) {
-      const live = await readVersions(did, candidate.projectUri, found.record);
+      const live = await readVersions(did, candidate.projectUri);
       const versions = (items) => items.map((t) => `${t.key}:${t.cid}`).sort();
       if (!recordsEqual(versions(live), versions(candidate.theories))) throw changed();
     }
@@ -292,7 +284,8 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     if (!found) return null;
     const uri = uriFor(did, PROJECT, key);
     if (found.record.movedTo) return { uri, cid: found.cid, record: found.record, theories: [] };
-    const theories = (await readVersions(did, uri, found.record))
+    // Public reads show what the page shows.
+    const theories = (await readVersions(did, uri)).filter(({ record }) => allowsTheoryView(record.view, found.record))
       .sort((a, b) => Date.parse(b.record.createdAt) - Date.parse(a.record.createdAt) || b.key.localeCompare(a.key));
     return { uri, cid: found.cid, record: found.record, theories };
   }

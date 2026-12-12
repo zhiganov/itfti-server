@@ -160,8 +160,11 @@ test('ordinary projects, including an explicitly cleared unclaimed flag, cannot 
     ]) {
       const response = await call(base, 'project_publish', { draft });
       assert.equal(response.body.result.isError, true);
-      assert.match(response.body.result.content[0].text, /unless the project is unclaimed/);
+      assert.match(response.body.result.content[0].text, /Use a stated theory of change/);
     }
+    // And the project's own theory can't go on a page for a project the account doesn't run.
+    const stated = await call(base, 'project_publish', { draft: { format: DRAFT.format, projectUri: unclaimed.uri, theoryOfChange: { ...inferred, view: 'stated' } } });
+    assert.match(stated.body.result.content[0].text, /must be your reconstruction/);
     assert.equal(world.writes.length, 0);
   });
 });
@@ -419,7 +422,7 @@ test('wait reports still_waiting, cancellation, changes, expiry and refuses anot
   });
 });
 
-test('project_list groups paginated theories by project and includes inferred versions only for unclaimed projects', async () => {
+test('project_list groups paginated theories by project, and marks versions a page does not show', async () => {
   const world = projectWorld();
   const ordinary = world.seed(PROJECT, KEY, publishedProject());
   const unclaimed = world.seed(PROJECT, THEORY_KEY, publishedProject({ unclaimed: true }));
@@ -435,7 +438,9 @@ test('project_list groups paginated theories by project and includes inferred ve
     const { projects } = payload(await call(base, 'project_list'));
     const ownPage = projects.find(({ key }) => key === KEY);
     assert.equal(ownPage.unclaimed, false);
-    assert.deepEqual(ownPage.theories.map(({ key, view }) => [key, view]), [['ordinary-stated', 'stated']]);
+    // A reconstruction on a page the account runs is listed, so it can be removed, but not shown.
+    assert.deepEqual(ownPage.theories.map(({ key, view, shown }) => [key, view, shown]).sort(),
+      [['ordinary-inferred', 'inferred', false], ['ordinary-stated', 'stated', true]]);
     const unclaimedPage = projects.find(({ key }) => key === THEORY_KEY);
     assert.equal(unclaimedPage.unclaimed, true);
     assert.deepEqual(unclaimedPage.theories.map(({ key, cid, view }) => [key, cid, view]),
@@ -445,7 +450,7 @@ test('project_list groups paginated theories by project and includes inferred ve
   });
 });
 
-test('removal previews exact versions and leaves other readings alone', async () => {
+test('removal previews exact versions, hidden ones included, and leaves other accounts\' readings alone', async () => {
   for (const includeTheories of [false, true]) {
     const world = projectWorld();
     const project = world.seed(PROJECT, KEY, publishedProject());
@@ -455,12 +460,12 @@ test('removal previews exact versions and leaves other readings alone', async ()
     const foreign = world.seed(THEORY, 'foreign', { ...theory, view: 'inferred' }, OTHER);
     await withProjectServer(world, async (base) => {
       const preview = payload(await call(base, 'project_unpublish', { key: KEY, expectedCid: project.cid, includeTheories }));
-      assert.equal(preview.deletions.length, includeTheories ? 2 : 1);
+      assert.equal(preview.deletions.length, includeTheories ? 3 : 1);
       assert.equal(world.writes.length, 0);
       assert.equal((await post(base, preview.pendingId)).status, 200);
       assert.equal(world.records.has(project.uri), false);
       assert.equal(world.records.has(uri(THEORY, THEORY_KEY)), !includeTheories);
-      assert.equal(world.records.has(reading.uri), true);
+      assert.equal(world.records.has(reading.uri), !includeTheories);
       assert.equal(world.records.has(foreign.uri), true);
       assert.ok(world.writes.every((w) => w.body.swapRecord && w.body.repo === OWNER));
     });
@@ -481,7 +486,7 @@ test('theory_unpublish uses its expected CID and wait returns approved', async (
   });
 });
 
-test('theory_unpublish rechecks the unclaimed project and removes only its selected inferred version', async () => {
+test('theory_unpublish removes only its selected inferred version, even after the page is claimed', async () => {
   const world = projectWorld();
   const project = world.seed(PROJECT, KEY, publishedProject({ unclaimed: true }));
   const record = { ...inferred, $type: THEORY, project: { uri: project.uri, cid: project.cid }, createdAt: '2026-01-01T00:00:00Z' };
@@ -489,19 +494,14 @@ test('theory_unpublish rechecks the unclaimed project and removes only its selec
   const foreign = world.seed(THEORY, 'foreign-reading', record, OTHER);
   await withProjectServer(world, async (base) => {
     const args = { key: THEORY_KEY, expectedCid: theory.cid };
-    const stale = payload(await call(base, 'theory_unpublish', args));
-    world.seed(PROJECT, KEY, { ...project.value, unclaimed: false });
-    assert.equal((await post(base, stale.pendingId)).status, 409);
-    assert.equal((await call(base, 'theory_unpublish', args)).body.result.isError, true);
-    assert.equal(world.writes.length, 0);
-
-    world.seed(PROJECT, KEY, project.value);
     const preview = payload(await call(base, 'theory_unpublish', args));
     assert.equal(preview.unclaimed, true);
     assert.deepEqual(preview.deletions, [{ uri: theory.uri, cid: theory.cid }]);
+    // The page says the account runs it now, so the version no longer shows: it can still go.
+    const claimed = world.seed(PROJECT, KEY, { ...project.value, unclaimed: false });
     assert.equal((await post(base, preview.pendingId)).status, 200);
     assert.equal(world.records.has(theory.uri), false);
-    assert.deepEqual(world.records.get(project.uri), project);
+    assert.deepEqual(world.records.get(project.uri), claimed);
     assert.deepEqual(world.records.get(foreign.uri), foreign);
     assert.deepEqual(world.writes[0].body, { repo: OWNER, collection: THEORY, rkey: THEORY_KEY, swapRecord: theory.cid });
   });

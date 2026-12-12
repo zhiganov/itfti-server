@@ -15,9 +15,25 @@ export const FUNDING = funding.id;
 export const CONTRIBUTION = contribution.id;
 const lexicons = new Lexicons([project, theory, definitions, strongRef, funding, contribution]);
 
+// What a page shows: a stated theory anywhere, a reconstruction only on an
+// unclaimed page. Stated theories published on unclaimed pages before
+// allowsNewTheory existed keep showing (Artem, 2026-12-12).
 export function allowsTheoryView(view, project) {
   return view === 'stated' || (view === 'inferred' && project?.unclaimed === true);
 }
+
+// What may be published now: a page's own theory only on a page its account
+// runs, a reconstruction only on a page for a project it doesn't run.
+export function allowsNewTheory(view, project) {
+  return project?.unclaimed === true ? view === 'inferred' : view === 'stated';
+}
+
+export const STATED_ON_UNCLAIMED = 'This page says you don’t run the project, so its theory of change must be your reconstruction. This draft says it’s the project’s own.';
+export const INFERRED_ON_CLAIMED = 'Use a stated theory of change on your project page. This draft has a reconstructed theory of change.';
+
+// The theory versions that belong to a page, whatever it shows: what the
+// holder can remove or leave behind in a handover.
+export const theoriesForPage = (theories, projectUri) => theories.filter(({ record }) => record.project?.uri === projectUri);
 
 export const validRkey = (key) => typeof key === 'string' &&
   /^[a-zA-Z0-9.~_:-]{1,512}$/.test(key) && key !== '.' && key !== '..';
