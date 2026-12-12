@@ -119,7 +119,7 @@ test('new project preview writes nothing; browser approval writes project then n
   });
 });
 
-test('an unclaimed project and inferred theory publish only after the browser shows the assessment notice', async () => {
+test('an unclaimed project and inferred theory publish only after the browser shows the reconstruction notice', async () => {
   const world = projectWorld();
   await withProjectServer(world, async (base) => {
     const preview = payload(await call(base, 'project_publish', { draft: {
@@ -131,10 +131,10 @@ test('an unclaimed project and inferred theory publish only after the browser sh
     const page = await fetch(`${base}/confirm/${preview.pendingId}`, { headers: { 'x-browser-did': OWNER } });
     assert.equal(page.status, 200);
     const html = await page.text();
-    assert.match(html, /<strong>Fictional Neighbours Network<\/strong> made this page\. Maple Desk hasn&#39;t claimed it and didn&#39;t write the assessment below\./);
+    assert.match(html, /<strong>Fictional Neighbours Network<\/strong> made this page\. Maple Desk hasn&#39;t claimed it and didn&#39;t write the theory of change below\./);
     assert.match(html, /If you run Maple Desk and want this page claimed, changed or removed, email <a href="mailto:hello@citizeninfra\.org">hello@citizeninfra\.org<\/a>\./);
     assert.doesNotMatch(html, /Contact the page holder/);
-    assert.match(html, /<h2>Assessment by Fictional Neighbours Network<\/h2>/);
+    assert.match(html, /<h2>Theory of change, reconstructed by Fictional Neighbours Network<\/h2>/);
     assert.equal(world.writes.length, 0);
 
     assert.equal((await post(base, preview.pendingId)).status, 200);

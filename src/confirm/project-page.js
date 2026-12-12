@@ -41,7 +41,7 @@ ${candidate.startedPage ? `<p><strong>They have already published a page from th
   }
   const removes = [...candidate.leftBehind.theories.map((entry) => `Theory of change: ${entry.title}`), ...candidate.leftBehind.funding.map((entry) => `Funding: ${entry.title}`)];
   return `<p><strong>You can’t undo this.</strong> ${name} will only link to <strong>${escapeHtml(candidate.newPage.name)}</strong>, the page ${escapeHtml(who(candidate.newOwner))} started from it, and you can’t edit it again. Its theory and funding stop showing anywhere.</p>
-${removes.length ? `<h2>Also removed from your account</h2><ul>${removes.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul><p>Theories the new page keeps as a reading are never removed.</p>`
+${removes.length ? `<h2>Also removed from your account</h2><ul>${removes.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul><p>Reconstructions the new page keeps are never removed.</p>`
     : '<p>Its theory versions and funding entries stay in your account.</p>'}`;
 }
 
@@ -101,7 +101,7 @@ function theoryPreview(theory, holder) {
     ? `<ul>${lines.split('\n').map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
     : '<p>No links between steps were provided.</p>';
   const uncertainty = escapeHtml(theory.uncertainty || 'None stated.');
-  const title = holder ? `Assessment by ${holder.name}` : 'Theory of change';
+  const title = holder ? `Theory of change, reconstructed by ${holder.name}` : 'Theory of change';
   return `<h2>${escapeHtml(title)}</h2>
 <h3>${escapeHtml(theory.title)}</h3>
 ${linkList}
@@ -137,7 +137,7 @@ function userLink(url, label) {
 
 function unclaimedNotice(project, holder, hasTheory) {
   if (!holder) return '';
-  const attribution = `${project.name} hasn't claimed it${hasTheory ? " and didn't write the assessment below" : ''}.`;
+  const attribution = `${project.name} hasn't claimed it${hasTheory ? " and didn't write the theory of change below" : ''}.`;
   return `<aside class="project-disclosure" aria-label="Unclaimed project">
 <p><strong>${escapeHtml(holder.name)}</strong> made this page. ${escapeHtml(attribution)}</p>
 <p>If you run ${escapeHtml(project.name)} and want this page claimed, changed or removed, email <a href="mailto:hello@citizeninfra.org">hello@citizeninfra.org</a>.</p>
@@ -291,7 +291,7 @@ export function projectConfirmPage({ id, action, handle, displayName, pds, curre
     else if (candidate.current) [title, approve] = ['Publish changes to your ItFtI project', 'Publish changes'];
   }
   if (holder && (action === 'project_publish' || action === 'theory_retry')) {
-    title = !candidate.project ? 'Publish an assessment'
+    title = !candidate.project ? 'Publish a reconstructed theory of change'
       : candidate.current ? 'Publish changes to an unclaimed project page' : 'Publish an unclaimed project page';
   }
   const account = `<p class="account">Account: <strong>${escapeHtml(accountLabel({ handle, displayName }))}</strong></p>

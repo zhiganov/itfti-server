@@ -112,7 +112,7 @@ export function buildProjectTools({ auth, projects, funding, handover, pending, 
       } : {
         newPage: candidate.newPage, newOwner: candidate.newOwner,
         removes: [...candidate.leftBehind.theories, ...candidate.leftBehind.funding].map(({ uri, title }) => ({ uri, title })),
-        notice: `You can’t undo this. ${candidate.current.name} will only link to the new page, and you can’t edit it again. Its theory and funding stop showing anywhere.${candidate.removeLeftBehind ? ' The listed records are removed from your account. Theories the new page keeps as a reading are never removed.' : ' They stay in your account unless you pass removeLeftBehind.'}`,
+        notice: `You can’t undo this. ${candidate.current.name} will only link to the new page, and you can’t edit it again. Its theory and funding stop showing anywhere.${candidate.removeLeftBehind ? ' The listed records are removed from your account. Reconstructions the new page keeps are never removed.' : ' They stay in your account unless you pass removeLeftBehind.'}`,
       }),
     };
     if (canPublishText(ctx)) {
@@ -167,7 +167,7 @@ export function buildProjectTools({ auth, projects, funding, handover, pending, 
     tool('project_move', `Prepare to mark a project page in your account moved to the page the offered account started from it. This can’t be undone: the old page only links to the new one. Optionally remove the old page’s theory versions and funding entries left in your account. ${approvalRule}`, {
       key, expectedCid,
       newProjectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the new page, in the account the page was offered to. Its movedFrom must be this page.' },
-      removeLeftBehind: { type: 'boolean', description: 'Also remove this page’s theory versions and funding entries from your account. Theories the new page keeps as a reading are never removed. Default false.' },
+      removeLeftBehind: { type: 'boolean', description: 'Also remove this page’s theory versions and funding entries from your account. Reconstructions the new page keeps are never removed. Default false.' },
     }, ['key', 'expectedCid', 'newProjectUri'], safe(async (args, ctx) => prepareHandover(ctx, 'project_move', await handover.prepareMove(ctx.did, args)))),
     tool('project_confirm', 'Apply the exact reviewed text-only project or funding publication, edit or removal. Call only after the person has seen the signed-in account and exact preview and explicitly approved the change in chat.', {
       approvalId: textApprovalId,
