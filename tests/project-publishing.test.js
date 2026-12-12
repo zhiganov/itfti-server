@@ -185,6 +185,38 @@ test('an edit keeps the existing unclaimed flag when the draft omits it', async 
   });
 });
 
+test('an edit changes only the fields the draft names; an empty value clears one', async () => {
+  const world = projectWorld({ textPublishing: true });
+  const current = world.seed(PROJECT, KEY, publishedProject({ supportProfile: 'https://maple-desk.example/support', contributors: [OTHER] }));
+  await withProjectServer(world, async (base) => {
+    const preview = payload(await call(base, 'project_publish', { draft: {
+      format: DRAFT.format, projectUri: current.uri, project: { name: 'Revised Maple Desk' },
+    } }));
+    // Only the name changes in the diff; nothing else is removed.
+    assert.deepEqual(preview.diff.map(({ field }) => field), ['name']);
+    await call(base, 'project_confirm', { approvalId: preview.approvalId });
+    const saved = world.records.get(current.uri).value;
+    assert.equal(saved.name, 'Revised Maple Desk');
+    for (const field of ['summary', 'areas', 'links', 'reports', 'status', 'supportProfile', 'contributors', 'createdAt']) {
+      assert.deepEqual(saved[field], current.value[field], field);
+    }
+
+    // "" and [] clear optional fields. A draft always names the project and
+    // never sets contributors, which stay as the record has them.
+    const latest = world.records.get(current.uri);
+    const cleared = payload(await call(base, 'project_publish', { draft: {
+      format: DRAFT.format, projectUri: current.uri, project: { name: 'Revised Maple Desk', supportProfile: '', links: [] },
+    } }));
+    assert.deepEqual(cleared.diff.map(({ field }) => field).sort(), ['links', 'supportProfile']);
+    await call(base, 'project_confirm', { approvalId: cleared.approvalId });
+    const after = world.records.get(current.uri).value;
+    assert.equal(after.supportProfile, undefined);
+    assert.equal(after.links, undefined);
+    assert.deepEqual(after.contributors, [OTHER]);
+    assert.equal(after.summary, latest.value.summary);
+  });
+});
+
 test('API routes never receive the confirmation inline-style policy', async () => {
   await withProjectServer(projectWorld(), async (base) => {
     for (const path of ['/health', '/api/profiles', '/api/areas']) {
