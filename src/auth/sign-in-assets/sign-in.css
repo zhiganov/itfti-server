@@ -1,3 +1,6 @@
+/* Sign-in, consent, confirmation and message pages on mcp.itfti.org. They follow
+   itfti-website DESIGN.md: one ink on paper, slab heads, square corners, flat.
+   confirm.css adds the confirmation page layout on top of this file. */
 /* ItFtI profile app typography: @fontsource Latin subsets, version 5.3.0. */
 @font-face {
   font-family: "Zilla Slab";
@@ -116,12 +119,6 @@ input[type="text"] {
   color: inherit;
   caret-color: var(--ink);
   font: inherit;
-}
-
-input::placeholder {
-  color: var(--ink);
-  opacity: 1;
-  font-style: italic;
 }
 
 #handle-field label {

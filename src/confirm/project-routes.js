@@ -17,6 +17,7 @@ const message = (res, status, title, text, extra = {}) => page(res, status, proj
 
 export function createProjectConfirmRoutes({ auth, projects, funding, handover, contributions, pending, store, publicBaseUrl, logger = console }) {
   const router = Router();
+  const appName = (action) => auth.clientName?.(action?.binding?.clientId) || '';
   const restore = (did) => Promise.resolve().then(() => auth.restoreSession(did)).catch(() => null);
   const signIn = (res, id, withFunding = false, contribution = false) => message(res, 401, 'Sign in again',
     contribution ? 'Confirming your part needs a new approval. Sign in again, then review it.'
@@ -47,7 +48,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
       return page(res, 200, projectConfirmPage({
         id, action: action.action, handle: account.handle, displayName: account.displayName, did: action.did, pds: null,
         currentCid: action.expectedCid, candidate: action.candidate,
-        expiresAt: new Date(action.expiresAt).toISOString(),
+        expiresAt: new Date(action.expiresAt).toISOString(), clientName: appName(action),
       }));
     } catch (error) {
       return message(res, error.code === 'InvalidSwap' ? 409 : 502, 'Could not prepare confirmation',
@@ -61,14 +62,15 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
     const { id } = req.params;
     const waiting = pending.peek(id);
     if (!waiting || !actions.has(waiting.action)) return next();
-    if (!isSameOrigin(req, publicBaseUrl)) return message(res, 403, 'Refused', 'This request did not come from the confirmation page. Nothing was changed.');
+    const back = { backUrl: `/confirm/${id}` };
+    if (!isSameOrigin(req, publicBaseUrl)) return message(res, 403, 'This didn’t come from the confirmation page', 'This request did not come from the confirmation page. Nothing was changed.', back);
     const browser = auth.getBrowserSession(req);
     if (!browser) return res.redirect(`/auth/login?return=/confirm/${id}`);
     if (browser.did !== waiting.did) return page(res, 403, differentAccountPage(id));
     const { decision, note = '' } = req.body ?? {};
-    if (!['confirm', 'cancel', 'changes_requested'].includes(decision)) return message(res, 400, 'Choose an action', 'Approve, cancel or ask for changes.');
-    if (typeof note !== 'string' || [...note].length > 1000) return message(res, 400, 'Note too long', 'Use at most 1,000 characters.');
-    if (decision === 'changes_requested' && !note.trim()) return message(res, 400, 'Add a note', 'Tell your agent what you would like to change.');
+    if (!['confirm', 'cancel', 'changes_requested'].includes(decision)) return message(res, 400, 'Choose an action', 'Approve, cancel or ask for changes.', back);
+    if (typeof note !== 'string' || [...note].length > 1000) return message(res, 400, 'Note too long', 'Use at most 1,000 characters.', back);
+    if (decision === 'changes_requested' && !note.trim()) return message(res, 400, 'Add a note', 'Tell your agent what you would like to change.', back);
 
     // Check permission before claiming. A scope upgrade may return to the same preview.
     let session;
@@ -86,7 +88,8 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
     if (decision !== 'confirm') {
       await finish(decision === 'cancel' ? { status: 'cancelled' } : { status: 'changes_requested', note });
       return message(res, 200, decision === 'cancel' ? 'Cancelled' : 'Changes requested',
-        decision === 'cancel' ? 'Nothing was changed.' : 'Nothing was published. Your note is available to the connected app.', { note: decision === 'changes_requested' ? note : undefined });
+        decision === 'cancel' ? 'Nothing was changed.' : 'Nothing was published. Your note is available to the connected app.',
+        { note: decision === 'changes_requested' ? note : undefined, told: appName(action) });
     }
     try {
       // Persist the consumed approval before any external write can begin.
@@ -114,7 +117,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
       return message(res, result.status === 'partial' ? 502 : 200,
         result.status === 'partial' ? 'Change partly confirmed' : 'Change confirmed',
         result.message ?? 'Your account was read back to confirm the change.',
-        { publicUrl: action.action === 'project_unpublish' ? undefined : result.publicUrl, retryUrl, startUrl: result.startUrl });
+        { publicUrl: action.action === 'project_unpublish' ? undefined : result.publicUrl, retryUrl, startUrl: result.startUrl, told: appName(action) });
     } catch (error) {
       const stale = error.code === 'InvalidSwap';
       const text = stale ? 'This record changed elsewhere. Ask your agent to prepare it again. Nothing was overwritten.'
@@ -122,7 +125,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
         : 'The change could not be confirmed. Check your project before preparing another change.';
       await finish({ status: 'cancelled', message: text });
       logger.info(`Confirm ${action.action} for ${action.did}: ${stale ? 'changed elsewhere' : 'not confirmed'}`);
-      return message(res, stale ? 409 : 502, stale ? 'Changed elsewhere' : CONTRIBUTION_ACTIONS.has(action.action) ? 'Check your part' : 'Check your project', text);
+      return message(res, stale ? 409 : 502, stale ? 'Changed elsewhere' : CONTRIBUTION_ACTIONS.has(action.action) ? 'Check your part' : 'Check your project', text, { told: appName(action) });
     }
   }
   const parseProjectForm = express.urlencoded({ extended: false, limit: '16kb' });

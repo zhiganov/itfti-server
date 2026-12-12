@@ -271,6 +271,9 @@ test('a failed Bluesky return offers a retry with the same publishing permission
   assert.match(html, /The connected app can publish updates/);
   assert.match(html, /<form method="POST" action="\/mcp\/handle">/);
   assert.match(html, /src="\/assets\/itfti-sign-in\/handle-autocomplete\.js"/);
+  // The handle typed before going to Bluesky is offered again.
+  assert.match(html, new RegExp(`id="bluesky-handle"[^>]* value="${PDS.replace(/\./g, '\\.')}"`));
+  assert.doesNotMatch(html, /placeholder=/);
   const flowId = html.match(/name="flow_id" value="([^"]+)"/)?.[1];
   assert.ok(flowId);
   assert.notEqual(flowId, flow.flowId);
@@ -719,4 +722,18 @@ test('an upstream identity response with broader scope does not finish sign-in',
   assert.equal(refused.headers.get('location'), null);
   assert.match(await refused.text(), /gives no permission to publish/);
   assert.equal(t.net.tokenCalls, 1);
+}));
+
+test('a failed browser sign-in offers to sign in again, an app sign-in does not', () => withServer(async (t) => {
+  const me = browser(t.clock);
+  const failed = await returnFromBluesky(t, me, await startBrowserSignIn(t, me), { error: 'access_denied' });
+  assert.equal(failed.status, 400);
+  const html = await failed.text();
+  assert.match(html, /<title>Start sign-in again<\/title>/);
+  assert.match(html, /Bluesky sign-in didn’t finish\./);
+  assert.match(html, /<a href="\/auth\/login\?return=%2Fconfirm%2Fabc">Sign in again<\/a>/);
+  const flow = await startSignIn(t, me);
+  const elsewhere = await (await returnFromBluesky(t, browser(t.clock), flow.state)).text();
+  assert.match(elsewhere, /<title>Start sign-in again<\/title>/);
+  assert.doesNotMatch(elsewhere, /Sign in again<\/a>/);
 }));

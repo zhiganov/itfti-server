@@ -75,6 +75,7 @@ test('without the text grant, a part is approved in the browser on a page with t
     assert.match(page, /Described by them\./);
     assert.doesNotMatch(page, /Confirmed:/);
     assert.match(page, />Publish your part</);
+    assert.match(page, /<p class="undo">Anyone can read this once it’s published\. You can change or remove it later\.<\/p>/);
     const response = await post(base, prepared.pendingId);
     assert.equal(response.status, 200);
     assert.match(await response.text(), /See it on your profile/);

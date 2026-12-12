@@ -191,3 +191,45 @@ test('the browser page for a page started from an offer says where it starts', a
     assert.match(page, /After you publish, they mark that page moved/);
   });
 });
+
+test('a move that leaves records behind asks the agent to remove them, not to run tools', async () => {
+  const w = projectWorld();
+  w.seed(PROJECT, KEY, publishedProject({ offeredTo: OTHER }));
+  w.seed(FUNDING, '3mwcj3b6uak5a', grant);
+  w.seed(PROJECT, NEW_KEY, publishedProject({ name: 'Their page', movedFrom: oldUri }), OTHER);
+  w.state.beforeWrite = ({ path, body }) => {
+    if (path.endsWith('deleteRecord') && body.collection === FUNDING) throw new Error('fictional outage');
+  };
+  await withProjectServer(w, async (base) => {
+    const prepared = payload(await call(base, 'project_move', { key: KEY, expectedCid: cidOf(w, oldUri), newProjectUri: newUri, removeLeftBehind: true }));
+    const response = await post(base, prepared.pendingId);
+    assert.equal(response.status, 502);
+    const html = await response.text();
+    assert.match(html, /The page moved\. 1 of the records left behind could not be removed\. Ask your agent to remove them\./);
+    assert.doesNotMatch(html, /theory_unpublish|funding_unpublish/);
+  });
+});
+
+test('the offer page says the offer can be withdrawn and shows the link plainly; the result offers to copy it; the move page adds no undo line', async () => {
+  const w = projectWorld();
+  w.seed(PROJECT, KEY, publishedProject());
+  await withProjectServer(w, async (base) => {
+    const prepared = payload(await call(base, 'project_offer', { key: KEY, expectedCid: cidOf(w, oldUri), account: OTHER }));
+    const page = await (await fetch(`${base}/confirm/${prepared.pendingId}`, { headers: { 'x-browser-did': OWNER } })).text();
+    assert.match(page, /<p class="undo">You can withdraw the offer until the page moves\.<\/p>/);
+    // Before approval the offer doesn't exist yet, so there's nothing to copy.
+    assert.doesNotMatch(page, /Copy link/);
+    const done = await (await post(base, prepared.pendingId)).text();
+    assert.match(done, /data-copy="start-link" hidden>Copy link<\/button>/);
+    assert.match(done, /has been told\. You can close this tab and go back to the chat\./);
+  });
+  const moving = projectWorld();
+  moving.seed(PROJECT, KEY, publishedProject({ offeredTo: OTHER }));
+  moving.seed(PROJECT, NEW_KEY, publishedProject({ name: 'Their page', movedFrom: oldUri }), OTHER);
+  await withProjectServer(moving, async (base) => {
+    const prepared = payload(await call(base, 'project_move', { key: KEY, expectedCid: cidOf(moving, oldUri), newProjectUri: newUri }));
+    const page = await (await fetch(`${base}/confirm/${prepared.pendingId}`, { headers: { 'x-browser-did': OWNER } })).text();
+    assert.match(page, /You can’t undo this\./);
+    assert.doesNotMatch(page, /class="undo"/);
+  });
+});

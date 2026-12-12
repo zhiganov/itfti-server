@@ -103,7 +103,11 @@ and where to ask to claim it or have it removed. The theory text, uncertainty
 and support-label qualification come before the diagram. A collapsed **Exact
 record** section below the controls keeps the full audit data. The page offers
 approval, cancellation and an **Ask for changes** note of up to 1,000
-characters. Requesting changes closes the action without writing.
+characters. Requesting changes closes the action without writing. Every
+confirmation names the app that prepared it, and every result page says the
+app has been told and the tab can be closed. Confirmation and message pages
+use the sign-in stylesheet (`src/auth/sign-in-assets/sign-in.css` and
+`confirm.css`), so they follow itfti-website's DESIGN.md.
 
 Call `project_publish_wait` with the returned `pendingId`. It holds the request
 for up to 50 seconds. On `still_waiting`, call again only after that response.
@@ -145,7 +149,7 @@ A page moves to another account in three approved steps, as in the app
 
 There was no asset build pipeline. `npm ci` now runs `build:confirm-assets`
 through `postinstall`. It uses pinned esbuild to bundle the local diagram
-entry and dynamically loaded Mermaid `12.4.1` chunks under
+entry, the small Copy link script for handover start links, and dynamically loaded Mermaid `12.4.1` chunks under
 `node_modules/.itfti-project-confirm/public/`. No CDN is used, and generated
 files are not committed. The build dependencies are runtime dependencies so
 production installs that omit development packages still build the assets.
@@ -179,8 +183,8 @@ This is the default for every write, and the only path for connections that have
 
 1. The agent calls `profile_publish` or `profile_unpublish`. The server stores a pending action and returns a `confirmUrl`. The link works once and expires after 10 minutes.
 2. The person opens the link in their browser. If they are not signed in, they sign in with Bluesky. It must be the same account the change was prepared for. Otherwise the page says so and offers a way to sign in with another account.
-3. The page shows the account, the account server, the current version, the field-level changes and the full record.
-4. The person clicks Confirm. The server checks that the profile has not changed since it was prepared, writes it to the person's own account server with their session, reads it back and checks it.
+3. The page names the account and the app that prepared the change, and says when the link expires. It shows the profile as it will read and, for an edit, each changed field as plain Before and After values in the editor's words. A line above the buttons says whether the change can be undone. The account server, the current version and the full record are in a collapsed **Exact record** section.
+4. The person clicks **Publish profile** (or **Remove profile**). The server checks that the profile has not changed since it was prepared, writes it to the person's own account server with their session, reads it back and checks it.
 
 These confirmation links require the person's browser session.
 

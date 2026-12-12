@@ -148,7 +148,7 @@ export function createHandover({ api = createApi(guardFetcher()), now = () => ne
     if (action === 'project_offer') {
       return candidate.startUrl
         ? { status: 'approved', uris, publicUrl: appProjectUrl(did, candidate.projectKey), startUrl: candidate.startUrl,
-          message: 'The page is offered. We don’t notify them, so send them the start link.' }
+          message: 'The page is offered. We don’t notify them.' }
         : { status: 'approved', uris, publicUrl: appProjectUrl(did, candidate.projectKey), message: 'The offer is withdrawn.' };
     }
     const failed = [];
@@ -171,7 +171,7 @@ export function createHandover({ api = createApi(guardFetcher()), now = () => ne
     }
     const publicUrl = appProjectUrl(candidate.newOwner.did, candidate.newPage.key);
     return failed.length
-      ? { status: 'partial', uris, publicUrl, message: `The page moved. ${failed.length} of the records left behind could not be removed. Remove them with theory_unpublish or funding_unpublish.` }
+      ? { status: 'partial', uris, publicUrl, message: `The page moved. ${failed.length} of the records left behind could not be removed. Ask your agent to remove them.` }
       : { status: 'approved', uris, publicUrl, message: 'The page moved. Its address now links to the new page.' };
   }
 

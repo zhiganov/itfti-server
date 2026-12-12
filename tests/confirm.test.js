@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../src/index.js';
 import { validateRecord } from '../src/rules/profile.js';
 import { createPending, MAX_PENDING_PER_DID } from '../src/confirm/pending.js';
+import { confirmPage } from '../src/confirm/page.js';
 import { did, listen, stubLogger, fakeStore, MCP_HEADERS } from './helpers.js';
 
 const BASE = 'https://mcp.example.test';
@@ -55,6 +56,8 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
       grants.delete(ctx.clientId);
       return true;
     },
+    // The client "c" registered as Fictional Agent; "chat" registered without a name.
+    clientName: (clientId) => clientId === 'c' ? 'Fictional Agent' : '',
     getBrowserSession: (req) => {
       const d = req.get('x-browser-did');
       return d ? { did: d } : null;
@@ -374,15 +377,16 @@ test('GET confirm shows account, PDS, CID, candidate and diff, escaped, with a s
     const html = await r.text();
     assert.equal(r.status, 200);
     assert.match(r.headers.get('content-security-policy'), /form-action 'self'/);
-    assert.match(html, /<dd>@alice\.example\.test<\/dd>/);
-    assert.ok(html.includes(PDS));
-    assert.ok(html.includes('cid-1'));
+    assert.match(html, /Account: <strong>@alice\.example\.test<\/strong>/);
+    const audit = html.slice(html.indexOf('<details class="exact-record">'));
+    assert.ok(audit.includes(PDS));
+    assert.ok(audit.includes('cid-1'));
     assert.ok(!html.includes('<script>alert(1)'));
     assert.ok(html.includes('&lt;script&gt;alert(1)'));
     assert.match(html, /Old summary/);
-    assert.match(html, /<form method="POST"/);
-    assert.match(html, /value="confirm"/);
-    assert.match(html, /value="cancel"/);
+    assert.match(html, /<form class="decision" method="POST"/);
+    assert.match(html, /value="confirm">Publish profile/);
+    assert.match(html, /value="cancel" class="deny">Cancel/);
   });
 });
 
@@ -615,4 +619,119 @@ test('every confirmation page links to the source code', async () => {
     assert.ok((await noSession.text()).includes(link), 'sign-in link page');
     assert.ok((await (await post(base, id, { decision: 'cancel' })).text()).includes(link), 'result page');
   });
+});
+
+const existingFull = {
+  ...existing,
+  areas: ['repair and reuse'],
+  supportProfile: 'https://example.org/support',
+  badge: 'https://example.org/card.html',
+  reports: [{ id: 'repair-guide', title: 'What changed after the repair guide', url: 'https://example.org/reports/repair-guide', revision: 'v1.0', provenance: 'self-report', state: 'current' }],
+};
+
+test('the profile confirmation reads like the project page: h1, the app, a preview, plain changes, then the exact record', async () => {
+  const w = world({ record: existingFull });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base, { summary: 'New summary', areas: ['repair and reuse', 'open tools'] });
+    const html = await (await get(base, id, { 'x-browser-did': alice })).text();
+    const visible = html.slice(0, html.indexOf('<details class="exact-record">'));
+    assert.match(html, /<main>\n<h1>Publish your ItFtI profile<\/h1>/);
+    assert.match(html, /<title>Publish your ItFtI profile<\/title>/);
+    assert.match(html, /<link rel="stylesheet" href="\/assets\/itfti-sign-in\/sign-in\.css">/);
+    assert.doesNotMatch(html, /<style|border-radius|system-ui|#1c1917/);
+    assert.match(visible, /<p class="prepared-by">Prepared by Fictional Agent<\/p>/);
+    assert.match(visible, /<p class="expiry">This link (expires in \d+ minutes?, at|expired at) \d\d:\d\d UTC\.<\/p>/);
+    assert.match(visible, /<h2>This is how it will read<\/h2>/);
+    assert.match(visible, /<p class="profile-summary multiline">New summary<\/p>/);
+    assert.match(visible, /<li>open tools<\/li>/);
+    assert.match(visible, /<h3>Reports &amp; learning<\/h3>/);
+    assert.match(visible, /href="https:\/\/example\.org\/reports\/repair-guide"[^>]*>What changed after the repair guide<\/a>/);
+    assert.match(visible, /<h3>How people can support your work<\/h3>/);
+    assert.match(visible, /<h3>Impact-card URL<\/h3>/);
+    assert.match(visible, /<h2>What changes<\/h2>/);
+    assert.match(visible, /<h3>What are you working on\?<\/h3><div class="change-values"><div><h4>Before<\/h4><p class="multiline">Old summary<\/p><\/div><div><h4>After<\/h4><p class="multiline">New summary<\/p>/);
+    assert.match(visible, /<h3>Areas of impact<\/h3><div class="change-values">/);
+    assert.doesNotMatch(visible, /<pre>|cid-1|Account server|Current version|\d{4}-\d\d-\d\dT/);
+    assert.ok(visible.indexOf('<p class="undo">Anyone can read this once it’s published. You can change or remove it later.</p>') < visible.indexOf('value="confirm"'));
+    assert.match(visible, /value="confirm">Publish profile<\/button>/);
+    assert.match(visible, /value="cancel" class="deny">Cancel<\/button>/);
+    const audit = html.slice(html.indexOf('<details class="exact-record">'));
+    assert.match(audit, /^<details class="exact-record"><summary>Exact record<\/summary>/);
+    assert.doesNotMatch(html, /<details[^>]*\bopen\b/);
+    assert.match(audit, /<dt>Account server<\/dt><dd>https:\/\/pds\.example\.test<\/dd>/);
+    assert.match(audit, /<dt>Current version<\/dt><dd>cid-1<\/dd>/);
+    assert.match(audit, /&quot;summary&quot;: &quot;New summary&quot;/);
+  });
+});
+
+test('a profile removal shows the current profile, says what removal does, and names an unnamed app as your agent', async () => {
+  const w = world({ record: existingFull });
+  await withServer(w.app, async (base) => {
+    const r = payload(await call(base, 'profile_unpublish', { expectedCid: 'cid-1' }, 'tok-chat'));
+    const html = await (await get(base, idOf(r.confirmUrl), { 'x-browser-did': alice })).text();
+    assert.match(html, /<h1>Remove your ItFtI profile<\/h1>/);
+    assert.match(html, /Prepared by your agent/);
+    assert.match(html, /<p class="profile-summary multiline">Old summary<\/p>/);
+    assert.match(html, /<p class="undo">This deletes the record from your account, and links to it stop working\. Your agent can publish it again from a draft\.<\/p>/);
+    assert.match(html, /value="confirm">Remove profile<\/button>/);
+    assert.doesNotMatch(html, /What changes|Anyone can read this/);
+  });
+});
+
+test('a published profile links to it, and the profile pages never claim the app was told', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const html = await (await post(base, id)).text();
+    assert.match(html, /<h1>Profile published<\/h1>/);
+    assert.ok(html.includes(`<a href="https://app.itfti.org/profile/${encodeURIComponent(alice)}">See your profile</a>`));
+    // The profile flow has no wait tool: the app learns the outcome only by reading the profile.
+    assert.doesNotMatch(html, /has been told/);
+    const cancelled = await (await post(base, (await publishPending(base)).id, { decision: 'cancel' })).text();
+    assert.doesNotMatch(cancelled, /has been told|See your profile/);
+  });
+});
+
+test('profile form errors link back to the change', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const foreign = await post(base, id, { headers: { origin: 'https://evil.example' } });
+    const refused = await foreign.text();
+    assert.equal(foreign.status, 403);
+    assert.match(refused, /<h1>This didn’t come from the confirmation page<\/h1>/);
+    assert.match(refused, /This request did not come from the confirmation page\. Nothing was changed\./);
+    assert.ok(refused.includes(`<a href="/confirm/${id}">Back to the change</a>`));
+    const unknown = await post(base, id, { decision: 'maybe' });
+    assert.equal(unknown.status, 400);
+    const choose = await unknown.text();
+    assert.match(choose, /<h1>Choose an action<\/h1>/);
+    assert.ok(choose.includes(`<a href="/confirm/${id}">Back to the change</a>`));
+    assert.ok(w.pending.peek(id), 'neither error uses up the link');
+    const bad = await (await post(base, 'not-an-id', { headers: { origin: 'https://evil.example' } })).text();
+    assert.doesNotMatch(bad, /Back to the change/);
+  });
+});
+
+test('the profile page gives the expiry in minutes first, then the UTC time', () => {
+  const page = (now) => confirmPage({
+    id: 'x', action: 'unpublish', handle: 'alice.example.test', current: existing, currentCid: 'cid-1',
+    expiresAt: Date.parse('2026-12-12T13:20:00Z'), now,
+  });
+  assert.match(page(Date.parse('2026-12-12T13:10:00Z')), /This link expires in 10 minutes, at 13:20 UTC\./);
+  assert.match(page(Date.parse('2026-12-12T13:19:30Z')), /This link expires in 1 minute, at 13:20 UTC\./);
+  assert.match(page(Date.parse('2026-12-12T13:20:00Z')), /This link expired at 13:20 UTC\./);
+  assert.doesNotMatch(page(Date.parse('2026-12-12T13:10:00Z')), /2026-12-12T/);
+});
+
+test('profile results say the app isn’t told, and a removal page heads the record it removes', async () => {
+  const { messagePage, confirmPage } = await import('../src/confirm/page.js');
+  const cancelled = messagePage('Cancelled', 'Nothing was changed.', { notTold: 'Claude' });
+  assert.match(cancelled, /<p class="next-step">Claude isn’t told about this\. Go back to the chat and tell it\.<\/p>/);
+  assert.doesNotMatch(cancelled, /has been told/);
+  assert.match(messagePage('Check your profile', 'Check it.', { notTold: '', profileDid: 'did:plc:abcdefghijklmnopqrstuvwx' }), /See your profile/);
+  const removal = confirmPage({ id: 'x'.repeat(43), action: 'unpublish', handle: 'alice.example.test', current: { summary: 'Fictional summary.' }, expiresAt: new Date(Date.now() + 600000).toISOString() });
+  assert.match(removal, /<h2>Profile to remove<\/h2>/);
+  assert.match(removal, /class="preview removal"/);
+  assert.doesNotMatch(removal, /This is how it will read/);
 });

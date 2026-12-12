@@ -1,0 +1,161 @@
+/* Confirmation and message pages, on top of sign-in.css. They follow itfti-website
+   DESIGN.md: one ink on paper, square corners, flat, status by rule style, dashed for drafts. */
+
+body.confirm main,
+body.confirm footer {
+  max-width: 45rem;
+}
+
+h2 {
+  margin: 2rem 0 .75rem;
+  font: 700 1.5rem/1.1 var(--display);
+  text-wrap: balance;
+}
+
+h3 {
+  margin: 1.5rem 0 .5rem;
+  font: 700 1.25rem/1.15 var(--display);
+}
+
+h4 {
+  margin: 0 0 .5rem;
+  font-weight: 600;
+  font-size: 1rem;
+}
+
+ol { margin: 0 0 1rem; padding-inline-start: 1.375rem; }
+
+.account { margin-block-end: .25rem; }
+.prepared-by { margin-block-end: .25rem; }
+.expiry { font-size: .875rem; }
+
+dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: .375rem 1rem;
+  margin: 0 0 1rem;
+}
+dt { font-weight: 600; }
+dd { margin: 0; }
+
+code, pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .875rem;
+  background: #f0e4e2;
+}
+code { padding: .125rem .25rem; overflow-wrap: anywhere; }
+pre {
+  margin: 0 0 1rem;
+  padding: .75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+pre code { padding: 0; background: none; }
+
+.multiline { white-space: pre-wrap; }
+
+/* The preview: a dashed 2px rule while it's a draft (The Line Form Rule);
+   solid on a removal page, where it is the record as published now. */
+.preview {
+  border-block-start: 2px dashed var(--ink);
+  padding-block-start: .25rem;
+}
+.preview.removal { border-block-start-style: solid; }
+.project-name { font-size: 1.75rem; margin-block-end: .65rem; }
+.project-summary, .profile-summary { font-size: 1.125rem; }
+.project-disclosure {
+  border-block-end: 2px solid var(--ink);
+  margin-block-end: 1rem;
+}
+
+.areas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  list-style: none;
+  padding: 0;
+}
+.areas li + li { margin-block-start: 0; }
+.areas li {
+  border: 2px solid var(--ink);
+  padding: .125rem .5rem;
+}
+
+.report-context, .report-period { font-size: .875rem; margin-block-end: .25rem; }
+.report-flag { font-weight: 600; }
+.reports p { margin-block-end: .25rem; }
+
+/* Before is what is published now (solid); After is the draft (dashed). */
+.change-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.5rem;
+}
+.change-values > div { border-block-start: 2px solid var(--ink); padding-block-start: .5rem; min-width: 0; }
+.change-values > div + div { border-block-start-style: dashed; }
+.change-values p { margin-block-start: 0; }
+
+.diagram-box {
+  max-height: 32rem;
+  overflow: auto;
+  border: 2px solid var(--ink);
+  padding: .75rem;
+}
+.diagram-box svg { display: block; max-width: none; }
+
+form.decision {
+  border-block-start: 4px solid var(--ink);
+  padding-block-start: 1rem;
+  margin-block-start: 2rem;
+}
+.undo { font-weight: 600; }
+form.decision label {
+  display: block;
+  margin: 1.5rem 0 .5rem;
+  font-weight: 600;
+}
+form.decision .hint { margin-block: 0 .5rem; }
+
+textarea {
+  display: block;
+  width: 100%;
+  min-height: 6rem;
+  resize: vertical;
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  padding: .625rem .75rem;
+  background: var(--paper);
+  color: inherit;
+  caret-color: var(--ink);
+  font: inherit;
+}
+
+.exact-record {
+  border-block-start: 2px solid var(--ink);
+  margin-block-start: 2rem;
+  padding-block-start: .75rem;
+}
+.exact-record summary {
+  padding-block: .625rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.exact-record dl { margin-block-start: .75rem; }
+
+.copy-link code { display: block; padding: .5rem .75rem; }
+.copy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.copy-status:empty { display: none; }
+
+.next-step {
+  border-block-start: 2px solid var(--ink);
+  padding-block-start: .75rem;
+  margin-block-start: 1.5rem;
+}
+
+@media (max-width: 32rem) {
+  dl, .change-values { grid-template-columns: minmax(0, 1fr); }
+  dl { gap: 0; }
+  dd { margin-block-end: .5rem; }
+  .change-values { gap: 1rem; }
+  h2 { font-size: 1.375rem; }
+}

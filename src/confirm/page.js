@@ -1,69 +1,106 @@
-// HTML for the confirmation pages. Every dynamic value goes through escapeHtml.
-import { escapeHtml, SOURCE_FOOTER } from '../html.js';
+// HTML for the profile confirmation pages and the shared message pages.
+// Every dynamic value goes through escapeHtml.
+import { escapeHtml } from '../html.js';
 import { accountLabel } from '../accountNames.js';
+import { shell, expiryText, notToldLine, preparedBy, toldLine, PUBLISH_UNDO, REMOVE_UNDO } from './shell.js';
+import { fieldLabel, plainValue, reportsPreview, userLink } from './project-page.js';
 
-// No scripts, no external loads, forms may only post back to this site.
-export const CONFIRM_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+// No scripts and no external loads: the sign-in stylesheet and its fonts come from this
+// site. Forms may only post back to this site.
+export const CONFIRM_CSP = "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 export const STALE_MESSAGE = 'Your profile changed since this was prepared. Ask your agent to prepare the update again.';
 export const GONE_MESSAGE = 'This confirmation link has expired or was already used. Ask your agent to prepare the change again.';
 export const DIFFERENT_ACCOUNT_MESSAGE = 'You are signed in as a different account from the one this change was prepared for. Nothing was changed.';
 
 const json = (value) => JSON.stringify(value, null, 2);
+const profileUrl = (did) => `https://app.itfti.org/profile/${encodeURIComponent(did)}`;
 
-function shell(title, body) {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title>
-<style>body{font-family:system-ui;max-width:720px;margin:40px auto;padding:20px;color:#1c1917}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px}dt{font-weight:600}dd{margin:0;word-break:break-all}
-pre{background:#f5f5f4;padding:12px;border-radius:4px;overflow:auto;white-space:pre-wrap;word-break:break-word}
-button{background:#1c1917;color:white;border:none;padding:10px 20px;border-radius:4px;cursor:pointer;margin:4px 8px 4px 0}
-button.cancel{background:white;color:#1c1917;border:1px solid #d6d3d1}</style>
-</head>
-<body>
-${body}
-${SOURCE_FOOTER}
-</body>
-</html>`;
-}
-
-export function messagePage(title, message) {
-  return shell(title, `<h2>${escapeHtml(title)}</h2>\n<p>${escapeHtml(message)}</p>`);
+// `backTo` is a pending id: the page links back to that change. `told` is set after a
+// decision the connected app can read back: a string (the app's name, or '' when unknown).
+// `profileDid` links a published profile.
+export function messagePage(title, message, { backTo, told, notTold, profileDid } = {}) {
+  const back = backTo ? `\n<p><a href="/confirm/${escapeHtml(encodeURIComponent(backTo))}">Back to the change</a></p>` : '';
+  const profile = profileDid ? `\n<p><a href="${escapeHtml(profileUrl(profileDid))}">See your profile</a></p>` : '';
+  const next = typeof told === 'string' ? `\n<p class="next-step">${escapeHtml(toldLine(told))}</p>`
+    : typeof notTold === 'string' ? `\n<p class="next-step">${escapeHtml(notToldLine(notTold))}</p>` : '';
+  return shell(title, `<p>${escapeHtml(message)}</p>${profile}${back}${next}`);
 }
 
 // Shown when the signed-in account is not the one the change was prepared for. No write form,
 // only a way to sign in with the other account and come back to this link.
 export function differentAccountPage(id) {
   const href = escapeHtml(`/auth/login?return=/confirm/${id}`);
-  return shell('Different account', `<h2>Different account</h2>\n<p>${escapeHtml(DIFFERENT_ACCOUNT_MESSAGE)}</p>\n<p><a href="${href}">Sign in with a different account</a></p>`);
+  return shell('Different account', `<p>${escapeHtml(DIFFERENT_ACCOUNT_MESSAGE)}</p>\n<p><a href="${href}">Sign in with a different account</a></p>`);
 }
 
 export function loginLinkPage(returnPath) {
-  return shell('Sign in', `<h2>Sign in</h2>\n<p>Sign in with the account this change is for, then open the confirmation link again.</p>\n<p><a href="${escapeHtml(`/auth/login?return=${returnPath}`)}">Sign in</a></p>`);
+  return shell('Sign in', `<p>Sign in with the account this change is for, then open the confirmation link again.</p>\n<p><a href="${escapeHtml(`/auth/login?return=${returnPath}`)}">Sign in</a></p>`);
 }
 
-export function confirmPage({ id, action, handle, pds, currentCid, candidate, current, diff, expiresAt }) {
-  const heading = action === 'publish' ? 'Publish your ItFtI profile' : 'Remove your published ItFtI profile';
-  const rows = [
-    ['Account', accountLabel({ handle })],
-    ['Account server', pds || 'Not known until the profile exists'],
-    ['Current version', currentCid || 'None yet (a new profile)'],
-    ['Link expires', expiresAt],
-  ];
-  const details = `<dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join('')}</dl>`;
-  let content;
-  if (action === 'publish') {
-    const diffHtml = diff.length
-      ? diff.map((d) => `<h4>${escapeHtml(d.field)}</h4>\n<p>Before</p>\n<pre>${escapeHtml(json(d.before))}</pre>\n<p>After</p>\n<pre>${escapeHtml(json(d.after))}</pre>`).join('\n')
-      : '<p>No field changes.</p>';
-    content = `<h3>What changes</h3>\n${diffHtml}\n<h3>The full record that will be published</h3>\n<pre>${escapeHtml(json(candidate))}</pre>`;
-  } else {
-    content = `<p>This deletes your published profile record. The current record is shown below.</p>\n<pre>${escapeHtml(json(current))}</pre>`;
-  }
-  const form = `<form method="POST" action="/confirm/${escapeHtml(id)}">
-  <button type="submit" name="decision" value="confirm">Confirm</button>
-  <button type="submit" name="decision" value="cancel" class="cancel">Cancel</button>
-</form>`;
-  return shell(heading, `<h2>${escapeHtml(heading)}</h2>\n${details}\n${content}\n${form}`);
+// The app's words for each profile field, so a change reads as the editor does.
+const profileLabels = {
+  summary: 'What are you working on?',
+  areas: 'Areas of impact',
+  tags: 'Areas of impact',
+  reports: 'Reports & learning',
+  supportProfile: 'How people can support your work',
+  badge: 'Impact-card URL',
+};
+const profileLabel = (field) => Object.hasOwn(profileLabels, field) ? profileLabels[field] : fieldLabel(field);
+
+function profilePreview(record, { removal = false } = {}) {
+  if (!record) return '';
+  const areas = record.areas ?? record.tags;
+  // Dashed: a draft not yet published. Solid: the record as published now, about to go.
+  return `<section class="preview${removal ? ' removal' : ''}" aria-label="Profile preview">
+${record.summary ? `<p class="profile-summary multiline">${escapeHtml(record.summary)}</p>` : ''}
+${areas?.length ? `<h3>${escapeHtml(profileLabels.areas)}</h3><ul class="areas">${areas.map((area) => `<li>${escapeHtml(area)}</li>`).join('')}</ul>` : ''}
+${record.reports?.length ? `<h3>${escapeHtml(profileLabels.reports)}</h3>${reportsPreview(record.reports)}` : ''}
+${record.supportProfile ? `<h3>${escapeHtml(profileLabels.supportProfile)}</h3><p>${userLink(record.supportProfile, record.supportProfile)}</p>` : ''}
+${record.badge ? `<h3>${escapeHtml(profileLabels.badge)}</h3><p>${userLink(record.badge, record.badge)}</p>` : ''}
+</section>`;
+}
+
+// Reports read as the preview draws them, not as raw fields.
+const changeValue = (value, field) => field === 'reports'
+  ? (Array.isArray(value) && value.length ? reportsPreview(value) : '<p>Not set.</p>') : plainValue(value, field, profileLabel);
+
+function profileChanges(diff) {
+  // In the editor's order; other fields follow.
+  const order = Object.keys(profileLabels);
+  const rank = (field) => (order.includes(field) ? order.indexOf(field) : order.length);
+  const shown = diff.filter(({ field }) => field !== '$type').sort((a, b) => rank(a.field) - rank(b.field));
+  return `<section aria-label="Profile changes"><h2>What changes</h2>
+${shown.map(({ field, before, after }) =>
+    `<h3>${escapeHtml(profileLabel(field))}</h3><div class="change-values"><div><h4>Before</h4>${changeValue(before, field)}</div><div><h4>After</h4>${changeValue(after, field)}</div></div>`).join('\n') || '<p>No field changes.</p>'}
+</section>`;
+}
+
+function exactRecord({ pds, currentCid, record }) {
+  return `<details class="exact-record"><summary>Exact record</summary>
+<dl><dt>Account server</dt><dd>${escapeHtml(pds || 'Not known until the profile exists')}</dd><dt>Current version</dt><dd>${escapeHtml(currentCid || 'None yet (a new profile)')}</dd></dl>
+<pre>${escapeHtml(json(record) ?? 'Not set')}</pre>
+</details>`;
+}
+
+export function confirmPage({ id, action, handle, displayName, pds, currentCid, candidate, current, diff = [], expiresAt, clientName = '', now = Date.now() }) {
+  const publishing = action === 'publish';
+  const title = publishing ? 'Publish your ItFtI profile' : 'Remove your ItFtI profile';
+  const approve = publishing ? 'Publish profile' : 'Remove profile';
+  const content = publishing
+    ? `<h2>This is how it will read</h2>\n${profilePreview(candidate)}\n${current ? profileChanges(diff) : ''}`
+    : `<h2>Profile to remove</h2>\n${profilePreview(current, { removal: true })}`;
+  return shell(title, `<p class="account">Account: <strong>${escapeHtml(accountLabel({ handle, displayName }))}</strong></p>
+<p class="prepared-by">${escapeHtml(preparedBy(clientName))}</p>
+<p class="expiry">${escapeHtml(expiryText(expiresAt, now))}</p>
+${content}
+<form class="decision" method="POST" action="/confirm/${escapeHtml(encodeURIComponent(id))}">
+  <p class="undo">${escapeHtml(publishing ? PUBLISH_UNDO : REMOVE_UNDO)}</p>
+  <div class="actions">
+    <button type="submit" name="decision" value="confirm">${escapeHtml(approve)}</button>
+    <button type="submit" name="decision" value="cancel" class="deny">Cancel</button>
+  </div>
+</form>
+${exactRecord({ pds, currentCid, record: publishing ? candidate : current })}`);
 }

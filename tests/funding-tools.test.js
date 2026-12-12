@@ -118,3 +118,20 @@ test('a project draft with funding publishes the project, then each funding entr
     assert.ok(w.writes.indexOf(projectWrite) < w.writes.indexOf(writes[0]));
   });
 });
+
+test('when funding fails after the project, the browser page asks the agent instead of naming tools', async () => {
+  const w = projectWorld();
+  w.state.beforeWrite = ({ body }) => {
+    if (body.collection === FUNDING) throw new Error('fictional outage');
+  };
+  await withProjectServer(w, async (base) => {
+    const draft = { format: DRAFT.format, project: DRAFT.project, funding: [entry()] };
+    const prepared = payload(await call(base, 'project_publish', { draft }));
+    const response = await post(base, prepared.pendingId);
+    assert.equal(response.status, 502);
+    const html = await response.text();
+    assert.match(html, /The project is saved\. Some funding entries could not be confirmed\. Ask your agent to publish the missing funding\./);
+    assert.doesNotMatch(html, /funding_list|funding_publish/);
+    assert.match(html, /Fictional Agent has been told\./);
+  });
+});

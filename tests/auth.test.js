@@ -1129,6 +1129,20 @@ test('per-IP rate limits apply to registration, the authorize flow and browser l
     const login = [];
     for (let i = 0; i < 3; i++) login.push((await fetch(`${t.url}/auth/login`)).status);
     assert.deepEqual(login, [200, 200, 429]);
+    // A browser gets a page, not JSON. A caller that asks for JSON still gets JSON.
+    const page = await fetch(`${t.url}/auth/login`, { headers: { accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } });
+    assert.equal(page.status, 429);
+    assert.match(page.headers.get('content-type'), /^text\/html/);
+    assert.match(page.headers.get('content-security-policy'), /default-src 'none'/);
+    const html = await page.text();
+    assert.match(html, /<title>Too many sign-ins<\/title>/);
+    assert.match(html, /<h1>Too many sign-ins<\/h1>/);
+    assert.match(html, /Too many sign-in attempts from this network\. Wait a few minutes, then try again\./);
+    const api = await fetch(`${t.url}/auth/login`, { headers: { accept: 'application/json' } });
+    assert.equal(api.status, 429);
+    assert.deepEqual(await api.json(), { error: 'rate_limited' });
+    const registration = await register(t.url);
+    assert.deepEqual(registration.body, { error: 'rate_limited' });
   } finally {
     await t.cleanup();
   }
@@ -1787,4 +1801,22 @@ test('the MCP asks for every app collection, funding included, now that it has f
   const { SCOPE: APP_SCOPE } = await import('../src/rules/config.js');
   assert.match(SCOPE, /repo:org\.itfti\.funding/);
   assert.equal(SCOPE, APP_SCOPE);
+});
+
+test('the consent page has its own title, and clientName gives a registered app its name', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const client = (await register(t.url)).body;
+    const page = await fetch(authorizeUrl(t.url, {
+      response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 's',
+      code_challenge: pkce().challenge, code_challenge_method: 'S256',
+    }));
+    assert.match(await page.text(), /<title>Connect an app to ItFtI<\/title>/);
+    assert.equal(t.auth.clientName(client.client_id), 'Test client');
+    assert.equal(t.auth.clientName('not-a-client'), '');
+    assert.equal(t.auth.clientName(undefined), '');
+  } finally {
+    await t.cleanup();
+  }
 });

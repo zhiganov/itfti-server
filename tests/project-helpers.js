@@ -86,6 +86,8 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
     verifyMcpToken: async (token) => connections.get(token) ?? null,
     canPublishText: (ctx) => state.textPublishing && !!ctx.profileUpdateGrant,
     getBrowserSession: (req) => req.get('x-browser-did') ? { did: req.get('x-browser-did') } : null,
+    // client-b registered without a name.
+    clientName: (clientId) => clientId === 'client-a' ? 'Fictional Agent' : '',
     async restoreSession(actor) {
       return {
         sub: state.wrongSub ? OTHER : actor,
