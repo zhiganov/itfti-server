@@ -566,3 +566,47 @@ test('a chat preview of an unclaimed page says who made it, as the page will', a
     assert.equal(claimed.attribution, undefined);
   });
 });
+
+test('the confirmation names the app that prepared it, and each result says it has been told', async () => {
+  const world = projectWorld();
+  await withProjectServer(world, async (base) => {
+    const open = (id) => fetch(`${base}/confirm/${id}`, { headers: { 'x-browser-did': OWNER } }).then((r) => r.text());
+    const named = payload(await call(base, 'project_publish', { draft: DRAFT }));
+    const page = await open(named.pendingId);
+    assert.match(page, /<p class="prepared-by">Prepared by Fictional Agent<\/p>/);
+    assert.match(page, /<p class="undo">Anyone can read this once it’s published\. You can change or remove it later\.<\/p>/);
+    const cancelled = await (await post(base, named.pendingId, 'cancel')).text();
+    assert.match(cancelled, /<p class="next-step">Fictional Agent has been told\. You can close this tab and go back to the chat\.<\/p>/);
+
+    const unnamed = payload(await call(base, 'project_publish', { draft: DRAFT }, 'other-client'));
+    assert.match(await open(unnamed.pendingId), /Prepared by your agent/);
+    const requested = await (await post(base, unnamed.pendingId, 'changes_requested', 'Shorter summary, please.')).text();
+    assert.match(requested, /Your agent has been told\. You can close this tab and go back to the chat\./);
+
+    const approved = payload(await call(base, 'project_publish', { draft: DRAFT }));
+    const done = await post(base, approved.pendingId);
+    assert.equal(done.status, 200);
+    assert.match(await done.text(), /Fictional Agent has been told\./);
+  });
+});
+
+test('form errors link back to the change and refuse a foreign page by name', async () => {
+  const world = projectWorld();
+  await withProjectServer(world, async (base) => {
+    const { pendingId } = payload(await call(base, 'project_publish', { draft: DRAFT }));
+    const back = `<a href="/confirm/${pendingId}">Back to the change</a>`;
+    for (const [response, title] of [
+      [await post(base, pendingId, 'changes_requested', '  '), 'Add a note'],
+      [await post(base, pendingId, 'changes_requested', 'x'.repeat(1001)), 'Note too long'],
+      [await post(base, pendingId, 'publish'), 'Choose an action'],
+      [await post(base, pendingId, 'confirm', '', OWNER, 'https://evil.example.test'), 'This didn’t come from the confirmation page'],
+    ]) {
+      const html = await response.text();
+      assert.ok(response.status >= 400 && response.status < 500, title);
+      assert.ok(html.includes(`<h1>${title}</h1>`), title);
+      assert.ok(html.includes(back), title);
+      assert.doesNotMatch(html, /has been told/);
+    }
+    assert.equal(world.writes.length, 0);
+  });
+});

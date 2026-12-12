@@ -262,7 +262,7 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       } catch {
         return {
           status: 'partial', uris, publicUrl,
-          message: 'The project is saved. Some funding entries could not be confirmed. List them with funding_list and publish the missing ones with funding_publish.',
+          message: 'The project is saved. Some funding entries could not be confirmed. Ask your agent to publish the missing funding.',
         };
       }
     }

@@ -78,7 +78,7 @@ test('a new project leads with a readable preview and keeps the complete audit b
   }, null, 2))));
   assert.ok(!html.includes(unsafe));
   assert.ok(!html.includes('<script'));
-  assert.match(html, /<form method="POST" action="\/confirm\/a%2Fb%22c">/);
+  assert.match(html, /<form class="decision" method="POST" action="\/confirm\/a%2Fb%22c">/);
   assert.match(html, /name="decision" value="confirm">Publish project/);
   assert.match(html, /name="decision" value="cancel"/);
   assert.match(html, /<textarea id="project-note" name="note" rows="3" maxlength="1000"/);
@@ -88,14 +88,15 @@ test('a new project leads with a readable preview and keeps the complete audit b
 test('expiry is UTC and relative, unknown servers are omitted, and technical fields stay in the audit', () => {
   const html = render({}, { pds: null, currentCid: 'current-cid' });
   const visible = beforeAudit(html);
-  assert.match(visible, /This link expires at 13:20 UTC \(in 10 minutes\)\./);
+  assert.match(visible, /This link expires in 10 minutes, at 13:20 UTC\./);
   assert.doesNotMatch(visible, /2026-12-04T13:20|Account server|current-cid|project-key|theory-key|at:\/\//);
   assert.match(audit(html), /Current CID/);
   assert.match(audit(html), /current-cid/);
   assert.match(audit(html), /project-key/);
   assert.match(audit(html), /theory-key/);
   assert.match(audit(html), /2026-12-04T13:20:00.000Z/);
-  assert.match(beforeAudit(render({}, { now: Date.parse('2026-12-04T13:19:30Z') })), /in 1 minute\)/);
+  assert.match(beforeAudit(render({}, { now: Date.parse('2026-12-04T13:19:30Z') })), /This link expires in 1 minute, at 13:20 UTC\./);
+  assert.match(beforeAudit(render({}, { now: Date.parse('2026-12-04T13:21:00Z') })), /This link expired at 13:20 UTC\./);
 });
 
 test('the unclaimed preview shows the public notice before details and escapes the holder and project names', () => {
@@ -250,6 +251,7 @@ test('the project CSP permits only its self-hosted script and inline styling', (
     'default-src': ["'none'"],
     'script-src': ["'self'"],
     'style-src': ["'self'", "'unsafe-inline'"],
+    'font-src': ["'self'"],
     'connect-src': ["'none'"],
     'form-action': ["'self'"],
     'frame-ancestors': ["'none'"],
@@ -287,6 +289,93 @@ test('the asset router serves a small browser entry and local generated chunks',
       assert.equal(response.status, 404);
       await response.text();
     }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+const PUBLISH_LINE = '<p class="undo">Anyone can read this once it’s published. You can change or remove it later.</p>';
+const REMOVE_LINE = '<p class="undo">This deletes the record from your account, and links to it stop working. Your agent can publish it again from a draft.</p>';
+
+test('a confirmation names the app that prepared it, or says your agent', () => {
+  assert.match(render({}, { clientName: 'Fictional <Agent>' }), /<p class="prepared-by">Prepared by Fictional &lt;Agent&gt;<\/p>/);
+  assert.match(render({}, { clientName: '  ' }), /<p class="prepared-by">Prepared by your agent<\/p>/);
+  assert.match(render(), /Prepared by your agent/);
+  const html = render({}, { clientName: 'Fictional Agent' });
+  assert.ok(html.indexOf('Account: <strong>') < html.indexOf('Prepared by') && html.indexOf('Prepared by') < html.indexOf('This link expires'));
+});
+
+test('one undo line sits above the decision buttons, by kind of action', () => {
+  const theories = [{ key: 'theory-key', uri: 'at://did:plc:example/org.itfti.theoryOfChange/theory-key', cid: 'theory-cid', record: theory }];
+  const publish = render({ theory: null });
+  assert.ok(publish.includes(PUBLISH_LINE));
+  assert.ok(publish.indexOf(PUBLISH_LINE) < publish.indexOf('value="confirm"'));
+  assert.ok(publish.indexOf('<form class="decision"') < publish.indexOf(PUBLISH_LINE));
+  assert.ok(render({ project: null }, { action: 'theory_retry' }).includes(PUBLISH_LINE));
+  assert.ok(render({ current: project, theory: null, theories }, { action: 'project_unpublish' }).includes(REMOVE_LINE));
+  assert.ok(render({ project: null, theory: null, theories }, { action: 'theory_unpublish' }).includes(REMOVE_LINE));
+  const funding = { $type: 'org.itfti.funding', funder: { name: 'Riverside Trust' }, outcome: 'awarded', createdAt: '2026-11-02T00:00:00Z' };
+  assert.ok(render({ project, funding, current: null, diff: [] }, { action: 'funding_publish' }).includes(PUBLISH_LINE));
+  assert.ok(render({ project, current: funding }, { action: 'funding_unpublish' }).includes(REMOVE_LINE));
+  const offer = { current: { name: 'Repair library' }, offeredTo: { handle: 'other.example.test' }, startUrl: 'https://app.itfti.org/projects/edit/new?from=at%3A%2F%2Fx' };
+  const offered = render(offer, { action: 'project_offer' });
+  assert.match(offered, /<p class="undo">You can withdraw the offer until the page moves\.<\/p>/);
+  assert.equal(offered.split('class="undo"').length, 2);
+  const withdraw = render({ current: { name: 'Repair library' }, offeredTo: null, withdrawnFrom: { handle: 'other.example.test' } }, { action: 'project_offer' });
+  assert.doesNotMatch(withdraw, /class="undo"/);
+  const move = render({ current: { name: 'Repair library' }, newPage: { name: 'Their page' }, newOwner: { handle: 'other.example.test' }, leftBehind: { theories: [], funding: [] } }, { action: 'project_move' });
+  assert.match(move, /You can’t undo this\./);
+  assert.doesNotMatch(move, /class="undo"/);
+});
+
+test('one filled button per page: Cancel and Ask for changes are secondary', () => {
+  const html = render();
+  const buttons = html.match(/<button[^>]*>/g);
+  assert.equal(buttons.filter((tag) => !/class="deny"/.test(tag)).length, 1);
+  assert.match(html, /value="cancel" class="deny">Cancel/);
+  assert.match(html, /value="changes_requested" class="deny">Ask for changes/);
+  assert.match(html, /<link rel="stylesheet" href="\/assets\/itfti-sign-in\/sign-in\.css">/);
+  assert.match(html, /<link rel="stylesheet" href="\/assets\/itfti-sign-in\/confirm\.css">/);
+  assert.doesNotMatch(html, /<style|border-radius|#1c1917|system-ui/);
+});
+
+test('the handover start link has a Copy link button on the result page only', () => {
+  const startUrl = 'https://app.itfti.org/projects/edit/new?from=at%3A%2F%2Fdid%3Aplc%3Aexample%2Fx&y=1';
+  const offer = render({ current: { name: 'Repair library' }, offeredTo: { handle: 'other.example.test' }, startUrl }, { action: 'project_offer' });
+  const result = projectMessagePage({ title: 'Change confirmed', message: 'Done.', startUrl, told: '' });
+  assert.ok(offer.includes(`<code>${escapeHtml(startUrl)}</code>`));
+  assert.doesNotMatch(offer, /Copy link/);
+  for (const html of [result]) {
+    assert.ok(html.includes(`<code id="start-link">${escapeHtml(startUrl)}</code>`));
+    assert.match(html, /<button type="button" class="deny" data-copy="start-link" hidden>Copy link<\/button>/);
+    assert.match(html, /<span class="copy-status" role="status"><\/span>/);
+    assert.match(html, /<script type="module" src="\/assets\/itfti-project-confirm\/copy-link\.js"><\/script>/);
+  }
+  assert.doesNotMatch(projectMessagePage({ title: 'Change confirmed', message: 'Done.', startUrl: 'https://evil.example.test/' }), /Copy link/);
+});
+
+test('result pages say the app has been told, and form errors link back to the change', () => {
+  assert.match(projectMessagePage({ title: 'Cancelled', message: 'Nothing was changed.', told: 'Fictional <Agent>' }),
+    /<p class="next-step">Fictional &lt;Agent&gt; has been told\. You can close this tab and go back to the chat\.<\/p>/);
+  assert.match(projectMessagePage({ title: 'Cancelled', message: 'Nothing was changed.', told: '' }), /Your agent has been told\./);
+  assert.doesNotMatch(projectMessagePage({ title: 'Link not found', message: 'Gone.' }), /has been told|Back to the change/);
+  assert.match(projectMessagePage({ title: 'Add a note', message: 'Tell us.', backUrl: '/confirm/abc_DEF-1' }), /<a href="\/confirm\/abc_DEF-1">Back to the change<\/a>/);
+  for (const backUrl of ['//evil.example.test/confirm/x', 'javascript:alert(1)', '/auth/login']) {
+    assert.doesNotMatch(projectMessagePage({ title: 'Add a note', message: 'Tell us.', backUrl }), /Back to the change/);
+  }
+});
+
+test('the copy script is served from the project asset route', async () => {
+  const app = express();
+  app.use(createProjectAssetRoutes());
+  const server = await listen(app);
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/assets/itfti-project-confirm/copy-link.js`);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /javascript/);
+    const source = await response.text();
+    assert.ok(source.includes('Copied.'));
+    assert.ok(source.includes('clipboard'));
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

@@ -61,17 +61,18 @@ const HANDLE_AVATARS = 'https://cdn.bsky.app';
 const PROFILE_READER = 'https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile';
 const PAGE_CSP = "default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const HANDLE_PAGE_CSP = `frame-ancestors 'none'; default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src ${HANDLE_DIRECTORY}; img-src ${HANDLE_AVATARS}; base-uri 'none'`;
-const PAGE_HEAD = `<!DOCTYPE html>
+const pageHead = (title = 'Sign in to ItFtI') => `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#890405">
-  <title>Sign in to ItFtI</title>
+  <title>${escapeHtml(title)}</title>
   <link rel="stylesheet" href="${SIGN_IN_ASSETS}/sign-in.css">
 </head>
 <body>
 <main>`;
+const PAGE_HEAD = pageHead();
 
 const PAGE_END = `</main>
 <footer>${SOURCE_FOOTER}</footer>
@@ -89,12 +90,24 @@ export function sendPage(res, html, { csp = PAGE_CSP } = {}) {
   return res.type('html').send(html);
 }
 
-export function sendSignInRestart(res, message = 'This sign-in has expired or already ended.', status = 400) {
-  return sendPage(res.status(status), `${PAGE_HEAD}
+// `returnPath` is set only for a browser sign-in, which can start again here. An app's
+// sign-in must start again from the app.
+export function sendSignInRestart(res, message = 'This sign-in has expired or already ended.', status = 400, { returnPath } = {}) {
+  const again = typeof returnPath === 'string'
+    ? `\n<p><a href="${escapeHtml(returnPath === '/' ? '/auth/login' : `/auth/login?return=${encodeURIComponent(returnPath)}`)}">Sign in again</a></p>` : '';
+  return sendPage(res.status(status), `${pageHead('Start sign-in again')}
 <h1>Start sign-in again</h1>
 <p>${escapeHtml(message)}</p>
-<p>Return to the app or page where you started sign-in and try again.</p>
+<p>Return to the app or page where you started sign-in and try again.</p>${again}
 ${PAGE_END}`);
+}
+
+// Too many sign-ins from one address.
+export function rateLimitedPage() {
+  return `${pageHead('Too many sign-ins')}
+<h1>Too many sign-ins</h1>
+<p>Too many sign-in attempts from this network. Wait a few minutes, then try again.</p>
+${PAGE_END}`;
 }
 
 // Non-https targets show their scheme too, so a private-use scheme such as
@@ -115,7 +128,7 @@ export const accessLine = () => `Bluesky sign-in asks for access to ${listWords(
 
 function consentPage({ clientName, redirectUri, consentId }) {
   const app = escapeHtml(clientName?.trim() || 'the app');
-  return `${PAGE_HEAD}
+  return `${pageHead('Connect an app to ItFtI')}
 <h1>Connect an app to your ItFtI profile</h1>
 <p><strong>${escapeHtml(clientName?.trim() || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
 <form method="POST" action="/mcp/consent">
@@ -171,7 +184,7 @@ ${PAGE_END}`;
 // The browser page where an account stops chat approval for every connected
 // app at once, without asking the apps (itfti-server#67).
 export function chatApprovalPage({ apps, stopped = false }) {
-  const head = PAGE_HEAD.replace('<title>Sign in to ItFtI</title>', '<title>Chat approval · ItFtI</title>');
+  const head = pageHead('Chat approval · ItFtI');
   const body = stopped
     ? '<p role="status">Chat approval is off. Every change now comes to this browser for approval.</p>'
     : apps.length
@@ -211,7 +224,7 @@ ${resource ? '' : `<p>${escapeHtml(accessLine())}</p>`}
     : `<input type="hidden" name="flow_id" value="${escapeHtml(flowId)}">`}
   <div id="handle-field">
   <label for="bluesky-handle"><strong>Your Bluesky handle</strong></label>
-  <input type="text" id="bluesky-handle" name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="2048" placeholder="name.bsky.social" aria-describedby="${description}"${error ? ' aria-invalid="true"' : ''} value="${escapeHtml(handle)}" required${browser || error ? ' autofocus' : ''}>
+  <input type="text" id="bluesky-handle" name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="2048" aria-describedby="${description}"${error ? ' aria-invalid="true"' : ''} value="${escapeHtml(handle)}" required${browser || error ? ' autofocus' : ''}>
   <ul id="handle-suggestions" class="handle-suggestions" role="listbox" aria-label="Matching Bluesky accounts" hidden></ul>
   ${error ? `<p id="handle-error" class="field-error" role="alert">${escapeHtml(error)}</p>` : ''}
   <p id="bluesky-handle-example" class="hint">Such as name.bsky.social.<span id="handle-search-help" hidden> Type your name to find it, and choosing it continues to sign-in.</span> Just made your account? Type the full handle Bluesky gave you.</p>
@@ -545,10 +558,11 @@ export function createMcpOauth({
     const pending = peekPending(appState, 'atproto');
     if (!pending || !grantMatches(pending, pending.resource)) return sendSignInRestart(res);
     dropPending(appState);
-    const flowId = addPending({ ...pending, kind: 'allowed' }, pending.createdAt);
+    const { handle = '', ...flow } = pending;
+    const flowId = addPending({ ...flow, kind: 'allowed' }, pending.createdAt);
     return sendHandlePage(res.status(400), {
       flowId, allowProfileUpdates: pending.allowProfileUpdates === true, allowTextPublishing: pending.allowTextPublishing,
-      resource: pending.resource, clientName: clients.get(pending.mcpClientId)?.client_name || '',
+      resource: pending.resource, clientName: clients.get(pending.mcpClientId)?.client_name || '', handle: isString(handle) ? handle : '',
       error: 'Bluesky sign-in didn’t finish. Enter your handle to try again.',
     });
   }
@@ -766,7 +780,8 @@ export function createMcpOauth({
     try {
       const external = allowed.resource !== undefined;
       const oauthClient = await (external ? getIdentityClient() : getAtprotoClient());
-      const internalState = addPending({ ...allowed, kind: 'atproto' });
+      // The typed handle rides along, so a failed return from Bluesky can offer it again.
+      const internalState = addPending({ ...allowed, kind: 'atproto', handle: typed });
       let authUrl;
       try {
         authUrl = await oauthClient.authorize(typed, { state: internalState, scope: external ? IDENTITY_SCOPE : SCOPE });
@@ -876,5 +891,11 @@ export function createMcpOauth({
     for (const { clientId, grant } of chatApprovalApps(did)) await revokeProfileUpdates({ did, clientId, profileUpdateGrant: grant });
   }
 
-  return { router, checkMcpCallback, retryMcpCallback, completeMcpCallback, verifyMcpToken, revokeDid, signOutGeneration, canPublishProfileUpdate, canPublishText, revokeProfileUpdates, chatApprovalApps, stopChatApproval };
+  // The name a connected app registered with, for confirmation pages. '' when unknown.
+  const clientName = (clientId) => {
+    const name = clients.get(clientId)?.client_name;
+    return typeof name === 'string' ? name.trim() : '';
+  };
+
+  return { router, clientName, checkMcpCallback, retryMcpCallback, completeMcpCallback, verifyMcpToken, revokeDid, signOutGeneration, canPublishProfileUpdate, canPublishText, revokeProfileUpdates, chatApprovalApps, stopChatApproval };
 }

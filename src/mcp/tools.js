@@ -346,7 +346,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         } catch (err) {
           throw recordProblem(err);
         }
-        const { id, expiresAt } = pending.create({ did: ctx.did, action: 'publish', candidate: record, expectedCid: cid });
+        const { id, expiresAt } = pending.create({ did: ctx.did, action: 'publish', candidate: record, expectedCid: cid, binding: { clientId: ctx.clientId } });
         logger.info(`Pending publish created for ${ctx.did}`);
         return { confirmUrl: confirmUrl(id), expiresAt };
       },
@@ -371,7 +371,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
           const { id, expiresAt } = stage(ctx, 'unpublish', null, cid);
           return { profile: await profileTarget(ctx.did, current), diff: diffRecords(current.record, null), expectedCid: cid, approvalId: id, expiresAt };
         }
-        const { id, expiresAt } = pending.create({ did: ctx.did, action: 'unpublish', candidate: null, expectedCid: cid });
+        const { id, expiresAt } = pending.create({ did: ctx.did, action: 'unpublish', candidate: null, expectedCid: cid, binding: { clientId: ctx.clientId } });
         logger.info(`Pending unpublish created for ${ctx.did}`);
         return { confirmUrl: confirmUrl(id), expiresAt };
       },

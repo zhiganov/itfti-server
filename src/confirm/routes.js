@@ -9,7 +9,7 @@ import { diffRecords } from './diff.js';
 import { CONFIRM_CSP, GONE_MESSAGE, STALE_MESSAGE, confirmPage, differentAccountPage, loginLinkPage, messagePage } from './page.js';
 
 const page = (res, status, html) => sendPage(res.status(status), html, { csp: CONFIRM_CSP });
-const note = (res, status, title, message) => page(res, status, messagePage(title, message));
+const note = (res, status, title, message, extra) => page(res, status, messagePage(title, message, extra));
 
 function originOf(source) {
   try {
@@ -24,6 +24,7 @@ function originOf(source) {
 // Writes go only through the app's api.publish / api.unpublish, and are never retried.
 export function createConfirmRoutes({ auth, identity, profileIndex, pending, publicBaseUrl, logger = console, api = createApi(guardFetcher()) }) {
   const router = Router();
+  const appName = (action) => auth.clientName?.(action?.binding?.clientId) || '';
   const outcome = (did, action, result) => logger.info(`Confirm ${action} for ${did}: ${result}`);
 
   router.get('/confirm/:id', async (req, res) => {
@@ -55,23 +56,26 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
       id,
       action: action.action,
       handle: current?.handle ?? '',
+      displayName: current?.displayName,
       did: session.did,
       pds: source ? originOf(source) : null,
       currentCid: current?.cid ?? null,
       candidate: action.candidate,
       current: current?.record ?? null,
       diff: action.action === 'publish' ? diffRecords(current?.record ?? null, action.candidate) : [],
-      expiresAt: new Date(action.expiresAt).toISOString(),
+      expiresAt: action.expiresAt,
+      clientName: appName(action),
     }));
   });
 
   router.post('/confirm/:id', express.urlencoded({ extended: false, limit: '2kb' }), async (req, res) => {
     const { id } = req.params;
-    if (!isSameOrigin(req, publicBaseUrl)) return note(res, 403, 'Refused', 'This request did not come from the confirmation page. Nothing was changed.');
+    const back = { backTo: validPendingId(id) ? id : undefined };
+    if (!isSameOrigin(req, publicBaseUrl)) return note(res, 403, 'This didn’t come from the confirmation page', 'This request did not come from the confirmation page. Nothing was changed.', back);
     const session = auth.getBrowserSession(req);
     if (!session) return page(res, 401, loginLinkPage(`/confirm/${validPendingId(id) ? id : ''}`));
     const decision = req.body?.decision;
-    if (decision !== 'confirm' && decision !== 'cancel') return note(res, 400, 'Refused', 'Choose Confirm or Cancel. Nothing was changed.');
+    if (decision !== 'confirm' && decision !== 'cancel') return note(res, 400, 'Choose an action', 'Choose Publish profile, Remove profile or Cancel. Nothing was changed.', back);
     const waiting = pending.peek(id);
     if (!waiting) return note(res, 404, 'Link not found', GONE_MESSAGE);
     if (waiting.did !== session.did) return page(res, 403, differentAccountPage(id));
@@ -82,7 +86,7 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
     const { did } = action;
     if (decision === 'cancel') {
       outcome(did, action.action, 'cancelled');
-      return note(res, 200, 'Cancelled', 'Nothing was changed.');
+      return note(res, 200, 'Cancelled', 'Nothing was changed.', { notTold: appName(action) });
     }
 
     let current;
@@ -117,7 +121,7 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
       }
       if (err instanceof ProfileError && err.mustReload) {
         outcome(did, action.action, 'write failed or uncertain');
-        return note(res, 502, 'Check your profile before trying again', `${err.message} Check your profile before trying again.`);
+        return note(res, 502, 'Check your profile before trying again', `${err.message} Check your profile before trying again.`, { profileDid: did, notTold: appName(action) });
       }
       outcome(did, action.action, 'refused before writing');
       return note(res, 400, 'Nothing was changed', err instanceof Error ? err.message : 'The change was refused.');
@@ -128,7 +132,7 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
       readBack = await identity.readProfile(did);
     } catch {
       outcome(did, action.action, 'written, read-back failed');
-      return note(res, 502, 'Check your profile', 'The change was sent, but your profile could not be read back to confirm it. Check your profile before trying again.');
+      return note(res, 502, 'Check your profile', 'The change was sent, but your profile could not be read back to confirm it. Check your profile before trying again.', { profileDid: did, notTold: appName(action) });
     }
     if (readBack) profileIndex.upsert({ did, handle: readBack.handle, record: readBack.record, cid: readBack.cid });
     else profileIndex.remove(did);
@@ -136,17 +140,17 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
     if (action.action === 'publish') {
       if (readBack && recordsEqual(readBack.record, action.candidate)) {
         outcome(did, 'publish', 'confirmed');
-        return note(res, 200, 'Profile published', 'Your profile is published and was read back from your account to confirm it.');
+        return note(res, 200, 'Profile published', 'Your profile is published and was read back from your account to confirm it.', { profileDid: did, notTold: appName(action) });
       }
       outcome(did, 'publish', 'read-back does not match');
-      return note(res, 502, 'Check your profile', 'The saved profile does not match what was prepared. Check your profile before trying again.');
+      return note(res, 502, 'Check your profile', 'The saved profile does not match what was prepared. Check your profile before trying again.', { profileDid: did, notTold: appName(action) });
     }
     if (!readBack) {
       outcome(did, 'unpublish', 'confirmed');
-      return note(res, 200, 'Profile removed', 'Your published profile was removed, and your account no longer has it.');
+      return note(res, 200, 'Profile removed', 'Your published profile was removed, and your account no longer has it.', { notTold: appName(action) });
     }
     outcome(did, 'unpublish', 'record still present');
-    return note(res, 502, 'Check your profile', 'The profile still appears in your account after removal. Check your profile before trying again.');
+    return note(res, 502, 'Check your profile', 'The profile still appears in your account after removal. Check your profile before trying again.', { profileDid: did, notTold: appName(action) });
   });
 
   return router;

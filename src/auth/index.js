@@ -10,7 +10,7 @@ import { SERVER_SCOPE as SCOPE } from './scope.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { BudgetedOAuthClient, oauthSessionLock } from './budgetedOAuthClient.js';
 import { createExternalTokens, IDENTITY_SCOPE } from './externalTokens.js';
-import { chatApprovalPage, createMcpOauth, sendHandlePage, sendPage, sendSignInRestart } from './mcpOauth.js';
+import { chatApprovalPage, createMcpOauth, rateLimitedPage, sendHandlePage, sendPage, sendSignInRestart } from './mcpOauth.js';
 import { isSameOrigin } from './sameOrigin.js';
 import { cleanHandle } from '../html.js';
 
@@ -297,18 +297,23 @@ export async function createAuth({
     });
   }
 
-  const limit = (max) =>
+  const rateLimitedJson = (req, res) => res.status(429).json({ error: 'rate_limited' });
+  // Browser sign-in gets a page. A caller that asks for JSON still gets JSON.
+  const rateLimitedBrowser = (req, res) => req.method === 'GET' && req.accepts(['html', 'json']) === 'html'
+    ? sendPage(res.status(429), rateLimitedPage())
+    : rateLimitedJson(req, res);
+  const limit = (max, handler = rateLimitedJson) =>
     rateLimit({
       windowMs: HOUR_MS,
       limit: max,
       standardHeaders: 'draft-7',
       legacyHeaders: false,
-      handler: (req, res) => res.status(429).json({ error: 'rate_limited' }),
+      handler,
     });
   const limiters = {
     register: limit(rateLimits.register ?? 30),
     flow: limit(rateLimits.flow ?? 120),
-    login: limit(rateLimits.login ?? 30),
+    login: limit(rateLimits.login ?? 30, rateLimitedBrowser),
   };
 
   const mcp = createMcpOauth({
@@ -425,7 +430,7 @@ export async function createAuth({
       logger.warn(`Sign-in callback failed (${err.name || 'error'})`);
       return mcpCheck
         ? mcp.retryMcpCallback(res, appState)
-        : sendSignInRestart(res, 'Bluesky sign-in didn’t finish.');
+        : sendSignInRestart(res, 'Bluesky sign-in didn’t finish.', 400, { returnPath: decodeBrowserState(appState)?.returnPath });
     }
     try {
       const did = result.session.did || result.session.sub;
@@ -453,11 +458,11 @@ export async function createAuth({
           await discardProfileGrant(callback);
           if (!browser) return sendSignInRestart(res);
           logger.warn('Sign-in callback refused: it was not started in this browser');
-          return sendSignInRestart(res, 'This sign-in didn’t start in this browser.');
+          return sendSignInRestart(res, 'This sign-in didn’t start in this browser.', 400, { returnPath: browser.returnPath });
         }
         if (!await acceptProfileGrant(callback)) {
           await discardProfileGrant(callback);
-          return sendSignInRestart(res, 'Couldn’t save your Bluesky sign-in.', 503);
+          return sendSignInRestart(res, 'Couldn’t save your Bluesky sign-in.', 503, { returnPath: browser.returnPath });
         }
         res.cookie(SESSION_COOKIE, createBrowserSession(did), {
           httpOnly: true,
@@ -520,6 +525,8 @@ export async function createAuth({
     canPublishText: mcp.canPublishText,
     revokeProfileUpdates: mcp.revokeProfileUpdates,
     getBrowserSession,
+    // The registered name of an MCP client, for confirmation pages: (clientId) -> name | ''.
+    clientName: mcp.clientName,
     // Completes an MCP authorization once ATProto sign-in has finished: (state, did) -> redirect URL | null.
     tryMcpCallback: (state, did) => mcp.completeMcpCallback(state, did)?.redirect ?? null,
   };
