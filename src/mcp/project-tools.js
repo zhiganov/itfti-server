@@ -161,7 +161,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
   };
   const fundingEntry = {
     type: 'object',
-    description: 'One funding entry, as in the org.itfti.funding record: funder {name, website (https), orgId?}, outcome (awarded, pending, rejected or withdrawn), and optional programme, year, kind (grant, in-kind, prize, contract), amount {value, currency}, evidence (https). An unclaimed project needs evidence.',
+    description: 'One funding entry, as in the org.itfti.funding record: funder {name, website (https), orgId?}, outcome (awarded, pending, rejected or withdrawn), and optional programme, year, kind (grant, in-kind, prize, contract), amount {value, currency}, evidence (an https link, or the at:// address of a public record by DID). An unclaimed project needs evidence.',
   };
   const safe = (handler) => async (args, ctx) => {
     try { return await handler(args, ctx); }

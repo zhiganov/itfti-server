@@ -1,7 +1,7 @@
 import express, { Router } from 'express';
 import { escapeHtml, SOURCE_FOOTER } from '../html.js';
 import { tocToMermaid, tocToText } from '../rules/toc-mermaid.mjs';
-import { httpsUrl, provenanceLabel, stateLabel, flaggedState } from '../rules/profile.js';
+import { httpsUrl, recordWebUrl, provenanceLabel, stateLabel, flaggedState } from '../rules/profile.js';
 import { PROJECT_ASSET_ROOT, PROJECT_ASSET_URL } from './assets/paths.js';
 import { fundingText } from '../funding.js';
 import { partDetails, partText, STATUSES } from '../contributions.js';
@@ -132,7 +132,9 @@ function theoryDiagram(theory) {
 
 function userLink(url, label) {
   try {
-    return `<a href="${escapeHtml(httpsUrl(url))}" target="_blank" rel="nofollow noopener noreferrer ugc">${escapeHtml(label)}</a>`;
+    const href = typeof url === 'string' && url.startsWith('at://') ? recordWebUrl(url) : httpsUrl(url);
+    if (!href) throw new Error('Not a link.');
+    return `<a href="${escapeHtml(href)}" target="_blank" rel="nofollow noopener noreferrer ugc">${escapeHtml(label)}</a>`;
   } catch {
     return `<span>${escapeHtml(label)}</span>`;
   }

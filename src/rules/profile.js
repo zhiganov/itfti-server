@@ -35,6 +35,37 @@ export function httpsUrl(value, label = 'Link') {
   return url.href;
 }
 
+// Evidence can also be a public ATProto record, addressed through its
+// author's DID so a handle change doesn't break it: at://did/collection/rkey.
+const AT_RECORD = /^at:\/\/(did:[a-z]+:[a-zA-Z0-9._:%-]+)\/([a-zA-Z][a-zA-Z0-9-]*(?:\.[a-zA-Z0-9-]+){2,})\/([a-zA-Z0-9.~_:-]{1,512})$/;
+
+export function atRecord(value) {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  const match = AT_RECORD.exec(value);
+  if (!match || !validDid(match[1]) || ['.', '..'].includes(match[3])) return null;
+  return { did: match[1], collection: match[2], rkey: match[3] };
+}
+
+// A web link or the at:// address of a public record.
+export function evidenceUrl(value, label = 'Link') {
+  if (typeof value === 'string' && value.startsWith('at://')) {
+    if (!atRecord(value)) throw new Error('We couldn’t find that record. Check the link and try again.');
+    return value;
+  }
+  return httpsUrl(value, label);
+}
+
+// Where a reader can open a record in a browser: its own site for the
+// types ItFtI knows, otherwise a public record viewer.
+export function recordWebUrl(value) {
+  const record = atRecord(value);
+  if (!record) return null;
+  const { did, collection, rkey } = record;
+  if (collection === 'app.bsky.feed.post') return `https://bsky.app/profile/${did}/post/${encodeURIComponent(rkey)}`;
+  if (collection === 'community.lexicon.calendar.event') return `https://smokesignal.events/${did}/${encodeURIComponent(rkey)}`;
+  return `https://pdsls.dev/at://${did}/${collection}/${encodeURIComponent(rkey)}`;
+}
+
 export function validDid(value) {
   if (typeof value !== 'string' || value.length > 2048) return false;
   if (/^did:plc:[a-z2-7]{24}$/.test(value)) return true;
