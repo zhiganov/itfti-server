@@ -1,8 +1,9 @@
 import { ToolError, textApprovalId } from './tools.js';
 import { createPending } from '../confirm/pending.js';
-import { hasFundingScope, hasProjectScope } from '../rules/api.js';
+import { hasContributionScope, hasFundingScope, hasProjectScope } from '../rules/api.js';
 import { FUNDING_ACTIONS, fundingText } from '../funding.js';
 import { HANDOVER_ACTIONS } from '../handover.js';
+import { CONTRIBUTION_ACTIONS, KINDS, STATUSES, partText } from '../contributions.js';
 
 const pendingId = { type: 'string', minLength: 43, maxLength: 43, description: 'The pendingId returned by a project or theory confirmation tool.' };
 const expectedCid = { type: 'string', minLength: 1, maxLength: 200, description: 'The current record CID.' };
@@ -13,7 +14,7 @@ const tool = (name, description, properties, required, handler, readOnlyHint = f
   annotations: { readOnlyHint }, requiresAuth: true, handler,
 });
 
-export function buildProjectTools({ auth, projects, funding, handover, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
+export function buildProjectTools({ auth, projects, funding, handover, contributions, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
   const reviewed = createPending();
   const canPublishText = (ctx) => auth.canPublishText?.(ctx);
   const prepare = async (ctx, action, prepared) => {
@@ -125,6 +126,39 @@ export function buildProjectTools({ auth, projects, funding, handover, pending, 
     const { id, expiresAt } = pending.create({ did: ctx.did, action, ...prepared, binding: { clientId: ctx.clientId } });
     return { ...preview, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt };
   };
+  // A part is text only, so it can be approved in chat with the publishing
+  // grant, or in the browser. The preview uses the app's words for it.
+  const prepareContribution = async (ctx, action, prepared) => {
+    if (!ctx.clientId) throw new Error('Sign in through this connection again.');
+    const account = await projects.account(ctx.did);
+    const { candidate } = prepared;
+    const shown = candidate.contribution ?? candidate.current;
+    const preview = {
+      account,
+      project: { uri: candidate.projectUri, name: candidate.project.name, namesYou: candidate.named },
+      part: candidate.contribution,
+      before: candidate.current,
+      diff: candidate.diff,
+      publicText: partText(shown, { named: candidate.named, projectName: candidate.project.name }),
+      deletions: action === 'contribution_unpublish'
+        ? [{ uri: `at://${ctx.did}/org.itfti.contribution/${candidate.contributionKey}`, cid: prepared.expectedCid, title: candidate.current.role }] : [],
+    };
+    preview.notice = preview.publicText.shownWhere;
+    if (canPublishText(ctx)) {
+      if (action === 'contribution_publish' && !preview.diff.length) return { ...preview, unchanged: true };
+      const { id, expiresAt } = reviewed.create({
+        did: ctx.did, action: 'reviewed-project', candidate: structuredClone({ action, ...prepared }),
+        binding: { clientId: ctx.clientId, grant: ctx.profileUpdateGrant },
+      });
+      return { ...preview, approvalId: id, expiresAt };
+    }
+    const { id, expiresAt } = pending.create({ did: ctx.did, action, ...prepared, binding: { clientId: ctx.clientId } });
+    return { ...preview, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt };
+  };
+  const part = {
+    type: 'object',
+    description: `Your part, as in the org.itfti.contribution record: role (what you did, one line up to 120 characters, such as "one editing pass on the meeting guide"), kind (${KINDS.join(', ')}), status (${Object.entries(STATUSES).map(([value, label]) => `${value}: ${label}`).join('; ')}), and optional summary (more detail, up to 500 characters), periodStart and periodEnd (months such as 2025-03). Describe the work, not its impact. A change replaces these fields and keeps the rest of the record.`,
+  };
   const fundingEntry = {
     type: 'object',
     description: 'One funding entry, as in the org.itfti.funding record: funder {name, website (https), orgId?}, outcome (awarded, pending, rejected or withdrawn), and optional programme, year, kind (grant, in-kind, prize, contract), amount {value, currency}, evidence (https). An unclaimed project needs evidence.',
@@ -160,6 +194,19 @@ export function buildProjectTools({ auth, projects, funding, handover, pending, 
       key, expectedCid,
     }, ['key', 'expectedCid'], safe(async ({ key: entryKey, expectedCid: cid }, ctx) =>
       prepareFunding(ctx, 'funding_unpublish', await funding.prepareRemoval(ctx.did, entryKey, cid)))),
+    tool('contribution_list', 'List the parts you published in projects (your org.itfti.contribution records), optionally for one project page. Returns keys, current CIDs and records.', {
+      projectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'Optional at:// URI of a project page.' },
+    }, [], safe(({ projectUri }, ctx) => contributions.list(ctx.did, projectUri)), true),
+    tool('contribution_publish', `Prepare your part in a project: what you did, saved as a public record in your own account and pointing at the project page. It shows as confirmed only when the project names you as a contributor; otherwise it shows under Other contributions on your profile. One part per project: pass key and expectedCid to change it. ${approvalRule}`, {
+      projectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the project page, in any account.' },
+      part,
+      key: { ...key, description: 'To change your part: its record key.' },
+      expectedCid: { ...expectedCid, description: 'To change your part: its current CID from contribution_list.' },
+    }, ['projectUri', 'part'], safe(async (args, ctx) => prepareContribution(ctx, 'contribution_publish', await contributions.preparePublish(ctx.did, args)))),
+    tool('contribution_unpublish', `Prepare removal of your part in a project. ${approvalRule}`, {
+      key, expectedCid,
+    }, ['key', 'expectedCid'], safe(async ({ key: partKey, expectedCid: cid }, ctx) =>
+      prepareContribution(ctx, 'contribution_unpublish', await contributions.prepareRemoval(ctx.did, partKey, cid)))),
     tool('project_offer', `Prepare to offer a project page in your account to another account, such as the project’s own, or withdraw the offer with account null. The other account then starts its own page from it with project_publish (a draft whose project has movedFrom), and you mark this page moved with project_move. Nobody is notified: give the person the startUrl. ${approvalRule}`, {
       key, expectedCid,
       account: { type: ['string', 'null'], maxLength: 300, description: 'The Bluesky handle or DID to offer the page to, or null to withdraw the offer.' },
@@ -169,7 +216,7 @@ export function buildProjectTools({ auth, projects, funding, handover, pending, 
       newProjectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the new page, in the account the page was offered to. Its movedFrom must be this page.' },
       removeLeftBehind: { type: 'boolean', description: 'Also remove this page’s theory versions and funding entries from your account. Reconstructions the new page keeps are never removed. Default false.' },
     }, ['key', 'expectedCid', 'newProjectUri'], safe(async (args, ctx) => prepareHandover(ctx, 'project_move', await handover.prepareMove(ctx.did, args)))),
-    tool('project_confirm', 'Apply the exact reviewed text-only project or funding publication, edit or removal. Call only after the person has seen the signed-in account and exact preview and explicitly approved the change in chat.', {
+    tool('project_confirm', 'Apply the exact reviewed text-only project, funding or contribution publication, edit or removal. Call only after the person has seen the signed-in account and exact preview and explicitly approved the change in chat.', {
       approvalId: textApprovalId,
     }, ['approvalId'], safe(async ({ approvalId }, ctx) => {
       const canWrite = () => canPublishText(ctx);
@@ -181,6 +228,15 @@ export function buildProjectTools({ auth, projects, funding, handover, pending, 
       reviewed.take(approvalId);
       const session = await Promise.resolve().then(() => auth.restoreSession(ctx.did)).catch(() => null);
       const { action, candidate, expectedCid } = draft.candidate;
+      if (CONTRIBUTION_ACTIONS.has(action)) {
+        if (session?.sub !== ctx.did || !await hasContributionScope(session)) {
+          throw new Error('Confirming your part needs a new approval. Sign in again, then prepare and review it.');
+        }
+        if (!canWrite()) throw new Error('This text approval is no longer available.');
+        return action === 'contribution_publish'
+          ? contributions.publish(session, action, candidate, expectedCid, { canWrite })
+          : contributions.remove(session, action, candidate, expectedCid, { canWrite });
+      }
       const needsFunding = FUNDING_ACTIONS.has(action) || candidate.fundingEntries?.length > 0 || candidate.leftBehind?.funding?.length > 0;
       if (session?.sub !== ctx.did || !await hasProjectScope(session) || (needsFunding && !await hasFundingScope(session))) {
         throw new Error(needsFunding

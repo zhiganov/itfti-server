@@ -4,7 +4,7 @@ import { isValidNsid, isValidTid } from '@atproto/syntax';
 import { APPVIEW, COLLECTION, RECORD_KEY } from './config.js';
 import { httpsUrl, normaliseArea, validDid, recordUri, validateRecord } from './profile.js';
 import { boundedFetch } from './transport.js';
-import { allowsTheoryView, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
+import { allowsTheoryView, CONTRIBUTION, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
   constructor(message, { mustReload = false } = {}) {
@@ -29,6 +29,7 @@ export class ProjectPermissionError extends ProjectWriteError {
 }
 
 const fundingPermission = () => new ProjectPermissionError('Funding needs a new approval. Sign in again to add or change funding.');
+const contributionPermission = () => new ProjectPermissionError('Confirming your part needs a new approval. Sign in again to publish it.');
 
 const repoActions = ['create', 'update', 'delete'];
 const validCid = (cid) => typeof cid === 'string' && validateCidString(cid);
@@ -45,6 +46,11 @@ export function hasProjectScope(session) {
 // Funding is a separate approval, so earlier sign-ins keep working for projects.
 export function hasFundingScope(session) {
   return hasRepoScope(session, [FUNDING]);
+}
+
+// Your own contributions are a separate approval too.
+export function hasContributionScope(session) {
+  return hasRepoScope(session, [CONTRIBUTION]);
 }
 
 async function hasRepoScope(session, wanted) {
@@ -147,14 +153,16 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
   // callers check a page again before acting on it.
   async function projectsWhere(filters) {
     const query = new URLSearchParams({ limit: '100' });
-    for (const name of ['offeredTo', 'movedFrom', 'contributor']) if (filters[name]) query.set(name, filters[name]);
+    for (const name of ['offeredTo', 'movedFrom', 'contributor', 'readingsBy']) if (filters[name]) query.set(name, filters[name]);
     const { response, data } = await read(`${PROFILE_INDEX}/api/projects?${query}`);
     if (!response.ok || !Array.isArray(data?.projects)) throw new Error('The project index is unavailable.');
     // Check each record matches, in case the index doesn't know a filter.
     return data.projects.filter(({ record }) => record
       && (!filters.offeredTo || record.offeredTo === filters.offeredTo)
       && (!filters.movedFrom || record.movedFrom === filters.movedFrom)
-      && (!filters.contributor || (Array.isArray(record.contributors) && record.contributors.includes(filters.contributor))));
+      && (!filters.contributor || (Array.isArray(record.contributors) && record.contributors.includes(filters.contributor)))
+      && (!filters.readingsBy || (Array.isArray(record.readings)
+        && record.readings.some((ref) => typeof ref?.uri === 'string' && ref.uri.startsWith(`at://${filters.readingsBy}/${THEORY}/`)))));
   }
 
   async function fundingByFunder(host, cursor = null) {
@@ -178,13 +186,13 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     const value = input.trim().replace(/^@/, '');
     if (validDid(value)) return value;
     if (value.length > 253 || !/^(?=.{3,}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/i.test(value)) {
-      throw new Error('Enter a Bluesky handle, such as name.bsky.social, or an ATProto DID.');
+      throw new Error('Enter a full handle, such as name.bsky.social.');
     }
     const { response, data } = await read(`${APPVIEW}/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(value)}`);
-    if (!response.ok || !validDid(data.did)) throw new Error('That handle could not be resolved. Check its spelling.');
+    if (!response.ok || !validDid(data.did)) throw new Error('No account has that handle. Check its spelling.');
     // Authenticate the reverse direction too: a handle must be listed by its DID.
     const doc = await didDocument(data.did);
-    if (!(doc.alsoKnownAs || []).includes(`at://${value.toLowerCase()}`)) throw new Error('The handle and DID do not agree.');
+    if (!(doc.alsoKnownAs || []).includes(`at://${value.toLowerCase()}`)) throw new Error('That handle doesn’t point back to its account, so it can’t be trusted. Check it with its owner.');
     return data.did;
   }
 
@@ -232,11 +240,21 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     return { record: validateRecord(data.value), cid: data.cid, source };
   }
 
+  // Suggestions for finding an account by name or handle. The caller still
+  // resolves and verifies the chosen handle.
+  async function searchAccounts(query, signal) {
+    const url = `${APPVIEW}/xrpc/app.bsky.actor.searchActorsTypeahead?${new URLSearchParams({ q: query, limit: '8' })}`;
+    const response = await fetcher(url, { cache: 'no-store', credentials: 'omit', signal });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(data?.actors)) throw new Error('Account suggestions are unavailable.');
+    return data.actors;
+  }
+
   async function readIdentity(did) {
     const { response, data } = await read(`${APPVIEW}/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(did)}`);
     if (!response.ok || data.did !== did) throw new Error('Bluesky details are unavailable. The impact record can still be read.');
     return {
-      did, handle: typeof data.handle === 'string' ? data.handle : did,
+      did, handle: typeof data.handle === 'string' ? data.handle : '',
       displayName: typeof data.displayName === 'string' ? data.displayName : '',
       description: typeof data.description === 'string' ? data.description : '',
       avatar: typeof data.avatar === 'string' && data.avatar.startsWith('https:') ? httpsUrl(data.avatar, 'Avatar') : null,
@@ -360,9 +378,11 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
       }
     }
     const body = JSON.stringify({ repo, collection, rkey, ...fields });
-    if (collection === FUNDING ? !await hasFundingScope(session) : !await hasProjectScope(session)) {
-      throw collection === FUNDING ? fundingPermission() : new ProjectPermissionError();
-    }
+    const permitted = collection === FUNDING ? hasFundingScope(session)
+      : collection === CONTRIBUTION ? hasContributionScope(session) : hasProjectScope(session);
+    const permissionError = () => (collection === FUNDING ? fundingPermission()
+      : collection === CONTRIBUTION ? contributionPermission() : new ProjectPermissionError());
+    if (!await permitted) throw permissionError();
 
     const uncertain = () => new ProjectWriteError('The account server did not confirm the change. Reload the record before trying again.',
       { code: 'WriteUncertain', mustReload: true, uncertain: true });
@@ -381,7 +401,7 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
           { code: 'InvalidSwap', mustReload: true });
       }
       if (response.status === 403 && /\berror="insufficient_scope"/.test(response.headers.get('www-authenticate') || '')) {
-        throw collection === FUNDING ? fundingPermission() : new ProjectPermissionError();
+        throw permissionError();
       }
       throw new ProjectWriteError('The account server refused the change.');
     }
@@ -394,7 +414,7 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
   }
 
   return {
-    resolveDid, readRecord, readIdentity, publish, unpublish,
+    resolveDid, readRecord, readIdentity, searchAccounts, publish, unpublish,
     listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),
     readTheory: (did, key) => readProjectRecord(did, THEORY, key),
@@ -410,5 +430,9 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     createFunding: (session, record, key) => writeProject(session, 'createRecord', FUNDING, key, { record }),
     updateFunding: (session, key, record, cid) => writeProject(session, 'putRecord', FUNDING, key, { record, swapRecord: cid }),
     deleteFunding: (session, key, cid) => writeProject(session, 'deleteRecord', FUNDING, key, { swapRecord: cid }),
+    listContributions: (did) => listProjectRecords(did, CONTRIBUTION),
+    createContribution: (session, record, key) => writeProject(session, 'createRecord', CONTRIBUTION, key, { record }),
+    updateContribution: (session, key, record, cid) => writeProject(session, 'putRecord', CONTRIBUTION, key, { record, swapRecord: cid }),
+    deleteContribution: (session, key, cid) => writeProject(session, 'deleteRecord', CONTRIBUTION, key, { swapRecord: cid }),
   };
 }

@@ -38,7 +38,8 @@
         },
         "uri": {
           "type": "string",
-          "format": "uri"
+          "format": "uri",
+          "description": "For a public project page, the org.itfti.project record's at:// address. Matched by URI, so editing the project doesn't break the link."
         }
       }
     },

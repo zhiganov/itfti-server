@@ -4,6 +4,7 @@ import { tocToMermaid, tocToText } from '../rules/toc-mermaid.mjs';
 import { httpsUrl, provenanceLabel, stateLabel, flaggedState } from '../rules/profile.js';
 import { PROJECT_ASSET_ROOT, PROJECT_ASSET_URL } from './assets/paths.js';
 import { fundingText } from '../funding.js';
+import { partDetails, partText, STATUSES } from '../contributions.js';
 import { accountLabel, accountName } from '../accountNames.js';
 
 export const PROJECT_CONFIRM_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -23,6 +24,8 @@ const actions = {
   funding_unpublish: ['Remove a funding entry', 'Remove funding entry'],
   project_offer: ['Offer your project page to another account', 'Offer this page'],
   project_move: ['Mark your project page moved', 'Mark this page moved'],
+  contribution_publish: ['Your part', 'Publish your part'],
+  contribution_unpublish: ['Your part', 'Remove your part'],
 };
 
 const who = (account) => account ? accountLabel(account) : 'another account';
@@ -223,6 +226,33 @@ ${diff.map(({ field, before, after }) =>
   return `${forProject}<h2>This is how it will read on the project page</h2>${fundingList([funding], holder, projectName)}\n${changes}`;
 }
 
+// A part as the profile and project page will show it, with the app's words.
+const partLabels = { role: 'What you did', kind: 'Kind of work', status: 'Status', summary: 'More detail', periodStart: 'From', periodEnd: 'Until' };
+function partValue(value, field) {
+  if (value == null || value === '') return '<p>Not set.</p>';
+  if (field === 'kind' && typeof value === 'string') return `<p>${escapeHtml(value[0].toUpperCase() + value.slice(1))}</p>`;
+  if (field === 'status') return `<p>${escapeHtml(STATUSES[value] || value)}</p>`;
+  if (field === 'periodStart' || field === 'periodEnd') return `<p>${escapeHtml(partDetails({ [field]: value }).replace(/^(From|Until) /, '') || value)}</p>`;
+  return plainValue(value, field);
+}
+
+function partPreview(action, candidate) {
+  const { project, named, contribution, current, diff } = candidate;
+  const shown = contribution ?? current;
+  const text = partText(shown, { named, projectName: project.name });
+  const part = `<ul class="part"><li>${named
+    ? `<p><strong>${escapeHtml(project.name)}</strong></p><p class="confirmed">${escapeHtml(text.line)}</p>`
+    : `<p><strong>${escapeHtml(project.name)}</strong></p><p>${escapeHtml(text.line)}</p>`}
+${text.details ? `<p class="hint">${escapeHtml(text.details)}</p>` : ''}
+${text.source ? `<p>${escapeHtml(text.source)}</p>` : ''}</li></ul>`;
+  if (action === 'contribution_unpublish') return `<p>${escapeHtml(`Remove your part in ${project.name}?`)}</p>\n${part}`;
+  const changes = current ? `<section aria-label="Changes to your part"><h2>What changes</h2>
+${diff.filter(({ field }) => Object.hasOwn(partLabels, field)).map(({ field, before, after }) =>
+    `<h3>${escapeHtml(partLabels[field])}</h3><div class="change-values"><div><h4>Before</h4>${partValue(before, field)}</div><div><h4>After</h4>${partValue(after, field)}</div></div>`).join('\n') || '<p>No changes.</p>'}
+</section>` : '';
+  return `<p>${escapeHtml(text.shownWhere)}</p>\n<h2>This is how it will read</h2>\n${part}\n${changes}`;
+}
+
 function publicationPreview(candidate, holder) {
   const { project, current, theory, diff } = candidate;
   const changes = current && project ? `<section aria-label="Project changes"><h2>What changes</h2>
@@ -274,6 +304,7 @@ ${details([
     ['Project record URI', candidate.projectUri],
     ...(candidate.theoryKey ? [['Theory key', candidate.theoryKey]] : []),
     ...(candidate.fundingKey ? [['Funding key', candidate.fundingKey]] : []),
+    ...(candidate.contributionKey ? [['Contribution key', candidate.contributionKey]] : []),
     ['Current CID', currentCid || 'None yet'],
   ])}
 ${record({ action, currentCid, expiresAt, candidate })}
@@ -285,6 +316,8 @@ export function projectConfirmPage({ id, action, handle, displayName, pds, curre
   const holder = project?.unclaimed === true ? { name: accountName({ handle, displayName }) } : null;
   let [title, approve] = actions[action];
   if (action === 'funding_publish' && candidate.current) [title, approve] = ['Publish changes to a funding entry', 'Publish changes'];
+  if (action === 'contribution_publish' || action === 'contribution_unpublish') title = `Your part in ${candidate.project.name}`;
+  if (action === 'contribution_publish' && candidate.current) approve = 'Save changes';
   if (action === 'project_offer' && !candidate.offeredTo) [title, approve] = ['Withdraw the offer of your project page', 'Withdraw the offer'];
   if (action === 'project_publish') {
     if (!candidate.project) [title, approve] = actions.theory_retry;
@@ -299,6 +332,7 @@ export function projectConfirmPage({ id, action, handle, displayName, pds, curre
 ${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
   const preview = action === 'project_offer' || action === 'project_move' ? handoverPreview(action, candidate)
     : action === 'funding_publish' || action === 'funding_unpublish' ? fundingPreview(action, candidate, holder)
+    : action === 'contribution_publish' || action === 'contribution_unpublish' ? partPreview(action, candidate)
     : action === 'project_unpublish' || action === 'theory_unpublish'
       ? removalPreview(action, candidate, holder)
       : publicationPreview(candidate, holder);
@@ -324,7 +358,9 @@ function localRetryPath(url) {
 
 export function projectMessagePage({ title, message, publicUrl, retryUrl, note, startUrl }) {
   const publicLink = typeof publicUrl === 'string' && publicUrl.startsWith('https://app.itfti.org/project/')
-    ? `<p><a href="${escapeHtml(publicUrl)}">View the project page</a></p>` : '';
+    ? `<p><a href="${escapeHtml(publicUrl)}">View the project page</a></p>`
+    : typeof publicUrl === 'string' && /^https:\/\/app\.itfti\.org\/profile\/[^/?#]+$/.test(publicUrl)
+      ? `<p><a href="${escapeHtml(publicUrl)}">See it on your profile</a></p>` : '';
   const start = typeof startUrl === 'string' && startUrl.startsWith('https://app.itfti.org/projects/edit/new?from=')
     ? `<p>Send them this link to start their page:</p><p><code>${escapeHtml(startUrl)}</code></p>` : '';
   const retryPath = localRetryPath(retryUrl);

@@ -219,7 +219,7 @@ test('well-known documents point at this origin and the profile and project scop
     const server = await (await fetch(`${t.url}/.well-known/oauth-authorization-server`)).json();
     assert.equal(server.issuer, BASE);
     assert.equal(server.registration_endpoint, `${BASE}/mcp/register`);
-    assert.deepEqual(server.scopes_supported, ['atproto', 'repo:org.itfti.profile', 'repo:org.itfti.project', 'repo:org.itfti.theoryOfChange', 'repo:org.itfti.funding']);
+    assert.deepEqual(server.scopes_supported, ['atproto', 'repo:org.itfti.profile', 'repo:org.itfti.project', 'repo:org.itfti.theoryOfChange', 'repo:org.itfti.funding', 'repo:org.itfti.contribution']);
     assert.deepEqual(server.code_challenge_methods_supported, ['S256']);
   } finally {
     await t.cleanup();

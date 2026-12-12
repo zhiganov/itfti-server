@@ -14,6 +14,9 @@ const FILES = [
   ['app/src/api.js', 'src/rules/api.js'],
   ['app/src/transport.js', 'src/rules/transport.js'],
   ['app/lexicons/org.itfti.profile.json', 'src/lexicons/org.itfti.profile.json'],
+  ['app/src/account-names.js', 'src/rules/account-names.js'],
+  ['app/src/account-search.js', 'src/rules/account-search.js'],
+  ['app/src/dom.js', 'src/rules/dom.js'],
   ['app/src/projects.js', 'src/rules/projects.js'],
   ['app/src/project-draft.js', 'src/rules/project-draft.js'],
   ['app/src/toc-mermaid.mjs', 'src/rules/toc-mermaid.mjs'],
@@ -22,6 +25,7 @@ const FILES = [
   ['app/lexicons/org.itfti.defs.json', 'src/lexicons/org.itfti.defs.json'],
   ['app/lexicons/com.atproto.repo.strongRef.json', 'src/lexicons/com.atproto.repo.strongRef.json'],
   ['app/lexicons/org.itfti.funding.json', 'src/lexicons/org.itfti.funding.json'],
+  ['app/lexicons/org.itfti.contribution.json', 'src/lexicons/org.itfti.contribution.json'],
 ];
 
 const commit = process.argv[2];
