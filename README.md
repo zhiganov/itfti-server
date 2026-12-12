@@ -218,10 +218,11 @@ Projects use the same rule:
   `/api/profiles`. `q` matches the project name and summary, the holder's
   handle and display name, and tags. Each entry has `uri`, `did`, `key`,
   `handle`, `displayName`, `record` and `cid`.
-- Three exact filters say who needs to act: `offeredTo=<did>` (pages offered
+- Four exact filters say who needs to act: `offeredTo=<did>` (pages offered
   to an account in a handover), `movedFrom=<at:// project URI>` (pages
-  started from a page) and `contributor=<did>` (projects that name an
-  account). They combine with each other and with `q` and `area`. A value
+  started from a page), `contributor=<did>` (projects that name an
+  account) and `readingsBy=<did>` (projects whose `readings` list a theory
+  of change in that account, that is, a reconstruction it wrote). They combine with each other and with `q` and `area`. A value
   that isn't a DID or a project URI matches nothing.
 - Projects held by accounts without an ItFtI profile are included. Moved
   projects (`movedTo`) and suppressed accounts are left out.
