@@ -79,7 +79,23 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
   }
 
   async function preparePublish(did, input) {
-    const draft = parseProjectDraft(JSON.stringify(input));
+    // An empty value clears an optional field: "" for text or a link, [] for a
+    // list. A link can't be "" in a record, so empty text is taken out before
+    // the draft is checked and cleared after the merge.
+    const clear = new Set();
+    let source = input;
+    if (input && typeof input === 'object' && input.project && typeof input.project === 'object' && !Array.isArray(input.project)) {
+      const project = { ...input.project };
+      for (const [field, value] of Object.entries(project)) {
+        if (field === 'name' || (managed.includes(field) && field !== 'readings')) continue;
+        if (value === '' || (Array.isArray(value) && value.length === 0)) {
+          clear.add(field);
+          if (value === '') delete project[field];
+        }
+      }
+      source = { ...input, project };
+    }
+    const draft = parseProjectDraft(JSON.stringify(source));
     const ref = draft.projectUri && recordRef(draft.projectUri, PROJECT);
     if (ref && ref.actor !== did) throw new Error('projectUri must belong to the signed-in account.');
     if (!ref && !draft.project) throw new Error('A new project needs its project fields.');
@@ -103,11 +119,15 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
           if (Object.hasOwn(current.record, field)) project[field] = structuredClone(current.record[field]);
           else if (field !== 'createdAt') delete project[field];
         }
-        if (!Object.hasOwn(project, 'unclaimed') && Object.hasOwn(current.record, 'unclaimed')) {
-          project.unclaimed = current.record.unclaimed;
+        // An edit changes only the fields the draft names, as the app's import
+        // and the profile tool do. The rest, the unclaimed flag included, stay.
+        for (const [field, value] of Object.entries(current.record)) {
+          if (field === '$type' || field === 'updatedAt' || managed.includes(field) || Object.hasOwn(draft.project, field) || clear.has(field)) continue;
+          project[field] = structuredClone(value);
         }
         project.updatedAt = now();
       }
+      for (const field of clear) delete project[field];
       validateProjectRecord(PROJECT, project);
     }
     if (draft.theoryOfChange) {
