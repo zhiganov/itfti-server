@@ -168,7 +168,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
     catch (error) { throw new ToolError(error instanceof Error ? error.message : 'The request could not be prepared.'); }
   };
   return [
-    tool('project_list', 'List projects held in your account and their theory versions, including inferred theories for unclaimed projects. Returns keys and current CIDs.', {}, [],
+    tool('project_list', 'List projects held in your account and every theory version that belongs to each, with shown: false for one its page doesn’t show (a reconstruction on a page the account runs). Returns keys and current CIDs.', {}, [],
       safe((args, ctx) => projects.list(ctx.did)), true),
     tool('project_publish', `Prepare a project draft. Drafts with a theory diagram use browser approval. ${approvalRule}`, {
       draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a theoryOfChange, or both. An inferred theory requires an unclaimed project held in this account. An optional projectUri must belong to this account. To start a page from one offered to this account, set project.movedFrom to its at:// URI and leave out projectUri: its contributors and readings are copied unless the draft lists readings.' },
@@ -177,7 +177,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       key, expectedCid, includeTheories: { type: 'boolean', description: 'Also remove the listed theory versions in this account, including inferred versions for an unclaimed project. Other people’s readings stay untouched.' },
     }, ['key', 'expectedCid', 'includeTheories'], safe(async ({ key, expectedCid, includeTheories }, ctx) =>
       prepare(ctx, 'project_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, includeTheories)))),
-    tool('theory_unpublish', `Prepare removal of a theory for a project in your account. Inferred theories can be removed for unclaimed projects. Other people’s readings stay untouched. ${approvalRule}`, {
+    tool('theory_unpublish', `Prepare removal of a theory version for a project in your account, shown on its page or not. Other people’s readings stay untouched. ${approvalRule}`, {
       key, expectedCid,
     }, ['key', 'expectedCid'], safe(async ({ key, expectedCid }, ctx) =>
       prepare(ctx, 'theory_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, false, true)))),

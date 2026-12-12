@@ -1,12 +1,11 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "0c84c3338ca3ea4527fffddcfb48a6804574371a",
+  "commit": "fc9ba9d01cd56df20ea5d828edc831a3933cf45a",
   "files": [
     {
       "upstream": "app/src/profile.js",
       "local": "src/rules/profile.js",
-      "sha256": "0ea625ae7db888f7377af637c14a0c2588afdd4b7964b4737f2488fa719eca26",
-      "commit": "762ad7ed6d8c16ac5ce6132dd1213bcf55ba9f35"
+      "sha256": "0ea625ae7db888f7377af637c14a0c2588afdd4b7964b4737f2488fa719eca26"
     },
     {
       "upstream": "app/src/config.js",
@@ -26,7 +25,7 @@
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "fce715fc6dffa34b64b774736fb6be132eb4fdcf6890ee8534c311cce5d623f0"
+      "sha256": "a7e4a1db046a8f23d70becac35c8b7e0a9e44c3154c6df50fd4e4d017c8ec110"
     },
     {
       "upstream": "app/src/transport.js",
@@ -56,8 +55,7 @@
     {
       "upstream": "app/src/projects.js",
       "local": "src/rules/projects.js",
-      "sha256": "d3ba46f2f7039d93f9c03be240991df77e7590467b4f5604b16e5da38c518ad0",
-      "commit": "762ad7ed6d8c16ac5ce6132dd1213bcf55ba9f35"
+      "sha256": "c674695c30a3b442571d1fe4d80e16f5ccffa7bcf6a75fc66af8bf711202f6d5"
     },
     {
       "upstream": "app/src/project-draft.js",

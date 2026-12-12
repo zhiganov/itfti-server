@@ -4,7 +4,7 @@ import { isValidNsid, isValidTid } from '@atproto/syntax';
 import { APPVIEW, COLLECTION, RECORD_KEY } from './config.js';
 import { httpsUrl, normaliseArea, validDid, recordUri, validateRecord } from './profile.js';
 import { boundedFetch } from './transport.js';
-import { allowsTheoryView, CONTRIBUTION, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
+import { allowsNewTheory, CONTRIBUTION, INFERRED_ON_CLAIMED, STATED_ON_UNCLAIMED, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
   constructor(message, { mustReload = false } = {}) {
@@ -360,18 +360,20 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
         if (ref?.actor !== repo) {
           throw new InvalidProjectRecord('A theory must point to a project in your account.');
         }
-        let project;
-        if (record.view === 'inferred') {
-          const source = await readProjectRecord(repo, PROJECT, ref.key);
-          if (source?.cid !== record.project.cid) {
-            throw new ProjectWriteError('The project changed in your account. Reload it before publishing a theory.', { mustReload: true });
-          }
-          project = validateProjectRecord(PROJECT, source.record);
-          if (project.movedTo) throw new InvalidProjectRecord('This project moved. Publish theories from the account that holds its new record.');
+        // Whether the theory fits depends on the page: read it for either view.
+        const source = await readProjectRecord(repo, PROJECT, ref.key);
+        if (record.view === 'inferred' && source?.cid !== record.project.cid) {
+          throw new ProjectWriteError('The project changed in your account. Reload it before publishing a theory.', { mustReload: true });
         }
-        if (!allowsTheoryView(record.view, project)) {
-          throw new InvalidProjectRecord('Only stated theories can be published here unless the project is unclaimed.');
+        const project = source ? validateProjectRecord(PROJECT, source.record) : null;
+        if (record.view === 'inferred' && !project) {
+          throw new ProjectWriteError('The project changed in your account. Reload it before publishing a theory.', { mustReload: true });
         }
+        if (project?.movedTo) throw new InvalidProjectRecord('This project moved. Publish theories from the account that holds its new record.');
+        if (project && !allowsNewTheory(record.view, project)) {
+          throw new InvalidProjectRecord(record.view === 'inferred' ? INFERRED_ON_CLAIMED : STATED_ON_UNCLAIMED);
+        }
+        if (!project && record.view !== 'stated') throw new InvalidProjectRecord(INFERRED_ON_CLAIMED);
       }
       if (collection === FUNDING && recordRef(record.project, PROJECT)?.actor !== repo) {
         throw new InvalidProjectRecord('Funding must point to a project in your account.');
@@ -416,6 +418,8 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
   return {
     resolveDid, readRecord, readIdentity, searchAccounts, publish, unpublish,
     listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder,
+    // Any public record, such as one cited as evidence (#130).
+    readRecordAt: readProjectRecord,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),
     readTheory: (did, key) => readProjectRecord(did, THEORY, key),
     listProjects: (did) => listProjectRecords(did, PROJECT),

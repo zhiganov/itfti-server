@@ -1,7 +1,7 @@
 import { createApi, ProjectWriteError } from './rules/api.js';
 import { guardFetcher } from './atproto/safeFetch.js';
 import {
-  FUNDING, PROJECT, THEORY, allowsTheoryView, fundingForProject, handoverAgrees, recordRef, validRkey, validateProjectRecord,
+  FUNDING, PROJECT, THEORY, fundingForProject, handoverAgrees, recordRef, validRkey, validateProjectRecord,
 } from './rules/projects.js';
 import { recordsEqual } from './rules/profile.js';
 import { guardedSession } from './auth/guarded-session.js';
@@ -104,8 +104,8 @@ export function createHandover({ api = createApi(guardFetcher()), now = () => ne
       const [theories, funding] = await Promise.all([api.listTheories(did), api.listFunding(did)]);
       leftBehind = {
         theories: theories
-          .filter(({ key: theoryKey, record: theory }) => theory.project.uri === current.uri
-            && allowsTheoryView(theory.view, current.record) && !kept.has(uriFor(did, THEORY, theoryKey)))
+          // Every version of the page, shown or not, except readings the new page keeps.
+          .filter(({ key: theoryKey, record: theory }) => theory.project.uri === current.uri && !kept.has(uriFor(did, THEORY, theoryKey)))
           .map(({ key: theoryKey, cid, record: theory }) => ({ key: theoryKey, cid, uri: uriFor(did, THEORY, theoryKey), title: theory.title })),
         funding: fundingForProject(funding, current.uri)
           .map(({ key: entryKey, cid, record: entry }) => ({ key: entryKey, cid, uri: uriFor(did, FUNDING, entryKey), title: entry.funder.name })),
