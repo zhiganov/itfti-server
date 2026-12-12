@@ -105,23 +105,34 @@ const redirectTarget = (redirectUri) => {
   return url.host ? `${url.protocol}//${url.host}` : url.protocol;
 };
 
+// What Bluesky sign-in asks for, in words, from the scope itself so it can't drift.
+const SCOPE_WORDS = {
+  'repo:org.itfti.profile': 'your profile', 'repo:org.itfti.project': 'projects', 'repo:org.itfti.theoryOfChange': 'theories of change',
+  'repo:org.itfti.funding': 'funding entries', 'repo:org.itfti.contribution': 'your parts in projects',
+};
+const listWords = (words) => words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0] || '';
+export const accessLine = () => `Bluesky sign-in asks for access to ${listWords(SCOPE.split(' ').map((scope) => SCOPE_WORDS[scope]).filter(Boolean))}.`;
+
 function consentPage({ clientName, redirectUri, consentId }) {
+  const app = escapeHtml(clientName?.trim() || 'the app');
   return `${PAGE_HEAD}
 <h1>Connect an app to your ItFtI profile</h1>
 <p><strong>${escapeHtml(clientName?.trim() || 'an unnamed app')}</strong> wants to sign in with your Bluesky account. After you sign in it returns to <strong>${escapeHtml(redirectTarget(redirectUri))}</strong>.</p>
-<p class="permission-intro">Choose where to approve changes to your ItFtI records:</p>
-<ul>
-  <li><strong>In your browser (default):</strong> Leave the box unchecked to approve changes in your browser.</li>
-  <li><strong>In the connected app:</strong> Check the box to approve text-only publications, edits and removals in the app. The app must show you the exact change and ask before it writes.</li>
-</ul>
-<p>Bluesky sign-in asks for access to your profile, projects and theories of change. New theory-of-change diagrams still need browser approval.</p>
-<p>To revoke publishing permission for this connection, ask the connected app: “Revoke my ItFtI publishing permission.” You’ll stay signed in.</p>
 <form method="POST" action="/mcp/consent">
   <input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
-  <label class="publish-permission">
-    <input type="checkbox" name="allow_text_publishing" value="yes">
-    <span>Allow this app to publish or remove text-only ItFtI records</span>
-  </label>
+  <fieldset class="approval-choice">
+    <legend>Where do you want to approve changes to your ItFtI records?</legend>
+    <label class="publish-permission">
+      <input type="radio" name="approval" value="browser" checked aria-describedby="approval-browser-help">
+      <span>In this browser<span class="hint" id="approval-browser-help">ItFtI shows you each change on its own page before anything is written.</span></span>
+    </label>
+    <label class="publish-permission">
+      <input type="radio" name="approval" value="chat" aria-describedby="approval-chat-help">
+      <span>In ${app}<span class="hint" id="approval-chat-help">${app} can publish, change and remove your profile, projects, funding entries and your parts in projects after you approve in the chat. It’s expected to show you each exact change first. ItFtI can’t check that it does. New theory-of-change diagrams and moving a page to another account always come to this browser.</span></span>
+    </label>
+  </fieldset>
+  <p>${escapeHtml(accessLine())}</p>
+  <p>To stop chat approval later, ask ${app} to “Revoke my ItFtI publishing permission”, or open mcp.itfti.org/auth/chat-approval in this browser. You’ll stay signed in.</p>
   <div class="actions">
     <button type="submit" name="decision" value="allow">Continue</button>
     <button type="submit" name="decision" value="deny" class="deny">Cancel</button>
@@ -157,12 +168,32 @@ ${did ? signedInAs
 ${PAGE_END}`;
 }
 
+// The browser page where an account stops chat approval for every connected
+// app at once, without asking the apps (itfti-server#67).
+export function chatApprovalPage({ apps, stopped = false }) {
+  const head = PAGE_HEAD.replace('<title>Sign in to ItFtI</title>', '<title>Chat approval · ItFtI</title>');
+  const body = stopped
+    ? '<p role="status">Chat approval is off. Every change now comes to this browser for approval.</p>'
+    : apps.length
+      ? `<p>These apps can publish changes to your ItFtI records after you approve in the chat:</p>
+<ul>${apps.map((name) => `<li>${escapeHtml(name || 'An unnamed app')}</li>`).join('')}</ul>
+<form method="POST" action="/auth/chat-approval">
+  <div class="actions"><button type="submit">Stop chat approval</button></div>
+  <p class="hint">They stay connected. Every change then comes to this browser for approval.</p>
+</form>`
+      : '<p>No connected app can publish in chat. Every change comes to this browser for approval.</p>';
+  return `${head}
+<h1>Chat approval</h1>
+${body}
+${PAGE_END}`;
+}
+
 // Both entry points need the same autocomplete and CSP: form-action 'self'
 // can block the browser's redirect from a submitted form to the account server.
-export function sendHandlePage(res, { flowId, allowProfileUpdates, allowTextPublishing, resource, handle = '', error, returnPath }) {
+export function sendHandlePage(res, { flowId, allowProfileUpdates, allowTextPublishing, resource, handle = '', error, returnPath, clientName = '' }) {
   const browser = returnPath !== undefined;
   const updatePermission = allowTextPublishing
-    ? 'The connected app can publish or remove text-only ItFtI records after you approve in the app.'
+    ? `${escapeHtml(clientName.trim() || 'The connected app')} can publish, change and remove your ItFtI records after you approve in the chat. Some changes still come to this browser.`
     : allowProfileUpdates
     ? 'The connected app can publish updates to your existing profile. It is responsible for asking for your approval before it publishes.'
     : 'You review and confirm updates in your browser.';
@@ -173,7 +204,7 @@ export function sendHandlePage(res, { flowId, allowProfileUpdates, allowTextPubl
 ${browser ? '' : resource
     ? `<p>Signing in shares your Bluesky DID with <strong>${escapeHtml(resource)}</strong>. It gives no permission to publish or change your profile.</p>`
     : `<p><strong>Publishing approvals:</strong> ${updatePermission}</p>`}
-${resource ? '' : '<p>Bluesky will ask for access to your profile, projects and theories of change. New theory-of-change diagrams need browser approval.</p>'}
+${resource ? '' : `<p>${escapeHtml(accessLine())}</p>`}
 <form method="${browser ? 'GET' : 'POST'}" action="${browser ? '/auth/login' : '/mcp/handle'}">
   ${browser
     ? `<input type="hidden" name="return" value="${escapeHtml(returnPath)}">`
@@ -517,7 +548,7 @@ export function createMcpOauth({
     const flowId = addPending({ ...pending, kind: 'allowed' }, pending.createdAt);
     return sendHandlePage(res.status(400), {
       flowId, allowProfileUpdates: pending.allowProfileUpdates === true, allowTextPublishing: pending.allowTextPublishing,
-      resource: pending.resource,
+      resource: pending.resource, clientName: clients.get(pending.mcpClientId)?.client_name || '',
       error: 'Bluesky sign-in didn’t finish. Enter your handle to try again.',
     });
   }
@@ -702,11 +733,12 @@ export function createMcpOauth({
       return res.redirect(finishConsent(pending, pending.browserDid).redirect);
     }
     // An already-open consent page can still opt in to the narrower profile-update grant.
-    const allowTextPublishing = !external && allow_text_publishing === 'yes';
+    // The two-choice consent sends approval=chat; an older open page sends the checkbox.
+    const allowTextPublishing = !external && (req.body?.approval === 'chat' || allow_text_publishing === 'yes');
     const allowProfileUpdates = !external && (allowTextPublishing || decision === 'allow_profile_updates' || allow_profile_updates === 'yes');
     const flowId = addPending({ ...pending, kind: 'allowed', allowProfileUpdates, allowTextPublishing });
     setFlowCookie(res, pending.nonce);
-    return sendHandlePage(res, { flowId, allowProfileUpdates, allowTextPublishing, resource: pending.resource });
+    return sendHandlePage(res, { flowId, allowProfileUpdates, allowTextPublishing, resource: pending.resource, clientName: clients.get(pending.mcpClientId)?.client_name || '' });
   });
 
   // Step 3: cancel or start the ATProto sign-in for the handle given.
@@ -727,7 +759,7 @@ export function createMcpOauth({
       if (!peekPending(flow_id, 'allowed')) return sendSignInRestart(res);
       return sendHandlePage(res.status(status), {
         flowId: flow_id, allowProfileUpdates: allowed.allowProfileUpdates === true, allowTextPublishing: allowed.allowTextPublishing,
-        resource: allowed.resource, handle: typed, error,
+        resource: allowed.resource, handle: typed, error, clientName: clients.get(allowed.mcpClientId)?.client_name || '',
       });
     };
     if (!typed) return retry(400, 'Enter your Bluesky handle to continue.');
@@ -836,5 +868,13 @@ export function createMcpOauth({
     }
   });
 
-  return { router, checkMcpCallback, retryMcpCallback, completeMcpCallback, verifyMcpToken, revokeDid, signOutGeneration, canPublishProfileUpdate, canPublishText, revokeProfileUpdates };
+  // Connected apps that can publish in chat for this account, and a way to stop them all.
+  const chatApprovalApps = (did) => clients.list()
+    .filter((client) => client.did === did && client.textPublishing === true && client.profileUpdateGrant)
+    .map((client) => ({ clientId: client.client_id, name: client.client_name || '', grant: client.profileUpdateGrant }));
+  async function stopChatApproval(did) {
+    for (const { clientId, grant } of chatApprovalApps(did)) await revokeProfileUpdates({ did, clientId, profileUpdateGrant: grant });
+  }
+
+  return { router, checkMcpCallback, retryMcpCallback, completeMcpCallback, verifyMcpToken, revokeDid, signOutGeneration, canPublishProfileUpdate, canPublishText, revokeProfileUpdates, chatApprovalApps, stopChatApproval };
 }

@@ -10,7 +10,8 @@ import { SERVER_SCOPE as SCOPE } from './scope.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { BudgetedOAuthClient, oauthSessionLock } from './budgetedOAuthClient.js';
 import { createExternalTokens, IDENTITY_SCOPE } from './externalTokens.js';
-import { createMcpOauth, sendHandlePage, sendSignInRestart } from './mcpOauth.js';
+import { chatApprovalPage, createMcpOauth, sendHandlePage, sendPage, sendSignInRestart } from './mcpOauth.js';
+import { isSameOrigin } from './sameOrigin.js';
 import { cleanHandle } from '../html.js';
 
 export { bearerFrom } from './bearerAuth.js';
@@ -486,6 +487,20 @@ export async function createAuth({
     const callbackClient = providerState?.identityOnly ? identityClient : client;
     const complete = () => completeSignIn(req, res, params, appState, callbackClient);
     return typeof appState === 'string' ? requestLock(`sign-in-callback:${appState}`, complete) : complete();
+  });
+
+  // Stop chat approval from the browser, without relying on the connected app.
+  router.get('/auth/chat-approval', (req, res) => {
+    const browser = getBrowserSession(req);
+    if (!browser) return res.redirect('/auth/login?return=/auth/chat-approval');
+    return sendPage(res, chatApprovalPage({ apps: mcp.chatApprovalApps(browser.did).map(({ name }) => name) }));
+  });
+  router.post('/auth/chat-approval', async (req, res) => {
+    if (!isSameOrigin(req, publicBaseUrl)) return res.status(403).type('text').send('This request did not come from the chat approval page. Nothing was changed.');
+    const browser = getBrowserSession(req);
+    if (!browser) return res.redirect('/auth/login?return=/auth/chat-approval');
+    await mcp.stopChatApproval(browser.did);
+    return sendPage(res, chatApprovalPage({ apps: [], stopped: true }));
   });
 
   router.post('/auth/logout', (req, res) => {

@@ -66,9 +66,11 @@ The [dated live verification record](docs/verification-2026-12-02.md) separates 
 ### Publish a project from an agent
 
 Sign-in asks for `atproto`, `repo:org.itfti.profile`, `repo:org.itfti.project`
-and `repo:org.itfti.theoryOfChange`. To approve text-only writes in chat,
-choose **Allow this app to publish or remove text-only ItFtI records** at
-sign-in. Connections with the earlier grant retain permission to edit an
+and `repo:org.itfti.theoryOfChange`. To approve text writes in chat, choose
+**In [the app]** under "Where do you want to approve changes to your ItFtI
+records?" at sign-in. New theory-of-change diagrams and `project_move` always
+need browser approval. Stop chat approval with `profile_revoke_publishing`, or
+for every app at once at `/auth/chat-approval` in a signed-in browser. Connections with the earlier grant retain permission to edit an
 existing profile. A session that lacks project scopes must sign in again.
 Sign-in also asks for `repo:org.itfti.funding`, for the funding tools. A
 connection that signed in before must sign in again before its first funding
@@ -165,7 +167,7 @@ At sign-in, check **Allow this app to publish updates to my ItFtI profile** if y
 
 Review the diff in OpenCode and say **publish** when it matches what you want. The client uses the `updateId` from the draft. That ID expires after ten minutes and can be used once, by the connection that prepared it. If the profile has changed, review a newly prepared draft before publishing. An uncertain save should be checked by reading the profile before making another attempt.
 
-The publishing grant delegates write authority to the client. The server can verify the grant, the exact prepared draft and the profile revision; it relies on the client to ask the person before calling the tool. To remove the grant, ask OpenCode to call `profile_revoke_publishing`. Full sign-out also removes grants from all connections for that account.
+The publishing grant delegates write authority to the client. The server can verify the grant, the exact prepared draft and the profile revision; it relies on the client to ask the person before calling the tool. To remove the grant, ask OpenCode to call `profile_revoke_publishing`, or open `/auth/chat-approval` in a signed-in browser. Full sign-out also removes grants from all connections for that account.
 
 `profile_sign_out` clears the account's ItFtI connections, browser sessions and pending actions even if Bluesky is unavailable. `signedOut` reports the local result. `remoteRevocation` is `acknowledged`, `failed` (a provider error response), or `unconfirmed`; the existing `remoteRevoked` flag is true only when the provider acknowledged revocation and no earlier tracked attempt remains unconfirmed. An acknowledgment does not prove that grants ItFtI no longer holds have disappeared. You can remove remaining ItFtI grants in Bluesky’s Connected Apps. Signing out of the browser alone still clears only that browser session.
 

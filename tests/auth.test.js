@@ -379,7 +379,7 @@ test('profile publishing consent applies only to newly authorized tokens and rev
     const textConsent = { decision: 'allow', allow_text_publishing: 'yes' };
     const terminal = await signIn({ client: granted.client, consent: textConsent });
     const ctx = verify(terminal.tokens);
-    assert.match(terminal.handleHtml, /The connected app can publish or remove text-only ItFtI records/);
+    assert.match(terminal.handleHtml, /can publish, change and remove your ItFtI records after you approve in the chat\. Some changes still come to this browser\./);
     assert.equal(t.auth.canPublishText(ctx), true);
     assert.equal(t.auth.canPublishText(legacy), false, 'a legacy token does not inherit the wider permission');
     assert.equal(t.auth.canPublishText(verify(other.tokens)), false, 'the other connection remains edit-only');
@@ -405,6 +405,41 @@ test('profile publishing consent applies only to newly authorized tokens and rev
     assert.equal(refreshedCtx.did, USER);
     assert.equal(t.auth.canPublishProfileUpdate(refreshedCtx), false);
     assert.equal(t.auth.canPublishText(refreshedCtx), false);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('the two-choice consent grants chat approval, and the browser page stops it for every app', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    async function signIn(consent) {
+      const flow = await startMcpFlow(t, fake, { consent });
+      const code = new URL(await t.auth.tryMcpCallback(flow.internalState, USER)).searchParams.get('code');
+      return t.auth.verifyMcpToken((await (await exchange(t.url, flow.client, flow.verifier, code)).json()).access_token);
+    }
+    const chat = await signIn({ decision: 'allow', approval: 'chat' });
+    const browserOnly = await signIn({ decision: 'allow', approval: 'browser' });
+    assert.equal(t.auth.canPublishText(chat), true);
+    assert.equal(t.auth.canPublishText(browserOnly), false);
+
+    const { loginCookie } = await startBrowserLogin(t, fake);
+    const cb = await fetch(`${t.url}/auth/callback?code=x&state=y&iss=z`, { redirect: 'manual', headers: { cookie: loginCookie } });
+    const cookie = sessionCookie(cb).split(';')[0];
+    assert.equal((await fetch(`${t.url}/auth/chat-approval`, { redirect: 'manual' })).headers.get('location'), '/auth/login?return=/auth/chat-approval');
+    const page = await (await fetch(`${t.url}/auth/chat-approval`, { headers: { cookie } })).text();
+    assert.match(page, /<h1>Chat approval<\/h1>/);
+    assert.match(page, /These apps can publish changes to your ItFtI records after you approve in the chat:/);
+    assert.match(page, />Stop chat approval</);
+    const refused = await fetch(`${t.url}/auth/chat-approval`, { method: 'POST', headers: { cookie, origin: 'https://elsewhere.example' } });
+    assert.equal(refused.status, 403);
+    assert.equal(t.auth.canPublishText(chat), true);
+    const stopped = await (await fetch(`${t.url}/auth/chat-approval`, { method: 'POST', headers: { cookie, origin: BASE } })).text();
+    assert.match(stopped, /Chat approval is off\. Every change now comes to this browser for approval\./);
+    assert.equal(t.auth.canPublishText(chat), false);
+    const after = await (await fetch(`${t.url}/auth/chat-approval`, { headers: { cookie } })).text();
+    assert.match(after, /No connected app can publish in chat\./);
   } finally {
     await t.cleanup();
   }
@@ -1013,8 +1048,13 @@ test('the consent page shows an unchecked publishing choice, Continue, and Cance
     assert.doesNotMatch(html, /<script>alert/);
     assert.match(html, /&lt;script&gt;/);
     assert.match(html, /app\.example\.test/);
-    assert.match(html, /<label\b[^>]*>\s*<input type="checkbox" name="allow_text_publishing" value="yes">\s*<span>Allow this app to publish or remove text-only ItFtI records<\/span>\s*<\/label>/);
-    assert.match(html, /New theory-of-change diagrams still need browser approval/);
+    // Two choices: this browser (the default) or chat, each saying what it means.
+    assert.match(html, /<legend>Where do you want to approve changes to your ItFtI records\?<\/legend>/);
+    assert.match(html, /<input type="radio" name="approval" value="browser" checked[^>]*>\s*<span>In this browser/);
+    assert.match(html, /<input type="radio" name="approval" value="chat"[^>]*>\s*<span>In /);
+    assert.match(html, /ItFtI can’t check that it does\. New theory-of-change diagrams and moving a page to another account always come to this browser\./);
+    assert.match(html, /Bluesky sign-in asks for access to your profile, projects, theories of change, funding entries and your parts in projects\./);
+    assert.match(html, /open mcp\.itfti\.org\/auth\/chat-approval in this browser/);
     const buttons = [...html.matchAll(/<button\b[^>]* name="decision" value="([^"]+)"[^>]*>([^<]+)<\/button>/g)];
     assert.deepEqual(buttons.map(([, value, label]) => [value, label]), [['allow', 'Continue'], ['deny', 'Cancel']]);
   } finally {
@@ -1615,7 +1655,7 @@ test('the consent, handle and login pages link to the source code, and the conse
     const loginHtml = await (await fetch(`${t.url}/auth/login`)).text();
     assert.ok(loginHtml.includes(SOURCE_LINK));
     assert.ok(!loginHtml.includes('<style>'));
-    assert.match(loginHtml, /projects and theories of change/);
+    assert.match(loginHtml, /projects, theories of change, funding entries and your parts in projects/);
   } finally {
     await t.cleanup();
   }
@@ -1680,7 +1720,7 @@ test('browser login shares the MCP handle form, autocomplete and redirect-compat
     assert.equal(page.headers.get('referrer-policy'), 'same-origin');
     assert.match(html, /<main>\s*<h1>Sign in to ItFtI<\/h1>/);
     assert.match(html, /Enter your Bluesky handle to continue/);
-    assert.match(html, /projects and theories of change/);
+    assert.match(html, /projects, theories of change, funding entries and your parts in projects/);
     assert.match(html, /<form method="GET" action="\/auth\/login">/);
     assert.ok(html.includes(`name="return" value="${escapeHtml(returnPath)}"`));
     assert.ok(!html.includes('<script>alert(1)</script>'));

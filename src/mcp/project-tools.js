@@ -3,6 +3,7 @@ import { createPending } from '../confirm/pending.js';
 import { hasContributionScope, hasFundingScope, hasProjectScope } from '../rules/api.js';
 import { FUNDING_ACTIONS, fundingText } from '../funding.js';
 import { HANDOVER_ACTIONS } from '../handover.js';
+import { accountName } from '../accountNames.js';
 import { CONTRIBUTION_ACTIONS, KINDS, STATUSES, partText } from '../contributions.js';
 
 const pendingId = { type: 'string', minLength: 43, maxLength: 43, description: 'The pendingId returned by a project or theory confirmation tool.' };
@@ -25,6 +26,10 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       account,
       project: prepared.candidate.project,
       unclaimed: (prepared.candidate.project ?? prepared.candidate.current)?.unclaimed === true,
+      // The page's public attribution, as the browser preview and the app say it.
+      ...((prepared.candidate.project ?? prepared.candidate.current)?.unclaimed === true && {
+        attribution: `${accountName(account)} made this page. ${(prepared.candidate.project ?? prepared.candidate.current).name} hasn't claimed it.`,
+      }),
       diff: prepared.candidate.diff,
       theoryText: prepared.candidate.theory ? projects.theoryText(prepared.candidate.theory) : null,
       theory: prepared.candidate.theory,
@@ -116,7 +121,9 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
         notice: `You can’t undo this. ${candidate.current.name} will only link to the new page, and you can’t edit it again. Its theory and funding stop showing anywhere.${candidate.removeLeftBehind ? ' The listed records are removed from your account. Reconstructions the new page keeps are never removed.' : ' They stay in your account unless you pass removeLeftBehind.'}`,
       }),
     };
-    if (canPublishText(ctx)) {
+    // Moving a page can't be undone, so it is always approved in the browser
+    // (Artem, 2026-12-12), whatever the connection's grant.
+    if (canPublishText(ctx) && action !== 'project_move') {
       const { id, expiresAt } = reviewed.create({
         did: ctx.did, action: 'reviewed-project', candidate: structuredClone({ action, ...prepared }),
         binding: { clientId: ctx.clientId, grant: ctx.profileUpdateGrant },
@@ -211,7 +218,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       key, expectedCid,
       account: { type: ['string', 'null'], maxLength: 300, description: 'The Bluesky handle or DID to offer the page to, or null to withdraw the offer.' },
     }, ['key', 'expectedCid', 'account'], safe(async (args, ctx) => prepareHandover(ctx, 'project_offer', await handover.prepareOffer(ctx.did, args)))),
-    tool('project_move', `Prepare to mark a project page in your account moved to the page the offered account started from it. This can’t be undone: the old page only links to the new one. Optionally remove the old page’s theory versions and funding entries left in your account. ${approvalRule}`, {
+    tool('project_move', `Prepare to mark a project page in your account moved to the page the offered account started from it. This can’t be undone: the old page only links to the new one. Optionally remove the old page’s theory versions and funding entries left in your account. This tool never writes. Show the account and exact preview, then give the person the confirmUrl: a move can't be undone, so the person must approve in their browser, never in chat.`, {
       key, expectedCid,
       newProjectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the new page, in the account the page was offered to. Its movedFrom must be this page.' },
       removeLeftBehind: { type: 'boolean', description: 'Also remove this page’s theory versions and funding entries from your account. Reconstructions the new page keeps are never removed. Default false.' },
@@ -246,6 +253,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       if (!canWrite() || candidate.theory) throw new Error('This text approval is no longer available.');
       if (action === 'funding_publish') return funding.publish(session, action, candidate, expectedCid, { canWrite });
       if (action === 'funding_unpublish') return funding.remove(session, action, candidate, expectedCid, { canWrite });
+      if (action === 'project_move') throw new Error('Moving a page is approved in the browser. Prepare it again with project_move.');
       if (HANDOVER_ACTIONS.has(action)) return handover.publish(session, action, candidate, expectedCid, { canWrite });
       return action === 'project_publish'
         ? projects.publish(session, action, candidate, expectedCid, { canWrite })
