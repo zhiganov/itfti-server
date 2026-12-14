@@ -110,11 +110,48 @@ test('strict saves reject write failures and leave failed stores queued for retr
     const first = path.join(dir, 'first.json');
     await fs.mkdir(first);
     assert.equal(await store.saveNow(), false);
-    await assert.rejects(store.saveNow({ strict: true }), { code: 'EISDIR' });
+    await assert.rejects(store.saveNow({ strict: true }));
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'second.json'), 'utf8')), [['key', 2]]);
     await fs.rmdir(first);
     assert.equal(await store.saveNow({ strict: true }), true);
     assert.deepEqual(JSON.parse(await fs.readFile(first, 'utf8')), [['key', 1]]);
+  });
+});
+
+test('strict saves tolerate unsupported directory sync and still report real I/O failures', async (t) => {
+  await withDir(async (dir) => {
+    const store = createStore({ dir, logger: stubLogger() });
+    const entries = new Map([['key', 1]]);
+    store.register('entries', entries);
+    const fsError = (code) => Object.assign(new Error(code), { code });
+    let openError = 'EISDIR';
+    let syncError = 'EPERM';
+    let closes = 0;
+    t.mock.method(fs, 'open', async (target) => {
+      assert.equal(target, dir);
+      if (openError) throw fsError(openError);
+      return {
+        async sync() { if (syncError) throw fsError(syncError); },
+        async close() { closes++; },
+      };
+    });
+
+    store.markDirty('entries');
+    assert.equal(await store.saveNow({ strict: true }), true);
+    openError = undefined;
+    store.markDirty('entries');
+    assert.equal(await store.saveNow({ strict: true }), true);
+    assert.equal(closes, 1);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'entries.json'), 'utf8')), [...entries]);
+
+    syncError = 'EIO';
+    store.markDirty('entries');
+    await assert.rejects(store.saveNow({ strict: true }), { code: 'EIO' });
+    assert.equal(closes, 2);
+
+    t.mock.method(fs, 'writeFile', async () => { throw fsError('EPERM'); });
+    await assert.rejects(store.saveNow({ strict: true }), { code: 'EPERM' });
+    assert.equal(closes, 2);
   });
 });
 

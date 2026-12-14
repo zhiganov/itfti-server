@@ -3,6 +3,21 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const SAVE_INTERVAL_MS = 30_000;
+const UNSUPPORTED_DIRECTORY_SYNC = new Set(['EPERM', 'EISDIR', 'EINVAL', 'ENOTSUP']);
+
+async function syncDirectory(dir) {
+  let directory;
+  try {
+    directory = await fs.open(dir, 'r');
+    await directory.sync();
+  } catch (error) {
+    // Some platforms and filesystems cannot open or sync a directory.
+    // The file itself has already been flushed before the rename.
+    if (!UNSUPPORTED_DIRECTORY_SYNC.has(error.code)) throw error;
+  } finally {
+    await directory?.close();
+  }
+}
 
 function parseKey(key) {
   if (typeof key !== 'string' || !key) return null;
@@ -80,12 +95,7 @@ export function createStore({ dir, key, logger = console } = {}) {
     try {
       await fs.writeFile(tmp, content, { mode: 0o600, flush: true });
       await fs.rename(tmp, s.file);
-      const directory = await fs.open(dir, 'r');
-      try {
-        await directory.sync();
-      } finally {
-        await directory.close();
-      }
+      await syncDirectory(dir);
     } catch (err) {
       await fs.rm(tmp, { force: true }).catch(() => {});
       throw err;
