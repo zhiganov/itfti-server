@@ -7,6 +7,7 @@ import { fundingText } from '../funding.js';
 import { partDetails, partText, STATUSES } from '../contributions.js';
 import { accountLabel, accountName } from '../accountNames.js';
 import { copyLink, expiryText, preparedBy, shell, toldLine, OFFER_UNDO, PUBLISH_UNDO, REMOVE_UNDO } from './shell.js';
+import { isProfileUrl, isProjectUrl } from '../pageUrls.js';
 
 export const PROJECT_CONFIRM_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -320,9 +321,10 @@ function localRetryPath(url) {
 // `told` is set after a decision: the connected app's name, or '' when unknown.
 // `backUrl` links back to the change from a form error.
 export function projectMessagePage({ title, message, publicUrl, retryUrl, note, startUrl, told, backUrl }) {
-  const publicLink = typeof publicUrl === 'string' && publicUrl.startsWith('https://app.itfti.org/project/')
+  // A project or profile address in handle or DID form (itfti-website#163).
+  const publicLink = isProjectUrl(publicUrl)
     ? `<p><a href="${escapeHtml(publicUrl)}">View the project page</a></p>`
-    : typeof publicUrl === 'string' && /^https:\/\/app\.itfti\.org\/profile\/[^/?#]+$/.test(publicUrl)
+    : isProfileUrl(publicUrl)
       ? `<p><a href="${escapeHtml(publicUrl)}">See it on your profile</a></p>` : '';
   const start = typeof startUrl === 'string' && startUrl.startsWith('https://app.itfti.org/projects/edit/new?from=')
     ? `<p>Send them this link to start their page:</p>\n${copyLink(startUrl)}` : '';

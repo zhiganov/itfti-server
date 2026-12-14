@@ -23,6 +23,38 @@ export function notice(text, error = false) {
   return el('p', { className: 'notice', role: error ? 'alert' : 'status', tabindex: '-1' }, text);
 }
 
+// daisyUI pieces (#158). One look per kind, so pages don't pick classes:
+// primary is the ink slab, secondary the outlined slab, quiet a text-weight
+// button for small actions in a row.
+const BUTTON_KINDS = { primary: 'btn-primary', secondary: 'btn-primary btn-outline', quiet: 'btn-ghost', danger: 'btn-error btn-outline' };
+const buttonClass = (kind = 'primary', size, extra) => ['btn', BUTTON_KINDS[kind] || BUTTON_KINDS.primary, size && `btn-${size}`, extra].filter(Boolean).join(' ');
+
+export function button(label, { kind, size, className, type = 'button', ...props } = {}) {
+  return el('button', { type, className: buttonClass(kind, size, className), ...props }, label);
+}
+
+export function buttonLink(href, label, { kind, size, className, ...props } = {}) {
+  return link(href, label, { className: buttonClass(kind, size, className), ...props });
+}
+
+// A row of buttons that sit together.
+export const buttonGroup = (...buttons) => el('div', { className: 'button-group' }, ...buttons);
+
+// A short fact about a record, such as "Stated by the project".
+export function badge(text, { className, ...props } = {}) {
+  return el('span', { className: ['badge badge-outline', className].filter(Boolean).join(' '), ...props }, text);
+}
+
+// A section closed by default. <details> keeps it working without script and
+// for keyboard and screen-reader users.
+export function collapse(title, ...children) {
+  const props = children[0] && !(children[0] instanceof Node) && !Array.isArray(children[0]) && typeof children[0] === 'object' ? children.shift() : {};
+  const { className, open, ...rest } = props;
+  return el('details', { className: ['collapse collapse-arrow', className].filter(Boolean).join(' '), open, ...rest },
+    el('summary', { className: 'collapse-title' }, title),
+    el('div', { className: 'collapse-content' }, ...children));
+}
+
 export function field(label, name, value = '', { help, multiline, options, optionLabel = (option) => option.replaceAll('-', ' '), ...props } = {}) {
   const id = name.replaceAll('.', '-');
   const control = options
@@ -40,6 +72,6 @@ export function field(label, name, value = '', { help, multiline, options, optio
 export function supportLinkField(label, value) {
   return field(label, 'supportProfile', value, {
     type: 'url', maxlength: '2048',
-    help: "A link to where you say what help you're looking for: funding, people, equipment or advice. ItF can write this page for you.",
+    help: 'Where you ask for funding, people or advice.',
   });
 }

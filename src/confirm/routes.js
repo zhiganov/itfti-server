@@ -140,17 +140,17 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
     if (action.action === 'publish') {
       if (readBack && recordsEqual(readBack.record, action.candidate)) {
         outcome(did, 'publish', 'confirmed');
-        return note(res, 200, 'Profile published', 'Your profile is published and was read back from your account to confirm it.', { profileDid: did, notTold: appName(action) });
+        return note(res, 200, 'Profile published', 'Your profile is published and was read back from your account to confirm it.', { profileDid: did, profileHandle: readBack?.handle, notTold: appName(action) });
       }
       outcome(did, 'publish', 'read-back does not match');
-      return note(res, 502, 'Check your profile', 'The saved profile does not match what was prepared. Check your profile before trying again.', { profileDid: did, notTold: appName(action) });
+      return note(res, 502, 'Check your profile', 'The saved profile does not match what was prepared. Check your profile before trying again.', { profileDid: did, profileHandle: readBack?.handle, notTold: appName(action) });
     }
     if (!readBack) {
       outcome(did, 'unpublish', 'confirmed');
       return note(res, 200, 'Profile removed', 'Your published profile was removed, and your account no longer has it.', { notTold: appName(action) });
     }
     outcome(did, 'unpublish', 'record still present');
-    return note(res, 502, 'Check your profile', 'The profile still appears in your account after removal. Check your profile before trying again.', { profileDid: did, notTold: appName(action) });
+    return note(res, 502, 'Check your profile', 'The profile still appears in your account after removal. Check your profile before trying again.', { profileDid: did, profileHandle: readBack?.handle, notTold: appName(action) });
   });
 
   return router;

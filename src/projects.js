@@ -7,11 +7,11 @@ import { diffRecords } from './confirm/diff.js';
 import { tocToText } from './rules/toc-mermaid.mjs';
 import { guardedSession } from './auth/guarded-session.js';
 import { createFunding, fundingRecord } from './funding.js';
+import { projectUrl } from './pageUrls.js';
 
 // Fields a draft can't change on an existing project: the editor names contributors,
 // and the handover fields are written by their own approved actions.
 const managed = ['contributors', 'readings', 'movedTo', 'offeredTo', 'movedFrom', 'createdAt'];
-export const projectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
 const uriFor = (did, collection, key) => `at://${did}/${collection}/${key}`;
 const changed = () => new ProjectWriteError('This record changed elsewhere. Ask your agent to prepare it again.', { code: 'InvalidSwap' });
 // Every theory version that belongs to a page, shown on it or not, so the

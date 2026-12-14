@@ -10,6 +10,7 @@ import { createApi, ProfileError } from '../rules/api.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { suppressedDids } from '../rules/moderation.js';
 import { guardedSession } from '../auth/guarded-session.js';
+import { profileUrl, projectUrl } from '../pageUrls.js';
 
 export class ToolError extends Error {}
 
@@ -39,7 +40,6 @@ export function validateArgs(schema, args) {
   return null;
 }
 
-const appProjectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
 const AT_PROJECT = /^at:\/\/([^/]+)\/org\.itfti\.project\/([^/?#]+)$/;
 
 // project_get reads live from the account; project_search reads the index.
@@ -79,7 +79,7 @@ function buildProjectReadTools({ identity, projectIndex, projects, suppressed })
       const account = await projects.account(did);
       const [latest, ...earlier] = found.theories;
       return {
-        uri: found.uri, url: appProjectUrl(did, key), account, cid: found.cid, project: found.record,
+        uri: found.uri, url: projectUrl(did, key, account?.handle), account, cid: found.cid, project: found.record,
         theoryOfChange: latest ? {
           uri: latest.uri, cid: latest.cid, record: latest.record, text: projects.theoryText(latest.record),
         } : null,
@@ -106,7 +106,7 @@ function buildProjectReadTools({ identity, projectIndex, projects, suppressed })
       return {
         projects: found.map((p) => ({
           uri: p.uri,
-          url: appProjectUrl(p.did, p.key),
+          url: projectUrl(p.did, p.key, p.handle),
           did: p.did,
           handle: p.handle,
           name: p.record?.name,
@@ -187,7 +187,6 @@ export function buildReadTools({ identity, profileIndex, projectIndex, projects,
 }
 
 const recordProblem = (err) => new ToolError(err instanceof Error && err.message ? err.message : 'That input was not accepted.');
-const publicProfileUrl = (did) => `https://app.itfti.org/profile/${encodeURIComponent(did)}`;
 const staleUpdate = 'Your profile changed since you reviewed it. Prepare a fresh draft and ask the person to approve the new changes.';
 const checkProfile = 'The save could not be verified. Read the public profile before preparing another update.';
 const noPublishingPermission = 'This connection cannot publish from chat. Allow text publishing when you sign in, or use browser confirmation.';
@@ -213,7 +212,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
     ? auth.canPublishProfileUpdate?.(ctx) : auth.canPublishText?.(ctx);
   const profileTarget = async (did, current) => {
     const account = current ?? await identity.readIdentity?.(did)?.catch(() => null);
-    return { did, handle: account?.handle ?? did, url: publicProfileUrl(did) };
+    return { did, handle: account?.handle ?? did, url: profileUrl(did, account?.handle) };
   };
   async function applyReviewed(id, action, ctx) {
     if (!auth.canPublishProfileUpdate?.(ctx) && !auth.canPublishText?.(ctx)) {
@@ -264,7 +263,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
     }
     profileIndex.upsert({ did, handle: readBack.handle, record: readBack.record, cid: readBack.cid });
     logger.info(`Profile published in client for ${did}`);
-    return { published: true, profileUrl: publicProfileUrl(did), cid: readBack.cid };
+    return { published: true, profileUrl: profileUrl(did, readBack.handle), cid: readBack.cid };
   }
 
   return [

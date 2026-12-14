@@ -1,17 +1,17 @@
 import { el } from './dom.js';
 import { validDid } from './profile.js';
+import { validHandle } from './addresses.js';
 
 // Find a Bluesky account by name or handle: an ARIA combobox over the public
 // Bluesky typeahead (app.bsky.actor.searchActorsTypeahead). It suggests; it
 // never decides. Choosing hands the caller the handle, and the caller resolves
 // and verifies it as for a typed handle. A typed DID is accepted but never
 // suggested or shown back.
-const HANDLE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const DEBOUNCE_MS = 200;
 const SEARCHING_MS = 400;
 let fieldCount = 0;
 
-export const validHandle = (value) => typeof value === 'string' && value !== 'handle.invalid' && value.length <= 253 && HANDLE.test(value);
+export { validHandle };
 
 // The first letter of the name, or of the handle, stands in for a missing photo.
 export function accountInitial(actor) {

@@ -684,7 +684,8 @@ test('a published profile links to it, and the profile pages never claim the app
     const { id } = await publishPending(base);
     const html = await (await post(base, id)).text();
     assert.match(html, /<h1>Profile published<\/h1>/);
-    assert.ok(html.includes(`<a href="https://app.itfti.org/profile/${encodeURIComponent(alice)}">See your profile</a>`));
+    // The handle was just read back, so the link uses it (itfti-website#163).
+    assert.ok(html.includes('<a href="https://app.itfti.org/profile/alice.example.test">See your profile</a>'));
     // The profile flow has no wait tool: the app learns the outcome only by reading the profile.
     assert.doesNotMatch(html, /has been told/);
     const cancelled = await (await post(base, (await publishPending(base)).id, { decision: 'cancel' })).text();
@@ -730,6 +731,8 @@ test('profile results say the app isn’t told, and a removal page heads the rec
   assert.match(cancelled, /<p class="next-step">Claude isn’t told about this\. Go back to the chat and tell it\.<\/p>/);
   assert.doesNotMatch(cancelled, /has been told/);
   assert.match(messagePage('Check your profile', 'Check it.', { notTold: '', profileDid: 'did:plc:abcdefghijklmnopqrstuvwx' }), /See your profile/);
+  // No handle at hand: the DID form.
+  assert.ok(messagePage('Check your profile', 'Check it.', { profileDid: 'did:plc:abcdefghijklmnopqrstuvwx' }).includes('href="https://app.itfti.org/profile/did%3Aplc%3Aabcdefghijklmnopqrstuvwx"'));
   const removal = confirmPage({ id: 'x'.repeat(43), action: 'unpublish', handle: 'alice.example.test', current: { summary: 'Fictional summary.' }, expiresAt: new Date(Date.now() + 600000).toISOString() });
   assert.match(removal, /<h2>Profile to remove<\/h2>/);
   assert.match(removal, /class="preview removal"/);

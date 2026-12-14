@@ -1,4 +1,4 @@
-import { validHandle } from './account-search.js';
+import { validHandle } from './addresses.js';
 
 // How the app names an account: its Bluesky display name, then its @handle.
 // A DID is an address, never a name, so it is never shown in its place. An

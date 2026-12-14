@@ -228,7 +228,7 @@ test('removal identifies only the records being deleted and leaves other reading
 });
 
 test('message pages escape notes, messages, headings and link attributes', () => {
-  const publicUrl = 'https://app.itfti.org/project/did%3Aplc%3Aexample/key?x=1&y=2';
+  const publicUrl = 'https://app.itfti.org/project/did%3Aplc%3Aexample/key';
   const html = projectMessagePage({ title: unsafe, message: unsafe, note: unsafe, publicUrl, retryUrl: 'https://mcp.example.test/confirm/retry' });
   assert.equal(html.split(escapeHtml(unsafe)).length - 1, 4);
   assert.ok(!html.includes(unsafe));
@@ -239,6 +239,21 @@ test('message pages escape notes, messages, headings and link attributes', () =>
   for (const url of ['javascript:alert(1)', '//other.example.test/', '/\\other.example.test/']) {
     const refused = projectMessagePage({ title: 'Refused', message: 'Refused', publicUrl: url, retryUrl: url });
     assert.doesNotMatch(refused, /View your published project|Review and retry/);
+  }
+});
+
+test('message pages link project and profile pages by handle or DID, and nothing else', () => {
+  const link = (publicUrl) => projectMessagePage({ title: 'Done', message: 'Done', publicUrl });
+  for (const url of ['https://app.itfti.org/project/citizen-infra.org/3mwcj3b6uak4a', 'https://app.itfti.org/project/did%3Aplc%3Abbbbbbbbbbbbbbbbbbbbbbbb/3mwcj3b6uak4a']) {
+    assert.ok(link(url).includes(`<a href="${url}">View the project page</a>`), url);
+  }
+  for (const url of ['https://app.itfti.org/profile/citizen-infra.org', 'https://app.itfti.org/profile/did%3Aplc%3Abbbbbbbbbbbbbbbbbbbbbbbb']) {
+    assert.ok(link(url).includes(`<a href="${url}">See it on your profile</a>`), url);
+  }
+  for (const url of ['https://app.itfti.org/project/a.example/key?x=1', 'https://app.itfti.org/project/a.example/key/toc/t1',
+    'https://app.itfti.org/project/a.example', 'https://app.itfti.org/project/a.example/"onmouseover', 'https://app.itfti.org.example/project/a.example/key',
+    'http://app.itfti.org/project/a.example/key', 'https://app.itfti.org/profile/a.example/more']) {
+    assert.doesNotMatch(link(url), /View the project page|See it on your profile/, url);
   }
 });
 

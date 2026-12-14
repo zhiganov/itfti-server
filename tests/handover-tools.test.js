@@ -122,7 +122,8 @@ test('the holder marks the page moved and removes what is left behind, except a 
     assert.equal((await post(base, prepared.pendingId)).status, 200);
     const done = payload(await call(base, 'project_publish_wait', { pendingId: prepared.pendingId }));
     assert.equal(done.status, 'approved');
-    assert.equal(done.publicUrl, `https://app.itfti.org/project/${encodeURIComponent(OTHER)}/${NEW_KEY}`);
+    // The new owner's handle was read for the preview, so the link uses it (itfti-website#163).
+    assert.equal(done.publicUrl, `https://app.itfti.org/project/maple-desk.example.test/${NEW_KEY}`);
     const moved = w.records.get(oldUri).value;
     assert.equal(moved.movedTo, newUri);
     assert.equal(Object.hasOwn(moved, 'offeredTo'), false);

@@ -1797,10 +1797,11 @@ test('a leading @ and surrounding spaces are stripped from the handle at /auth/l
   }
 });
 
-test('the MCP asks for every app collection, funding included, now that it has funding tools', async () => {
+test('the MCP asks for every ItFtI collection, funding included, and leaves out what it has no tools for', async () => {
   const { SCOPE: APP_SCOPE } = await import('../src/rules/config.js');
   assert.match(SCOPE, /repo:org\.itfti\.funding/);
-  assert.equal(SCOPE, APP_SCOPE);
+  assert.equal(SCOPE, 'atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution');
+  for (const scope of APP_SCOPE.split(' ').filter((s) => s.startsWith('repo:org.itfti.'))) assert.ok(SCOPE.split(' ').includes(scope), scope);
 });
 
 test('the consent page has its own title, and clientName gives a registered app its name', async () => {

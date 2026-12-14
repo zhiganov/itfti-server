@@ -5,7 +5,8 @@ import definitions from '../lexicons/org.itfti.defs.json' with { type: 'json' };
 import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type: 'json' };
 import funding from '../lexicons/org.itfti.funding.json' with { type: 'json' };
 import contribution from '../lexicons/org.itfti.contribution.json' with { type: 'json' };
-import { evidenceUrl, httpsUrl } from './profile.js';
+import { evidenceUrl, httpsUrl, validDid } from './profile.js';
+import { addressActor, normaliseHandle } from './addresses.js';
 import { tocToText } from './toc-mermaid.mjs';
 import { accountName, handleOf, NO_HANDLE } from './account-names.js';
 
@@ -45,15 +46,26 @@ export function recordRef(uri, collection) {
   return { actor: match[1], key: match[3] };
 }
 
-export function projectPath(actor, key, theoryKey) {
+function pagePath(actor, key, theoryKey) {
   const path = `/project/${encodeURIComponent(actor)}/${encodeURIComponent(key)}`;
   return theoryKey ? `${path}/toc/${encodeURIComponent(theoryKey)}` : path;
 }
 
+// The handle form when the account's handle is known (#163), else the DID form.
+export const projectPath = (actor, key, theoryKey) => pagePath(addressActor(actor), key, theoryKey);
+
+// Always the DID form: it keeps working if the handle changes.
+export function permanentProjectPath(did, key, theoryKey) {
+  if (!validDid(did)) throw new Error('Use a valid ATProto DID.');
+  return pagePath(did, key, theoryKey);
+}
+
+// actor is a DID or a handle (lowercase, without "@"), as in the address.
 export function parseProjectPath(path) {
   if (!path.startsWith('/project/')) return null;
   try {
-    const [, , actor, key, segment, theoryKey, ...extra] = path.split('/').map(decodeURIComponent);
+    const [, , rawActor, key, segment, theoryKey, ...extra] = path.split('/').map(decodeURIComponent);
+    const actor = validDid(rawActor) ? rawActor : normaliseHandle(rawActor);
     if (!actor || !validRkey(key) || extra.length ||
       (segment !== undefined && (segment !== 'toc' || !validRkey(theoryKey)))) return null;
     return { actor, key, theoryKey };
@@ -65,8 +77,12 @@ export function parseProjectPath(path) {
 export async function projectPageHolder(api, did) {
   const identity = await api.readIdentity(did).catch(() => null);
   const handle = handleOf(identity);
+  const name = accountName(identity);
   return {
-    name: accountName(identity),
+    did,
+    name,
+    // "Name (@handle)": a display name alone can be anything (itfti-website#147).
+    label: handle && name !== handle ? `${name} (${handle})` : name,
     handle: handle || NO_HANDLE,
     url: `https://bsky.app/profile/${encodeURIComponent(handle ? handle.slice(1) : did)}`,
   };

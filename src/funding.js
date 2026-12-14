@@ -4,10 +4,10 @@ import { FUNDING, PROJECT, fundingForProject, recordRef, sortFunding, validRkey,
 import { recordsEqual } from './rules/profile.js';
 import { diffRecords } from './confirm/diff.js';
 import { guardedSession } from './auth/guarded-session.js';
+import { projectUrl } from './pageUrls.js';
 
 const uriFor = (did, collection, key) => `at://${did}/${collection}/${key}`;
 const changed = () => new ProjectWriteError('This record changed elsewhere. Ask your agent to prepare it again.', { code: 'InvalidSwap' });
-const appProjectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
 // The fields an agent may set. The project, dates and funder file are managed here.
 const entryFields = ['funder', 'outcome', 'programme', 'year', 'kind', 'amount', 'evidence'];
 
@@ -125,7 +125,7 @@ export function createFunding({ api = createApi(guardFetcher()), now = () => new
       ? await api.updateFunding(writer, candidate.fundingKey, candidate.funding, expectedCid)
       : await api.createFunding(writer, candidate.funding, candidate.fundingKey);
     const saved = await verify(did, candidate.fundingKey, candidate.funding, written);
-    return { status: 'approved', uris: [saved.uri], publicUrl: appProjectUrl(did, candidate.projectKey) };
+    return { status: 'approved', uris: [saved.uri], publicUrl: projectUrl(did, candidate.projectKey) };
   }
 
   async function remove(session, action, candidate, expectedCid, { canWrite = () => true } = {}) {
@@ -137,7 +137,7 @@ export function createFunding({ api = createApi(guardFetcher()), now = () => new
     if (await readEntry(did, candidate.fundingKey)) throw new Error('The removed funding entry is still present. Check it before trying again.');
     return {
       status: 'approved', uris: [uriFor(did, FUNDING, candidate.fundingKey)],
-      publicUrl: candidate.projectKey ? appProjectUrl(did, candidate.projectKey) : undefined,
+      publicUrl: candidate.projectKey ? projectUrl(did, candidate.projectKey) : undefined,
     };
   }
 
