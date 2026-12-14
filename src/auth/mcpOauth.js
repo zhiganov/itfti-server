@@ -862,7 +862,7 @@ export function createMcpOauth({
         const grant = external ? client?.externalRefresh : client;
         if (!client?.did || !grant || grant.refreshDid !== client.did || !isString(refresh_token) ||
           !grant.refreshTokenHash || !Number.isFinite(grant.refreshTokenExpiresAt) ||
-          grant.refreshTokenExpiresAt <= now()) {
+          grant.refreshTokenExpiresAt <= now() || issuing.has(client_id)) {
           return res.status(400).json({ error: 'invalid_grant' });
         }
         if (!grantMatches(grant, resource)) return res.status(400).json({ error: 'invalid_target' });
@@ -873,7 +873,7 @@ export function createMcpOauth({
         }
         const presented = Buffer.from(hash, 'hex');
         const stored = Buffer.from(grant.refreshTokenHash, 'hex');
-        if (issuing.has(client_id) || presented.length !== stored.length || !crypto.timingSafeEqual(presented, stored)) {
+        if (presented.length !== stored.length || !crypto.timingSafeEqual(presented, stored)) {
           return res.status(400).json({ error: 'invalid_grant' });
         }
         return res.json(await issueTokens(client, { did: grant.refreshDid, resource: grant.resource, rotating: true }));

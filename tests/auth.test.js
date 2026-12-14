@@ -1531,16 +1531,42 @@ function gateNextSave(store) {
   let entered;
   const reached = new Promise((r) => { entered = r; });
   let first = true;
-  store.saveNow = async () => {
+  store.saveNow = async (...options) => {
     if (first) {
       first = false;
       entered();
       await gate;
     }
-    return real();
+    return real(...options);
   };
   return { reached, release };
 }
+
+test('a duplicate refresh during rotation does not revoke the grant being saved', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    const first = await (await signIn(t, fake, client, USER, 'one')).res.json();
+    const held = gateNextSave(t.store);
+    const pending = refreshWith(t, client, first.refresh_token);
+    try {
+      await held.reached;
+      const duplicate = await refreshWith(t, client, first.refresh_token);
+      assert.equal(duplicate.status, 400);
+      assert.deepEqual(await duplicate.json(), { error: 'invalid_grant' });
+    } finally {
+      held.release();
+    }
+    const rotated = await pending;
+    assert.equal(rotated.status, 200);
+    const { access_token, refresh_token } = await rotated.json();
+    assert.ok(t.auth.verifyMcpToken(access_token));
+    assert.equal((await refreshWith(t, client, refresh_token)).status, 200);
+  } finally {
+    await t.cleanup();
+  }
+});
 
 test('a refresh in flight during a sign-out yields no usable token', async () => {
   const fake = fakeAtprotoClient();
