@@ -17,23 +17,49 @@ export function normaliseHandle(value) {
 
 const isDid = (value) => typeof value === 'string' && /^did:[a-z]+:\S+$/.test(value);
 
-// For this session only: handles the appview or a two-way check verified.
-const handles = new Map();
+// Handles the appview or a two-way check verified. The browser keeps them for a
+// session; the server vendors this module and runs for days, so the cache is
+// capped and entries age out (itfti-website#165). Map order is oldest first.
+export const MAX_HANDLES = 5000;
+export const HANDLE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const handles = new Map(); // did -> { handle, at }
+const owners = new Map(); // handle -> did
+let now = () => Date.now();
 
 export function rememberHandle(did, handle) {
   const known = normaliseHandle(handle);
   if (!isDid(did) || !known) return;
   // A handle names one account at a time.
-  for (const [other, value] of handles) if (value === known && other !== did) handles.delete(other);
-  handles.set(did, known);
+  const previous = owners.get(known);
+  if (previous && previous !== did) handles.delete(previous);
+  forgetHandle(did);
+  handles.set(did, { handle: known, at: now() });
+  owners.set(known, did);
+  while (handles.size > MAX_HANDLES) forgetHandle(handles.keys().next().value);
 }
 
 // The account no longer shows a verified handle.
 export function forgetHandle(did) {
+  const entry = handles.get(did);
+  if (!entry) return;
   handles.delete(did);
+  if (owners.get(entry.handle) === did) owners.delete(entry.handle);
 }
 
-export const knownHandle = (did) => handles.get(did) || '';
+export function knownHandle(did) {
+  const entry = handles.get(did);
+  if (!entry) return '';
+  if (now() - entry.at > HANDLE_MAX_AGE_MS) {
+    forgetHandle(did);
+    return '';
+  }
+  return entry.handle;
+}
+
+// For tests: the cache size, a clock, and a way to start empty.
+export const handleCount = () => handles.size;
+export function setHandleClock(clock) { now = clock || (() => Date.now()); }
+export function clearHandles() { handles.clear(); owners.clear(); }
 
 // The handle form when it is known, else the actor as given.
 export function addressActor(actor) {

@@ -1,6 +1,6 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "17eb3f20db8048484e40661eaad141c3a46cd82d",
+  "commit": "043dc088ea8a5490a014a74c828df5aae581f4f9",
   "files": [
     {
       "upstream": "app/src/profile.js",
@@ -50,7 +50,7 @@
     {
       "upstream": "app/src/addresses.js",
       "local": "src/rules/addresses.js",
-      "sha256": "76e3f94051570424436d5d4911a7f867438491cf8dcc383acf75e78f812a7476"
+      "sha256": "d3daeabf724bb152a5516a3ac6b7297737c81f0eac6c4c903b2d475d72336198"
     },
     {
       "upstream": "app/src/dom.js",
