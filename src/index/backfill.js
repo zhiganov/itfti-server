@@ -4,6 +4,7 @@ import { suppressedDids } from '../rules/moderation.js';
 import { InvalidProfileError } from '../atproto/identity.js';
 
 const PAGE_LIMIT = 1000;
+const MAX_RELAY_ARRAY_ITEMS = 2 * PAGE_LIMIT;
 const MAX_PAGES = 100;
 const CONCURRENCY = 5;
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
@@ -19,7 +20,7 @@ export function createBackfill({
   relayUrl,
   collection = COLLECTION,
   label = 'profile',
-  fetcher = boundedFetch,
+  fetcher = (url, init) => boundedFetch(url, init, undefined, { maxArrayItems: MAX_RELAY_ARRAY_ITEMS }),
   suppressed = suppressedDids,
   intervalMs = SIX_HOURS_MS,
   logger = console,

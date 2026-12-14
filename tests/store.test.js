@@ -120,7 +120,7 @@ test('corrupt plain JSON leaves map empty with one warning', async () => {
   });
 });
 
-test('only dirty stores are written; start/stop manage the timer', async () => {
+test('only dirty stores are written', async () => {
   await withDir(async (dir) => {
     const store = createStore({ dir, key: makeKey(), logger: stubLogger() });
     store.register('a', new Map([['k', 1]]));
@@ -128,8 +128,39 @@ test('only dirty stores are written; start/stop manage the timer', async () => {
     store.markDirty('a');
     await store.saveNow();
     assert.deepEqual((await fs.readdir(dir)).sort(), ['a.json']);
-    store.start();
-    store.stop();
+  });
+});
+
+test('start installs one unrefed auto-save timer that writes, and stop clears it', { timeout: 2000 }, async (t) => {
+  await withDir(async (dir) => {
+    const store = createStore({ dir, logger: stubLogger() });
+    const m = new Map([['key', 1]]);
+    store.register('index', m);
+    store.markDirty('index');
+    const saved = Promise.withResolvers();
+    const rename = fs.rename;
+    t.mock.method(fs, 'rename', async (...args) => {
+      await rename(...args);
+      saved.resolve();
+    });
+    const handle = { unref: t.mock.fn() };
+    const setInterval = t.mock.method(globalThis, 'setInterval', () => handle);
+    const clearInterval = t.mock.method(globalThis, 'clearInterval', () => {});
+    try {
+      store.start();
+      store.start();
+      assert.equal(setInterval.mock.callCount(), 1);
+      assert.equal(handle.unref.mock.callCount(), 1);
+      const [tick, interval] = setInterval.mock.calls[0].arguments;
+      assert.equal(interval, 30_000);
+      tick();
+      await saved.promise;
+      await store.saveNow();
+      assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'index.json'), 'utf8')), [['key', 1]]);
+    } finally {
+      store.stop();
+    }
+    assert.deepEqual(clearInterval.mock.calls.map(({ arguments: args }) => args), [[handle]]);
   });
 });
 
@@ -186,19 +217,39 @@ test('truncated auth tag is rejected', async () => {
   });
 });
 
-test('saveNow during an in-flight save waits for both writes and keeps latest data', async () => {
+test('saveNow during an in-flight save waits for both writes and keeps latest data', { timeout: 2000 }, async (t) => {
   await withDir(async (dir) => {
     const store = createStore({ dir, key: makeKey(), logger: stubLogger() });
     const m = new Map([['k', 1]]);
     store.register('a', m);
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const writeFile = fs.writeFile;
+    const snapshots = [];
+    t.mock.method(fs, 'mkdir', async () => {});
+    t.mock.method(fs, 'writeFile', async (file, bytes, options) => {
+      snapshots.push(JSON.parse(bytes));
+      if (snapshots.length === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return writeFile(file, bytes, options);
+    });
     store.markDirty('a');
     const first = store.saveNow();
-    m.set('k', 2);
-    store.markDirty('a');
-    let firstDone = false;
-    first.then(() => { firstDone = true; });
-    await store.saveNow();
-    assert.ok(firstDone);
+    let second;
+    try {
+      await Promise.race([started.promise, first.then(() => assert.fail('the first save did not attempt a write'))]);
+      m.set('k', 2);
+      store.markDirty('a');
+      second = store.saveNow();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(snapshots, [[['k', 1]]]);
+    } finally {
+      release.resolve();
+      await Promise.all([first, second]);
+    }
+    assert.deepEqual(snapshots, [[['k', 1]], [['k', 2]]]);
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'a.json'), 'utf8')), [['k', 2]]);
     await assert.rejects(fs.stat(path.join(dir, 'a.json.tmp')));
   });

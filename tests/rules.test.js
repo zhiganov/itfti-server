@@ -56,13 +56,17 @@ test('schema errors name the support link rather than the record field', () => {
   });
 });
 
-test('fieldsFrom round-trips a made record', () => {
+test('fieldsFrom and makeRecord keep reports and links when rebuilding a profile', () => {
   const fields = {
     summary: 'Facilitation and civic tech.',
     areas: 'governance\ncommons',
-    supportProfile: '',
-    badge: '',
-    reports: [],
+    supportProfile: 'https://support.example.test/repair',
+    badge: 'https://repair.example.test/impact-card',
+    reports: [{
+      id: 'repair-log', revision: '1', title: 'Fictional repair log',
+      url: 'https://repair.example.test/report', statusUrl: 'https://repair.example.test/status',
+      provenance: 'self-report', state: 'current',
+    }],
   };
   const back = fieldsFrom(makeRecord(fields));
   assert.equal(back.summary, fields.summary);
@@ -70,4 +74,5 @@ test('fieldsFrom round-trips a made record', () => {
   assert.equal(back.supportProfile, fields.supportProfile);
   assert.equal(back.badge, fields.badge);
   assert.deepEqual(back.reports, fields.reports);
+  assert.deepEqual(makeRecord(back, null, '2026-01-01T00:00:00Z'), makeRecord(fields, null, '2026-01-01T00:00:00Z'));
 });

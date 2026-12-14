@@ -59,6 +59,38 @@ test('pages through the relay, indexes found profiles and skips accounts with no
   assert.ok(index.get(did('c')));
 });
 
+test('the real relay response guard accepts a page of 1,001 fictional accounts', async (t) => {
+  const base32 = 'abcdefghijklmnopqrstuvwxyz234567';
+  const repos = Array.from({ length: 1001 }, (_, i) => ({
+    did: `${did('a').slice(0, -2)}${base32[i >> 5]}${base32[i & 31]}`,
+  }));
+  const requests = t.mock.method(globalThis, 'fetch', async (input) => {
+    const url = new URL(input);
+    assert.equal(url.origin, RELAY);
+    return url.searchParams.has('cursor')
+      ? json({ repos: [{ did: did('b') }] })
+      : json({ repos, cursor: 'next-page' });
+  });
+  const logger = stubLogger();
+  const index = createProfileIndex({ store: fakeStore(), suppressed: new Set() });
+  index.upsert(entry('z'));
+  const reads = new Set();
+  const backfill = createBackfill({
+    profileIndex: index, relayUrl: RELAY, logger, suppressed: new Set(),
+    readProfile: async (actor) => {
+      reads.add(actor);
+      return actor === did('a') ? entry('a') : actor === did('b') ? entry('b') : null;
+    },
+  });
+
+  await backfill.run();
+  assert.equal(requests.mock.callCount(), 2);
+  assert.match(requests.mock.calls[1].arguments[0], /cursor=next-page/);
+  assert.equal(reads.size, 1003);
+  assert.deepEqual(index.dids().sort(), [did('a'), did('b')]);
+  assert.deepEqual(logger.logs.error, []);
+});
+
 test('a record that vanished is removed: both a DID the relay dropped and one whose read is now empty', async () => {
   const { index, backfill } = setup({
     pages: () => ({ repos: ['a', 'b'] }),

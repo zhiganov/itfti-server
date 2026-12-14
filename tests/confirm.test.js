@@ -13,7 +13,7 @@ const PDS = 'https://pds.example.test';
 const REASON = 'Your profile changed since this was prepared. Ask your agent to prepare the update again.';
 
 // A fake PDS-backed world: one repo per DID, a recording session, no network.
-function world({ record = null, failWrite = false, mangleWrite = false, swapError = false, wrongSub = false, revokeOnRestore = false, textPublishing = false } = {}) {
+function world({ record = null, failWrite = false, mangleWrite = false, swapError = false, wrongSub = false, revokeOnRestore = false, textPublishing = false, beforeWrite, retainOnDelete = false } = {}) {
   const repo = new Map();
   if (record) repo.set(alice, { record, cid: 'cid-1' });
   let n = 1;
@@ -69,13 +69,14 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
         async fetchHandler(path, init) {
           const body = JSON.parse(init.body);
           writes.push({ path, body });
+          if (beforeWrite) await beforeWrite();
           if (failWrite) throw new Error('timeout');
           if (swapError) return new Response(JSON.stringify({ error: 'InvalidSwap' }), { status: 409 });
           if (path.endsWith('putRecord')) {
             repo.set(d, { record: mangleWrite ? { ...body.record, summary: 'tampered' } : body.record, cid: `cid-${++n}` });
             return new Response(JSON.stringify({ uri: `at://${d}/org.itfti.profile/self`, cid: `cid-${n}` }), { status: 200 });
           }
-          repo.delete(d);
+          if (!retainOnDelete) repo.delete(d);
           return new Response('{}', { status: 200 });
         },
       };
@@ -100,12 +101,13 @@ const call = (base, name, args = {}, token = 'tok-alice') =>
 const payload = (j) => JSON.parse(j.result.content[0].text);
 const idOf = (confirmUrl) => confirmUrl.split('/confirm/')[1];
 const get = (base, id, headers = {}) => fetch(`${base}/confirm/${id}`, { redirect: 'manual', headers });
-const post = (base, id, { decision = 'confirm', headers = {} } = {}) =>
+const post = (base, id, { decision = 'confirm', headers = {}, signal } = {}) =>
   fetch(`${base}/confirm/${id}`, {
     method: 'POST',
     redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded', origin: BASE, 'x-browser-did': alice, ...headers },
     body: `decision=${decision}`,
+    signal,
   });
 
 const existing = { $type: 'org.itfti.profile', summary: 'Old summary', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' };
@@ -420,8 +422,54 @@ test('POST without a browser session is refused', async () => {
   await withServer(w.app, async (base) => {
     const { id } = await publishPending(base);
     const r = await fetch(`${base}/confirm/${id}`, { method: 'POST', redirect: 'manual', headers: { origin: BASE, 'content-type': 'application/x-www-form-urlencoded' }, body: 'decision=confirm' });
-    assert.ok([302, 401, 403].includes(r.status));
+    assert.equal(r.status, 401);
+    assert.equal(r.headers.get('location'), null);
+    assert.match(r.headers.get('content-type'), /text\/html/);
+    const html = await r.text();
+    assert.ok(html.includes(`href="/auth/login?return=/confirm/${id}">Sign in`));
+    assert.doesNotMatch(html, /<form/i);
     assert.equal(w.writes.length, 0);
+    assert.ok(w.pending.peek(id));
+  });
+});
+
+test('opening a confirmation more than once leaves it available for approval', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    for (let view = 0; view < 2; view++) {
+      const response = await get(base, id, { 'x-browser-did': alice });
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /value="confirm">Publish profile/);
+      assert.equal(w.writes.length, 0);
+    }
+    assert.equal((await post(base, id)).status, 200);
+    assert.equal(w.writes.length, 1);
+  });
+});
+
+test('two overlapping confirmations send just one account write', { timeout: 2000 }, async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const w = world({
+    record: existing,
+    beforeWrite: () => {
+      started.resolve();
+      return release.promise;
+    },
+  });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    const first = post(base, id, { signal: AbortSignal.timeout(1500) });
+    try {
+      await Promise.race([started.promise, first.then(() => assert.fail('the first confirmation did not attempt a write'))]);
+      const second = await post(base, id, { signal: AbortSignal.timeout(1000) });
+      assert.equal(second.status, 404);
+      assert.equal(w.writes.length, 1);
+    } finally {
+      release.resolve();
+      assert.equal((await first).status, 200);
+    }
   });
 });
 
@@ -469,6 +517,18 @@ test('successful unpublish deletes with swapRecord and removes the profile from 
     assert.match(w.writes[0].path, /deleteRecord$/);
     assert.equal(w.writes[0].body.swapRecord, 'cid-1');
     assert.equal(w.index.has(alice), false);
+  });
+});
+
+test('a profile still present after unpublish is retained in the index and reported', async () => {
+  const w = world({ record: existing, retainOnDelete: true });
+  await withServer(w.app, async (base) => {
+    const { confirmUrl } = payload(await call(base, 'profile_unpublish', { expectedCid: 'cid-1' }));
+    const response = await post(base, idOf(confirmUrl));
+    assert.equal(response.status, 502);
+    assert.match(await response.text(), /still appears in your account/);
+    assert.equal(w.writes.length, 1);
+    assert.deepEqual(w.index.get(alice).record, existing);
   });
 });
 
