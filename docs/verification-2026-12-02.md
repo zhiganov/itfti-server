@@ -78,7 +78,7 @@ sign-out and the first Claude Code install test.
 - Token expiry, automatic refresh and sign-out/revocation were not exercised
   in this live cycle.
 - Codex and Claude Code were not install-tested in this cycle.
-- First-week Railway usage and cost have not yet been recorded.
+- First-week Railway usage and cost are recorded below, under 14 December.
 
 The existing fictional tests cover additional confirmation, conflict,
 uncertain-write, expiry and revocation cases. Their coverage is separate from
@@ -113,3 +113,19 @@ Still unverified after this check:
 - No token refresh happened during the 6-minute session.
 - `profile_prepare_update` showed the DID as the handle for a profile that
   didn't exist yet. `profile_get` resolved the handle once the profile existed.
+
+## Railway usage and cost, week to 14 December 2026
+
+Railway's usage API, queried for the `itfti-server` service on 14 December at
+about 07:30 UTC. Prices use Railway's published rates: $10 per GB-month of
+memory, $20 per vCPU-month, $0.05 per GB of egress and $0.15 per GB-month of
+volume.
+
+| Window | Cost | Average memory | Average CPU | Egress | Volume |
+| --- | --- | --- | --- | --- | --- |
+| 7 days | $0.30 | 114 MB | 0.003 vCPU | 0.40 GB | 0.05 GB |
+| Last 24 hours | $0.04 | 97 MB | 0.003 vCPU | 0.06 GB | 0.04 GB |
+
+At this rate the service costs about $1.30 a month. Memory is almost all of
+it. Average memory in the last 24 hours was lower than across the week, so
+there is no sign of a leak.
