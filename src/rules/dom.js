@@ -75,3 +75,30 @@ export function supportLinkField(label, value) {
     help: 'Where you ask for funding, people or advice.',
   });
 }
+
+// A problem with one field, said directly under it and tied to it with
+// aria-describedby and aria-invalid. Focus moves to the field.
+export function showFieldError(control, message) {
+  const id = `${control.id}-error`;
+  let line = control.closest('.field')?.querySelector(`#${id}`);
+  if (!line) {
+    line = el('p', { id, className: 'field-error' });
+    (control.closest('.field') || control.parentElement).append(line);
+  }
+  line.textContent = message;
+  line.hidden = false;
+  control.setAttribute('aria-invalid', 'true');
+  control.setAttribute('aria-describedby', [...new Set([...(control.getAttribute('aria-describedby') || '').split(' ').filter(Boolean), id])].join(' '));
+  control.focus();
+}
+
+export function clearFieldError(control) {
+  const id = `${control.id}-error`;
+  const line = control.closest('.field')?.querySelector(`#${id}`);
+  if (!line || line.hidden) return;
+  line.hidden = true;
+  control.removeAttribute('aria-invalid');
+  const rest = (control.getAttribute('aria-describedby') || '').split(' ').filter((part) => part && part !== id);
+  if (rest.length) control.setAttribute('aria-describedby', rest.join(' '));
+  else control.removeAttribute('aria-describedby');
+}

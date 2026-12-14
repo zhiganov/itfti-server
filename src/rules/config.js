@@ -5,7 +5,8 @@ export const APP_ORIGIN = import.meta.env?.VITE_APP_ORIGIN || DEFAULT_ORIGIN;
 // Certified's organisation profile, its public name, and its location (#136).
 export const CERTIFIED_COLLECTIONS = ['app.certified.actor.organization', 'app.certified.actor.profile', 'app.certified.location'];
 // space:org.itfti.work lets members read and write a group's shared work (#117).
-export const SCOPE = `atproto space:org.itfti.work?authority=* repo:${COLLECTION} repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution ${CERTIFIED_COLLECTIONS.map((nsid) => `repo:${nsid}`).join(' ')}`;
+// org.itfti.group and org.itfti.supports are a guild's own records (#162).
+export const SCOPE = `atproto space:org.itfti.work?authority=* repo:${COLLECTION} repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution repo:org.itfti.group repo:org.itfti.supports ${CERTIFIED_COLLECTIONS.map((nsid) => `repo:${nsid}`).join(' ')}`;
 export const APPVIEW = 'https://public.api.bsky.app';
 export const CONTACT_EMAIL = 'hello@citizeninfra.org';
 export const CONTACT_MAIL = `mailto:${CONTACT_EMAIL}`;

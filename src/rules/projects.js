@@ -5,7 +5,7 @@ import definitions from '../lexicons/org.itfti.defs.json' with { type: 'json' };
 import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type: 'json' };
 import funding from '../lexicons/org.itfti.funding.json' with { type: 'json' };
 import contribution from '../lexicons/org.itfti.contribution.json' with { type: 'json' };
-import { evidenceUrl, httpsUrl, validDid } from './profile.js';
+import { evidenceUrl, httpsUrl, normaliseArea, validDid } from './profile.js';
 import { addressActor, normaliseHandle } from './addresses.js';
 import { tocToText } from './toc-mermaid.mjs';
 import { accountName, handleOf, NO_HANDLE } from './account-names.js';
@@ -97,6 +97,24 @@ export function handoverAgrees(oldUri, oldRecord, newUri, newRecord, { confirmed
   const newActor = recordRef(newUri, PROJECT)?.actor;
   if (!newActor || newRecord?.movedFrom !== oldUri) return false;
   return confirmed ? oldRecord?.movedTo === newUri : oldRecord?.offeredTo === newActor && !oldRecord.movedTo;
+}
+
+// The fields a project page and a guild share, from the editor's form values:
+// each trimmed, and left out of the record when empty.
+export function setPageFields(record, fields) {
+  const optional = {
+    summary: fields.summary.trim(), supportProfile: fields.supportProfile.trim(),
+    areas: [...new Set(fields.areas.split('\n').map(normaliseArea).filter(Boolean))],
+    links: fields.links.map((entry) => ({ ...entry, label: entry.label.trim(), url: entry.url.trim() })),
+    reports: fields.reports.map((entry) => Object.fromEntries(Object.entries(entry)
+      .map(([name, value]) => [name, typeof value === 'string' ? value.trim() : value])
+      .filter(([, value]) => value !== ''))),
+  };
+  for (const [name, value] of Object.entries(optional)) {
+    if (value.length > 0) record[name] = value;
+    else delete record[name];
+  }
+  return record;
 }
 
 export function validateProjectRecord(collection, record) {

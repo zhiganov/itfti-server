@@ -80,8 +80,9 @@ tools. A part needs only that permission, so a contributor who holds no project
 can confirm their part. A connection that signed in before must sign in again
 before its first contribution write.
 It doesn't ask for the app's permissions for groups' shared work
-(`space:org.itfti.work`) or Certified's organisation profile
-(`repo:app.certified.*`): the MCP has no tools for those.
+(`space:org.itfti.work`), Certified's organisation profile
+(`repo:app.certified.*`) or guilds (`repo:org.itfti.group`,
+`repo:org.itfti.supports`): the MCP has no tools for those.
 
 Call `project_publish` with a `draft` object in the
 `itf.project-draft/0.1-local` format. It can include project fields, a
