@@ -26,7 +26,12 @@ function clampLimit(value) {
   return Math.min(MAX_LIMIT, Math.max(1, n));
 }
 
-const sortKey = (e) => e.record?.updatedAt || e.record?.createdAt || '';
+const sortKey = (e) => {
+  const updated = Date.parse(e.record?.updatedAt);
+  if (Number.isFinite(updated)) return updated;
+  const created = Date.parse(e.record?.createdAt);
+  return Number.isFinite(created) ? created : -Infinity;
+};
 // Entries saved before display names were indexed have none until the next re-read.
 const publicView = ({ did, handle, displayName, record, cid }) => ({ did, handle, displayName: displayName ?? '', record, cid });
 
@@ -37,11 +42,19 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
   const profiles = new Map(); // did -> { did, handle, displayName, record, cid, indexedAt }
   store?.register('profiles', profiles);
   const dirty = () => store?.markDirty('profiles');
-  // Every mutation (even removing an absent DID) stamps the DID with a rising
-  // number, so slow readers can tell whether a DID changed while they worked.
+  // Readers hold stamps only while comparing versions around an asynchronous read.
   const touched = new Map(); // did -> stamp
   let stamp = 0;
-  const touch = (did) => touched.set(did, ++stamp);
+  let readers = 0;
+  const touch = (did) => {
+    if (readers) touched.set(did, ++stamp);
+  };
+  function trackChanges() {
+    readers++;
+    return () => {
+      if (--readers === 0) touched.clear();
+    };
+  }
 
   function upsert({ did, handle, displayName = '', record, cid }) {
     touch(did);
@@ -108,9 +121,9 @@ export function createProfileIndex({ store, suppressed = suppressedDids } = {}) 
   // Every indexed DID, suppressed or not, so a backfill can drop stale entries.
   const dids = () => [...profiles.keys()];
 
-  // Last stamp for a DID (0 if never changed in this process) and the current stamp.
+  // Last stamp for a DID during the tracked reads (0 if untouched), and the current stamp.
   const version = (did) => touched.get(did) || 0;
   const seq = () => stamp;
 
-  return { upsert, remove, get, search, listAreas, dids, version, seq };
+  return { upsert, remove, get, search, listAreas, dids, version, seq, trackChanges };
 }

@@ -37,6 +37,7 @@ export function createProfileEventHandler({ profileIndex, readProfile, suppresse
       profileIndex.remove(did);
       return;
     }
+    const releaseTracking = profileIndex.trackChanges?.();
     const before = profileIndex.version(did);
     try {
       const found = await readProfile(did);
@@ -48,6 +49,8 @@ export function createProfileEventHandler({ profileIndex, readProfile, suppresse
         profileIndex.remove(did);
       }
       logger.error(`Could not read the profile for ${did}: ${err.message}`);
+    } finally {
+      releaseTracking?.();
     }
   };
 }
@@ -102,14 +105,21 @@ export function createJetstream({
 
   // A configured URL that predates a route still gets that route's collection.
   const streamUrl = (() => {
-    const wanted = new URL(url).searchParams.getAll('wantedCollections');
-    const missing = routes.map((route) => route.collection).filter((c, i, all) => !wanted.includes(c) && all.indexOf(c) === i);
-    return missing.reduce((u, c) => `${u}&wantedCollections=${encodeURIComponent(c)}`, url);
+    const stream = new URL(url);
+    const wanted = new Set(stream.searchParams.getAll('wantedCollections'));
+    for (const { collection } of routes) {
+      if (wanted.has(collection)) continue;
+      wanted.add(collection);
+      stream.searchParams.append('wantedCollections', collection);
+    }
+    return stream;
   })();
 
   function connectUrl() {
     const cursor = cursorStore.get();
-    return cursor ? `${streamUrl}&cursor=${cursor}` : streamUrl;
+    const target = new URL(streamUrl);
+    if (cursor) target.searchParams.set('cursor', String(cursor));
+    return target.href;
   }
 
   async function handleMessage(raw) {

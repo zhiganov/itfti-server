@@ -72,13 +72,20 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
     const { id } = req.params;
     const back = { backTo: validPendingId(id) ? id : undefined };
     if (!isSameOrigin(req, publicBaseUrl)) return note(res, 403, 'This didn’t come from the confirmation page', 'This request did not come from the confirmation page. Nothing was changed.', back);
+    if (!back.backTo) return note(res, 404, 'Link not found', GONE_MESSAGE);
     const session = auth.getBrowserSession(req);
-    if (!session) return page(res, 401, loginLinkPage(`/confirm/${validPendingId(id) ? id : ''}`));
+    if (!session) return page(res, 401, loginLinkPage(`/confirm/${id}`));
     const decision = req.body?.decision;
     if (decision !== 'confirm' && decision !== 'cancel') return note(res, 400, 'Choose an action', 'Choose Publish profile, Remove profile or Cancel. Nothing was changed.', back);
     const waiting = pending.peek(id);
     if (!waiting) return note(res, 404, 'Link not found', GONE_MESSAGE);
     if (waiting.did !== session.did) return page(res, 403, differentAccountPage(id));
+
+    const oauthSession = decision === 'confirm' ? await auth.restoreSession(waiting.did) : null;
+    if (decision === 'confirm' && !oauthSession) {
+      outcome(waiting.did, waiting.action, 'refused: no account session');
+      return page(res, 401, loginLinkPage(`/confirm/${id}`, { expired: true }));
+    }
 
     // Single use: consume before anything is written, so no retry or replay can follow.
     const action = pending.take(id);
@@ -100,12 +107,6 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
       outcome(did, action.action, 'refused: profile changed');
       return note(res, 409, 'Profile changed', STALE_MESSAGE);
     }
-    const oauthSession = await auth.restoreSession(did);
-    if (!oauthSession) {
-      outcome(did, action.action, 'refused: no account session');
-      return note(res, 401, 'Sign in again', 'Your connection to your account has expired, so nothing was written. Sign in through your agent again, then prepare the update again.');
-    }
-
     if (oauthSession.sub !== did) {
       outcome(did, action.action, 'refused: session is for another account');
       return note(res, 403, 'Nothing was changed', 'The stored connection does not belong to this account, so nothing was written. Sign in through your agent again.');

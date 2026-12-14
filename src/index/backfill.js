@@ -94,6 +94,7 @@ export function createBackfill({
   async function run() {
     if (running) return;
     running = true;
+    const releaseTracking = profileIndex.trackChanges?.();
     try {
       const startSeq = profileIndex.seq();
       let listing;
@@ -129,6 +130,7 @@ export function createBackfill({
         }
       }
     } finally {
+      releaseTracking?.();
       running = false;
     }
   }

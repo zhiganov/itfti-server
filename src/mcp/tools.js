@@ -6,7 +6,7 @@ import { makeRecord, recordsEqual, validateRecord } from '../rules/profile.js';
 import { fieldsFrom } from '../rules/fields.js';
 import { diffRecords } from '../confirm/diff.js';
 import { createPending } from '../confirm/pending.js';
-import { createApi, ProfileError } from '../rules/api.js';
+import { createApi, HandleNotFoundError, ProfileError } from '../rules/api.js';
 import { guardFetcher } from '../atproto/safeFetch.js';
 import { suppressedDids } from '../rules/moderation.js';
 import { guardedSession } from '../auth/guarded-session.js';
@@ -143,8 +143,9 @@ export function buildReadTools({ identity, profileIndex, projectIndex, projects,
         let did;
         try {
           did = await identity.resolveActor(wanted);
-        } catch {
-          throw new ToolError(`Could not find an account for ${wanted}.`);
+        } catch (err) {
+          if (err instanceof HandleNotFoundError) throw new ToolError(err.message);
+          throw new ToolError(`Could not check the account for ${wanted}. Check the handle or try again.`);
         }
         // A hidden DID is not served from the index and not read from its PDS either.
         if (suppressed.has(did)) return `No published ItF profile for ${wanted}.`;

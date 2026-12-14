@@ -63,6 +63,7 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
       return d ? { did: d } : null;
     },
     async restoreSession(d) {
+      if (sessions.expired) return null;
       if (revokeOnRestore) grants.delete('chat');
       return {
         sub: wrongSub ? bob : d,
@@ -354,6 +355,32 @@ test('GET confirm without a browser session redirects to login', async () => {
     const r = await get(base, id);
     assert.equal(r.status, 302);
     assert.equal(r.headers.get('location'), `/auth/login?return=/confirm/${id}`);
+  });
+});
+
+test('an expired Bluesky session offers sign-in and leaves the change available for review', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    w.sessions.expired = true;
+    const refused = await post(base, id);
+    assert.equal(refused.status, 401);
+    assert.ok((await refused.text()).includes(`href="/auth/login?return=/confirm/${id}">Sign in`));
+    assert.equal(w.writes.length, 0);
+    w.sessions.expired = false;
+    assert.equal((await get(base, id, { 'x-browser-did': alice })).status, 200);
+    assert.equal((await post(base, id)).status, 200);
+    assert.equal(w.writes.length, 1);
+  });
+});
+
+test('an invalid confirmation ID returns a real error page even without a session', async () => {
+  const w = world();
+  await withServer(w.app, async (base) => {
+    const response = await post(base, 'invalid-id', { headers: { 'x-browser-did': '' } });
+    assert.equal(response.status, 404);
+    assert.match(await response.text(), /Link not found/);
+    assert.equal(w.writes.length, 0);
   });
 });
 

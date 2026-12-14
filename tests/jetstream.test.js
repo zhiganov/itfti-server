@@ -61,7 +61,7 @@ const commit = (letter, operation, time_us, over = {}) => ({
   },
 });
 
-function setup({ saved, onEvent } = {}) {
+function setup({ saved, onEvent, url = URL_BASE } = {}) {
   FakeSocket.instances = [];
   const store = fakeStore();
   const cursorStore = createCursorStore(store);
@@ -70,7 +70,7 @@ function setup({ saved, onEvent } = {}) {
   const timers = fakeTimers();
   const logger = stubLogger();
   const js = createJetstream({
-    url: URL_BASE,
+    url,
     cursorStore,
     onEvent: onEvent || (async (e) => { events.push(e); }),
     WebSocketImpl: FakeSocket,
@@ -91,6 +91,14 @@ test('connects without a cursor the first time and with the saved cursor after',
   });
   setup({ saved: 1700000000000000 }).js.start();
   assert.equal(FakeSocket.instances[0].url, `${URL_BASE}&cursor=1700000000000000`);
+});
+
+test('a plain Jetstream URL gets its collection and saved cursor as query parameters', () => {
+  setup({ saved: 500, url: 'wss://jetstream.example.test/subscribe' }).js.start();
+  const url = new URL(FakeSocket.instances[0].url);
+  assert.equal(url.pathname, '/subscribe');
+  assert.equal(url.searchParams.get('wantedCollections'), 'org.itfti.profile');
+  assert.equal(url.searchParams.get('cursor'), '500');
 });
 
 test('a handshake with no open event is terminated at the deadline and retried', () => {
