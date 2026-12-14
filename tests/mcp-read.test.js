@@ -2,11 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/index.js';
 import { did, listen, stubLogger, MCP_HEADERS } from './helpers.js';
+import { buildProjectTools } from '../src/mcp/project-tools.js';
+import { ProjectPermissionError } from '../src/rules/api.js';
 
 const alice = did('a');
 const profile = { did: alice, handle: 'alice.example.test', displayName: 'Alice Example', record: { $type: 'org.itfti.profile', summary: 'Repair guides' }, cid: 'cid-a', source: 'pds' };
 
-function fakes({ verifyMcpToken = async () => null, tools, suppressed, rateLimits, publicBaseUrl = 'https://mcp.example.test' } = {}) {
+const signedIn = async (t) => (t === 'good' ? { did: alice, clientId: 'c' } : null);
+
+function fakes({ verifyMcpToken = signedIn, tools, suppressed, rateLimits, publicBaseUrl = 'https://mcp.example.test' } = {}) {
   const logger = stubLogger();
   const calls = { search: [], read: [] };
   const identity = {
@@ -52,12 +56,22 @@ async function withServer(app, fn) {
   }
 }
 
+// Signed in unless the test says otherwise; authorization: null sends no credential.
+const withAuth = (headers) => {
+  const all = { authorization: 'Bearer good', ...headers };
+  if (all.authorization === null) delete all.authorization;
+  return all;
+};
+const ANONYMOUS = { authorization: null };
 const rpc = (base, body, headers = {}) =>
   fetch(`${base}/mcp`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...MCP_HEADERS, ...headers },
+    headers: withAuth({ 'content-type': 'application/json', ...MCP_HEADERS, ...headers }),
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
+const RESOURCE_METADATA = 'resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource"';
+const SCOPES = 'scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution"';
+const CHALLENGE = `Bearer ${RESOURCE_METADATA}, ${SCOPES}`;
 const call = (base, name, args, headers) =>
   rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, headers).then((r) => r.json());
 const payload = (j) => JSON.parse(j.result.content[0].text);
@@ -77,7 +91,7 @@ test('initialization without a version header negotiates 2025-11-25 rather than 
   await withServer(app, async (base) => {
     const res = await fetch(`${base}/mcp`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: MCP_HEADERS.accept },
+      headers: { 'content-type': 'application/json', accept: MCP_HEADERS.accept, authorization: 'Bearer good' },
       body: JSON.stringify({
         jsonrpc: '2.0', id: 'init', method: 'initialize',
         params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fictional-client', version: '1' } },
@@ -96,7 +110,7 @@ test('subsequent requests require the supported protocol header, including notif
         { jsonrpc: '2.0', id: 7, method: 'tools/list' },
         { jsonrpc: '2.0', method: 'notifications/initialized' },
       ]) {
-        const headers = { 'content-type': 'application/json', accept: MCP_HEADERS.accept };
+        const headers = { 'content-type': 'application/json', accept: MCP_HEADERS.accept, authorization: 'Bearer good' };
         if (version !== undefined) headers['MCP-Protocol-Version'] = version;
         const res = await fetch(`${base}/mcp`, { method: 'POST', headers, body: JSON.stringify(body) });
         assert.equal(res.status, 400, String(version));
@@ -107,8 +121,8 @@ test('subsequent requests require the supported protocol header, including notif
       }
     }
     for (const method of ['GET', 'DELETE']) {
-      assert.equal((await fetch(`${base}/mcp`, { method })).status, 400);
-      assert.equal((await fetch(`${base}/mcp`, { method, headers: { 'MCP-Protocol-Version': '2025-03-26' } })).status, 400);
+      assert.equal((await fetch(`${base}/mcp`, { method, headers: { authorization: 'Bearer good' } })).status, 400);
+      assert.equal((await fetch(`${base}/mcp`, { method, headers: { authorization: 'Bearer good', 'MCP-Protocol-Version': '2025-03-26' } })).status, 400);
     }
     assert.deepEqual(logger.logs.info, [], 'version failures are never dispatched');
   });
@@ -138,7 +152,7 @@ test('the MCP endpoint rejects invalid supplied Origins on every method and perm
   });
 });
 
-test('a bad public URL leaves native public reads available but fails closed for a supplied Origin', async () => {
+test('a bad public URL leaves native signed-in requests available but fails closed for a supplied Origin', async () => {
   const { app } = fakes({ publicBaseUrl: 'not-a-url' });
   await withServer(app, async (base) => {
     const body = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
@@ -274,14 +288,14 @@ test('GET and DELETE /mcp return 405', async () => {
   const { app } = fakes();
   await withServer(app, async (base) => {
     for (const method of ['GET', 'DELETE']) {
-      const res = await fetch(`${base}/mcp`, { method, headers: MCP_HEADERS });
+      const res = await fetch(`${base}/mcp`, { method, headers: { ...MCP_HEADERS, authorization: 'Bearer good' } });
       assert.equal(res.status, 405);
       assert.match(res.headers.get('allow'), /POST/);
     }
   });
 });
 
-test('an invalid bearer gets 401 instead of silently becoming an anonymous reader', async () => {
+test('an invalid bearer gets 401 with the invalid_token challenge', async () => {
   const { app, calls } = fakes();
   await withServer(app, async (base) => {
     const res = await rpc(
@@ -290,8 +304,7 @@ test('an invalid bearer gets 401 instead of silently becoming an anonymous reade
       { authorization: 'Bearer junk' },
     );
     assert.equal(res.status, 401);
-    assert.match(res.headers.get('www-authenticate'), /resource_metadata="https:\/\/mcp\.example\.test\/\.well-known\/oauth-protected-resource"/);
-    assert.match(res.headers.get('www-authenticate'), /error="invalid_token"/);
+    assert.equal(res.headers.get('www-authenticate'), `${CHALLENGE}, error="invalid_token"`);
     assert.equal((await res.json()).error.code, -32001);
     assert.deepEqual(calls.read, []);
   });
@@ -326,8 +339,9 @@ test('bad credentials never run tools or hide behind notifications, while valid 
     }
     assert.deepEqual(ran, []);
     assert.deepEqual(logger.logs.info, []);
-    const anonymous = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
-    assert.equal(anonymous.status, 200, 'no credential still permits public discovery');
+    const anonymous = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, ANONYMOUS);
+    assert.equal(anonymous.status, 401, 'no credential means sign in first, even to list tools');
+    assert.equal(anonymous.headers.get('www-authenticate'), CHALLENGE);
     for (const scheme of ['bearer', 'BEARER', 'bEaReR']) {
       const res = await rpc(base, {
         jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'private', arguments: {} },
@@ -370,20 +384,17 @@ test('logs method, tool and DID, never arguments or tokens', async () => {
   assert.doesNotMatch(all, /tok-good-123|secret-arg/);
 });
 
-test('a tool that requires auth: 401 with WWW-Authenticate when unauthenticated, runs when authenticated', async () => {
+test('a tool call: 401 with WWW-Authenticate when unauthenticated, runs when authenticated', async () => {
   const tools = [
-    { name: 'needs_auth', description: 'x', inputSchema: { type: 'object', properties: {} }, annotations: {}, requiresAuth: true, handler: async (args, ctx) => ({ did: ctx.did }) },
+    { name: 'needs_auth', description: 'x', inputSchema: { type: 'object', properties: {} }, annotations: {}, handler: async (args, ctx) => ({ did: ctx.did }) },
   ];
-  const { app } = fakes({ tools, verifyMcpToken: async (t) => (t === 'good' ? { did: alice, clientId: 'c' } : null) });
+  const { app } = fakes({ tools });
   await withServer(app, async (base) => {
     const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'needs_auth', arguments: {} } };
-    for (const headers of [{}, { authorization: 'Bearer bad' }]) {
+    for (const headers of [ANONYMOUS, { authorization: 'Bearer bad' }]) {
       const res = await rpc(base, body, headers);
       assert.equal(res.status, 401);
-      assert.equal(
-        res.headers.get('www-authenticate'),
-        'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource"' + (headers.authorization ? ', error="invalid_token"' : ''),
-      );
+      assert.equal(res.headers.get('www-authenticate'), CHALLENGE + (headers.authorization ? ', error="invalid_token"' : ''));
     }
     const ok = await rpc(base, body, { authorization: 'Bearer good' });
     assert.equal(ok.status, 200);
@@ -451,8 +462,8 @@ test('POST /mcp is rate limited per IP, harder on callers with no valid token, a
   await withServer(app, async (base) => {
     const ping = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
     const anon = [];
-    for (let i = 0; i < 4; i++) anon.push(await rpc(base, ping));
-    assert.deepEqual(anon.map((r) => r.status), [200, 200, 200, 429]);
+    for (let i = 0; i < 4; i++) anon.push(await rpc(base, ping, ANONYMOUS));
+    assert.deepEqual(anon.map((r) => r.status), [401, 401, 401, 429]);
     const limited = anon[3];
     assert.match(limited.headers.get('content-type'), /json/);
     assert.ok(Number(limited.headers.get('retry-after')) > 0, 'Retry-After is set');
@@ -475,7 +486,7 @@ test('the rate limit runs before the body is read: malformed and oversized reque
   const oversized = JSON.stringify({ pad: 'x'.repeat(70000) });
   await withServer(app, async (base) => {
     const statuses = [];
-    for (const body of [malformed, oversized, malformed, oversized]) statuses.push((await rpc(base, body)).status);
+    for (const body of [malformed, oversized, malformed, oversized]) statuses.push((await rpc(base, body, ANONYMOUS)).status);
     assert.deepEqual(statuses, [400, 413, 429, 429]);
   });
 });
@@ -485,10 +496,76 @@ test('the default limits are 60 a minute without a token and 240 with one', asyn
   await withServer(app, async (base) => {
     const ping = { jsonrpc: '2.0', method: 'notifications/initialized' };
     let anon = 0;
-    for (; anon < 70; anon++) if ((await rpc(base, ping)).status === 429) break;
+    for (; anon < 70; anon++) if ((await rpc(base, ping, ANONYMOUS)).status === 429) break;
     assert.equal(anon, 60, 'the 61st unauthenticated request is refused');
     let authed = 0;
     for (; authed < 250; authed++) if ((await rpc(base, ping, { authorization: 'Bearer good' })).status === 429) break;
     assert.equal(authed, 240, 'the 241st authenticated request is refused');
+  });
+});
+
+test('unauthenticated initialize, tools/list and GET get 401 with the resource metadata and scope challenge (#85)', async () => {
+  const { app, logger } = fakes();
+  await withServer(app, async (base) => {
+    for (const body of [
+      { jsonrpc: '2.0', id: 'init', method: 'initialize', params: {} },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 3, method: 'ping' },
+    ]) {
+      const res = await rpc(base, body, ANONYMOUS);
+      assert.equal(res.status, 401, body.method);
+      assert.equal(res.headers.get('www-authenticate'), CHALLENGE);
+      assert.deepEqual(await res.json(), { jsonrpc: '2.0', id: body.id, error: { code: -32001, message: 'Authentication required' } });
+    }
+    // Sign-in comes before the version check, so a client that sends no version still learns to sign in.
+    const unversioned = await fetch(`${base}/mcp`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
+    });
+    assert.equal(unversioned.status, 401);
+    const get = await fetch(`${base}/mcp`, { headers: MCP_HEADERS });
+    assert.equal(get.status, 401);
+    assert.equal(get.headers.get('www-authenticate'), CHALLENGE);
+    const initialize = await rpc(base, { jsonrpc: '2.0', id: 'init', method: 'initialize', params: {} }, { authorization: 'Bearer expired' });
+    assert.equal(initialize.status, 401);
+    assert.equal(initialize.headers.get('www-authenticate'), `${CHALLENGE}, error="invalid_token"`);
+  });
+  assert.deepEqual(logger.logs.info, ['MCP initialize refused: no access token', 'MCP tools/list refused: no access token', 'MCP ping refused: no access token', 'MCP tools/list refused: no access token']);
+});
+
+test('OPTIONS on the MCP endpoint answers without a token', async () => {
+  const { app } = fakes();
+  await withServer(app, async (base) => {
+    for (const headers of [{}, { origin: 'https://mcp.example.test', 'access-control-request-method': 'POST' }]) {
+      const res = await fetch(`${base}/mcp`, { method: 'OPTIONS', headers });
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('allow'), /POST/);
+    }
+  });
+});
+
+test('tools carry securitySchemes in _meta and top level, base scope by default', async () => {
+  const tools = [{ name: 'spy', description: 'x', inputSchema: { type: 'object', properties: {} }, annotations: {}, handler: async () => 'ran' }];
+  const { app } = fakes({ tools });
+  await withServer(app, async (base) => {
+    const j = await (await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json();
+    const securitySchemes = [{ type: 'oauth2', scopes: ['atproto'] }];
+    assert.deepEqual(j.result.tools, [{ name: 'spy', description: 'x', inputSchema: { type: 'object', properties: {} }, annotations: {}, securitySchemes, _meta: { securitySchemes } }]);
+  });
+});
+
+test('a write the account server refuses for a missing permission answers with its message and an insufficient_scope challenge', async () => {
+  const message = 'Funding needs a new approval. Sign in again to add or change funding.';
+  const tools = buildProjectTools({
+    auth: {}, projects: {}, handover: {}, contributions: {}, pending: {}, publicBaseUrl: 'https://mcp.example.test',
+    funding: { list: async () => { throw new ProjectPermissionError(message); } },
+  });
+  const { app } = fakes({ tools });
+  await withServer(app, async (base) => {
+    const res = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'funding_list', arguments: {} } });
+    assert.equal(res.status, 200);
+    const { result } = await res.json();
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, message);
+    assert.deepEqual(result._meta, { 'mcp/www_authenticate': [`Bearer error="insufficient_scope", ${SCOPES}, ${RESOURCE_METADATA}, error_description="${message}"`] });
   });
 });

@@ -1,5 +1,6 @@
 // The tool registry. Each tool is { name, description, inputSchema, annotations,
-// requiresAuth, handler(args, ctx) }. Later tasks add tools to this array.
+// scopes, handler(args, ctx) }. Every tool needs sign-in; scopes are what the
+// tool needs from it, sent to clients as securitySchemes.
 
 import { DRAFT_FORMAT, parseProfileDraft, applyProfileDraft } from '../rules/draft.js';
 import { makeRecord, recordsEqual, validateRecord } from '../rules/profile.js';
@@ -11,8 +12,12 @@ import { guardFetcher } from '../atproto/safeFetch.js';
 import { suppressedDids } from '../rules/moderation.js';
 import { guardedSession } from '../auth/guarded-session.js';
 import { profileUrl, projectUrl } from '../pageUrls.js';
+import { TOOL_SCOPES } from '../auth/scope.js';
 
 export class ToolError extends Error {}
+// The sign-in this connection holds lacks a permission the tool needs: the
+// handler answers with a scope challenge as well as the message.
+export class ScopeRequiredError extends ToolError {}
 
 const MAX_ACTOR = 253;
 const MAX_QUERY = 200;
@@ -47,7 +52,7 @@ function buildProjectReadTools({ identity, projectIndex, projects, suppressed })
   const tools = [];
   if (projects) tools.push({
     name: 'project_get',
-    description: 'Read a published ItF project by its at:// URI, with its newest theory of change and a list of earlier versions. No sign-in needed.',
+    description: 'Read a published ItF project by its at:// URI, with its newest theory of change and a list of earlier versions.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -56,7 +61,7 @@ function buildProjectReadTools({ identity, projectIndex, projects, suppressed })
       required: ['uri'],
     },
     annotations: { readOnlyHint: true },
-    requiresAuth: false,
+    scopes: TOOL_SCOPES.read,
     async handler({ uri }) {
       const match = AT_PROJECT.exec(uri.trim());
       if (!match) throw new ToolError('Use a project URI like at://<DID or handle>/org.itfti.project/<key>.');
@@ -89,7 +94,7 @@ function buildProjectReadTools({ identity, projectIndex, projects, suppressed })
   });
   if (projectIndex) tools.push({
     name: 'project_search',
-    description: 'Search the public index of ItF projects by text and areas of impact. Includes projects held by accounts without an ItF profile. No sign-in needed.',
+    description: 'Search the public index of ItF projects by text and areas of impact. Includes projects held by accounts without an ItF profile.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -99,7 +104,7 @@ function buildProjectReadTools({ identity, projectIndex, projects, suppressed })
       },
     },
     annotations: { readOnlyHint: true },
-    requiresAuth: false,
+    scopes: TOOL_SCOPES.read,
     async handler({ q, area, limit }) {
       const max = Math.min(MAX_LIMIT, Math.max(1, limit ?? DEFAULT_LIMIT));
       const { projects: found } = projectIndex.search({ q: q ?? '', ...(area !== undefined ? { area } : {}), limit: max });
@@ -128,7 +133,7 @@ export function buildReadTools({ identity, profileIndex, projectIndex, projects,
   return [
     {
       name: 'profile_get',
-      description: 'Read a published ItF profile by Bluesky handle or DID. No sign-in needed.',
+      description: 'Read a published ItF profile by Bluesky handle or DID.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -137,7 +142,7 @@ export function buildReadTools({ identity, profileIndex, projectIndex, projects,
         required: ['actor'],
       },
       annotations: { readOnlyHint: true },
-      requiresAuth: false,
+      scopes: TOOL_SCOPES.read,
       async handler({ actor }) {
         const wanted = actor.trim().replace(/^@/, '');
         let did;
@@ -157,7 +162,7 @@ export function buildReadTools({ identity, profileIndex, projectIndex, projects,
     },
     {
       name: 'profile_search',
-      description: 'Search the public index of ItF profiles by text and areas of impact. No sign-in needed.',
+      description: 'Search the public index of ItF profiles by text and areas of impact.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -167,7 +172,7 @@ export function buildReadTools({ identity, profileIndex, projectIndex, projects,
         },
       },
       annotations: { readOnlyHint: true },
-      requiresAuth: false,
+      scopes: TOOL_SCOPES.read,
       async handler({ q, area, limit }) {
         const max = Math.min(MAX_LIMIT, Math.max(1, limit ?? DEFAULT_LIMIT));
         const { profiles } = profileIndex.search({ q: q ?? '', ...(area !== undefined ? { area } : {}), limit: max });
@@ -279,7 +284,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         required: ['changes'],
       },
       annotations: { readOnlyHint: true },
-      requiresAuth: true,
+      scopes: TOOL_SCOPES.profile,
       async handler({ changes }, ctx) {
         let current;
         try {
@@ -322,7 +327,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         required: ['updateId'],
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
-      requiresAuth: true,
+      scopes: TOOL_SCOPES.profile,
       handler: ({ updateId }, ctx) => applyReviewed(updateId, 'publish', ctx),
     },
     {
@@ -337,7 +342,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         required: ['candidate', 'expectedCid'],
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
-      requiresAuth: true,
+      scopes: TOOL_SCOPES.profile,
       async handler({ candidate, expectedCid }, ctx) {
         const cid = checkCid(expectedCid);
         let record;
@@ -362,7 +367,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         required: ['expectedCid'],
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
-      requiresAuth: true,
+      scopes: TOOL_SCOPES.profile,
       async handler({ expectedCid }, ctx) {
         const cid = checkCid(expectedCid);
         if (auth.canPublishText?.(ctx)) {
@@ -381,7 +386,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
       description: 'Remove the exact reviewed profile prepared by profile_unpublish. Call only after the person has seen the account and removal preview and explicitly approved it in chat.',
       inputSchema: { type: 'object', properties: { approvalId: textApprovalId }, required: ['approvalId'] },
       annotations: { readOnlyHint: false, destructiveHint: true },
-      requiresAuth: true,
+      scopes: TOOL_SCOPES.profile,
       handler: ({ approvalId }, ctx) => applyReviewed(approvalId, 'unpublish', ctx),
     },
     {
@@ -389,7 +394,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
       description: 'Remove publishing permission for the signed-in connection and invalidate its drafts. Keep the connection signed in for reads, drafts and browser-confirmed updates.',
       inputSchema: { type: 'object', properties: {} },
       annotations: { readOnlyHint: false },
-      requiresAuth: true,
+      scopes: TOOL_SCOPES.read,
       async handler(args, ctx) {
         if (!await auth.revokeProfileUpdates?.(ctx)) {
           throw new ToolError('Could not confirm this connection’s publishing permission was revoked. Check the current connection and try again.');
@@ -402,7 +407,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
       description: 'End the ItFtI sign-in for this account and report whether Bluesky acknowledged revocation.',
       inputSchema: { type: 'object', properties: {} },
       annotations: { readOnlyHint: false },
-      requiresAuth: true,
+      scopes: TOOL_SCOPES.read,
       async handler(args, ctx) {
         pending.removeAll(ctx.did);
         const { remoteRevoked, remoteRevocation } = await auth.signOut(ctx.did);

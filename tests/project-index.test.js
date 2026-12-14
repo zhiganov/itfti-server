@@ -6,7 +6,7 @@ import { createProfileIndex } from '../src/index/profileIndex.js';
 import { createBackfill } from '../src/index/backfill.js';
 import { createCursorStore, createJetstream, createProjectEventHandler } from '../src/index/jetstream.js';
 import { createApp } from '../src/index.js';
-import { did, entry, fakeStore, listen, stubLogger, MCP_HEADERS } from './helpers.js';
+import { did, entry, fakeMcpAuth, fakeStore, listen, stubLogger, MCP_HEADERS, SIGNED_IN_MCP_HEADERS } from './helpers.js';
 
 // Every account and project here is fictional.
 const project = (name, { areas = [], summary = `${name} summary.`, createdAt = '2026-01-01T00:00:00Z', updatedAt, ...rest } = {}) => ({
@@ -186,7 +186,7 @@ test('the project backfill lists accounts by the project collection and drops ac
 
 const rpc = (base, body) => fetch(`${base}/mcp`, {
   method: 'POST',
-  headers: { 'content-type': 'application/json', ...MCP_HEADERS },
+  headers: { 'content-type': 'application/json', ...SIGNED_IN_MCP_HEADERS },
   body: JSON.stringify(body),
 }).then((r) => r.json());
 const call = (base, name, args) => rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
@@ -217,15 +217,23 @@ function mcpWorld({ suppressed = new Set(), projectIndex = seeded(suppressed), a
     },
   };
   const profileIndex = createProfileIndex({ store: fakeStore(), suppressed });
-  return createApp({ identity, profileIndex, projectIndex, projects, suppressed });
+  return createApp({ identity, profileIndex, projectIndex, projects, suppressed, auth: fakeMcpAuth(), publicBaseUrl: 'https://mcp.example.test' });
 }
 
-test('the public MCP lists project_get and project_search without sign-in', async () => {
+test('the MCP lists project_get and project_search as read tools, and only to a signed-in caller', async () => {
   await withServer(mcpWorld(), async (base) => {
     const { result } = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const names = result.tools.map((t) => t.name);
-    assert.deepEqual(names, ['profile_get', 'profile_search', 'project_get', 'project_search']);
-    for (const t of result.tools) assert.equal(t.annotations.readOnlyHint, true);
+    assert.deepEqual(names.slice(0, 4), ['profile_get', 'profile_search', 'project_get', 'project_search']);
+    for (const t of result.tools.slice(0, 4)) {
+      assert.equal(t.annotations.readOnlyHint, true);
+      assert.deepEqual(t.securitySchemes, [{ type: 'oauth2', scopes: ['atproto'] }]);
+    }
+    const anonymous = await fetch(`${base}/mcp`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'project_search', arguments: {} } }),
+    });
+    assert.equal(anonymous.status, 401);
   });
 });
 
