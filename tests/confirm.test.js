@@ -25,6 +25,7 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
     async resolveActor() { return alice; },
     async readIdentity() { return { handle: 'alice.example.test' }; },
     async readProfile(d) {
+      await sessions.beforeRead?.();
       const r = repo.get(d);
       return r ? { did: d, handle: `${d === alice ? 'alice' : 'bob'}.example.test`, record: r.record, cid: r.cid, source: `${PDS}/xrpc/com.atproto.repo.getRecord?repo=${d}` } : null;
     },
@@ -63,6 +64,7 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
       return d ? { did: d } : null;
     },
     async restoreSession(d) {
+      if (sessions.expired) return null;
       if (revokeOnRestore) grants.delete('chat');
       return {
         sub: wrongSub ? bob : d,
@@ -100,12 +102,13 @@ const call = (base, name, args = {}, token = 'tok-alice') =>
 const payload = (j) => JSON.parse(j.result.content[0].text);
 const idOf = (confirmUrl) => confirmUrl.split('/confirm/')[1];
 const get = (base, id, headers = {}) => fetch(`${base}/confirm/${id}`, { redirect: 'manual', headers });
-const post = (base, id, { decision = 'confirm', headers = {} } = {}) =>
+const post = (base, id, { decision = 'confirm', headers = {}, signal } = {}) =>
   fetch(`${base}/confirm/${id}`, {
     method: 'POST',
     redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded', origin: BASE, 'x-browser-did': alice, ...headers },
     body: `decision=${decision}`,
+    signal,
   });
 
 const existing = { $type: 'org.itfti.profile', summary: 'Old summary', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' };
@@ -356,6 +359,76 @@ test('GET confirm without a browser session redirects to login', async () => {
     assert.equal(r.headers.get('location'), `/auth/login?return=/confirm/${id}`);
   });
 });
+
+test('an expired Bluesky session offers sign-in and leaves the change available for review', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    w.sessions.expired = true;
+    const refused = await post(base, id);
+    assert.equal(refused.status, 401);
+    assert.ok((await refused.text()).includes(`href="/auth/login?return=/confirm/${id}">Sign in`));
+    assert.equal(w.writes.length, 0);
+    w.sessions.expired = false;
+    assert.equal((await get(base, id, { 'x-browser-did': alice })).status, 200);
+    assert.equal((await post(base, id)).status, 200);
+    assert.equal(w.writes.length, 1);
+  });
+});
+
+test('an invalid confirmation ID returns a real error page even without a session', async () => {
+  const w = world();
+  await withServer(w.app, async (base) => {
+    const response = await post(base, 'invalid-id', { headers: { 'x-browser-did': '' } });
+    assert.equal(response.status, 404);
+    assert.match(await response.text(), /Link not found/);
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+test('signing out during the confirmation read cancels the pending write', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    w.sessions.beforeRead = () => {
+      w.sessions.expired = true;
+      w.pending.removeAll(alice);
+    };
+    assert.equal((await post(base, id)).status, 404);
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+for (const unreadable of [false, true]) {
+  test(`a duplicate confirmation with a ${unreadable ? 'failed' : 'stale'} read reports the action was used`, { timeout: 4000 }, async () => {
+    const w = world({ record: existing });
+    await withServer(w.app, async (base) => {
+      const { id } = await publishPending(base);
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      w.sessions.beforeRead = async () => {
+        delete w.sessions.beforeRead;
+        entered.resolve();
+        await release.promise;
+        if (unreadable) throw new Error('fictional source read failed');
+      };
+
+      const waiting = post(base, id, { signal: AbortSignal.timeout(3000) });
+      try {
+        await Promise.race([entered.promise, waiting.then(() => assert.fail('the confirmation did not reach the read'))]);
+        const published = await post(base, id, { signal: AbortSignal.timeout(2000) });
+        assert.equal(published.status, 200);
+        assert.match(await published.text(), /Profile published/);
+      } finally {
+        release.resolve();
+      }
+      const duplicate = await waiting;
+      assert.equal(duplicate.status, 404);
+      assert.match(await duplicate.text(), /expired or was already used/);
+      assert.equal(w.writes.length, 1);
+    });
+  });
+}
 
 test('GET confirm for a different account shows no form', async () => {
   const w = world({ record: existing });

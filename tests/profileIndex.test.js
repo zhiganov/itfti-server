@@ -44,12 +44,27 @@ test('results are newest first by updatedAt or createdAt, then by DID', () => {
   const { index } = make();
   index.upsert(entry('a', { createdAt: '2026-01-01T00:00:00Z' }));
   index.upsert(entry('b', { createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' }));
-  index.upsert(entry('c', { createdAt: '2026-02-01T00:00:00Z' }));
+  index.upsert(entry('c', { createdAt: '2026-01-31T19:00:00-05:00' }));
   index.upsert(entry('d', { createdAt: '2026-02-01T00:00:00Z' }));
   assert.deepEqual(
     index.search({}).profiles.map((p) => p.did),
     [did('b'), did('c'), did('d'), did('a')],
   );
+});
+
+test('version stamps are kept until the last reader finishes, then discarded', () => {
+  const { index } = make();
+  const first = index.trackChanges();
+  const second = index.trackChanges();
+  index.remove(did('a'));
+  const version = index.version(did('a'));
+  assert.ok(version > 0);
+  first();
+  assert.equal(index.version(did('a')), version);
+  second();
+  assert.equal(index.version(did('a')), 0);
+  index.upsert(entry('b'));
+  assert.equal(index.version(did('b')), 0);
 });
 
 test('limit defaults to 20, clamps to 1..100, and the cursor pages through', () => {

@@ -35,8 +35,12 @@ export function differentAccountPage(id) {
   return shell('Different account', `<p>${escapeHtml(DIFFERENT_ACCOUNT_MESSAGE)}</p>\n<p><a href="${href}">Sign in with a different account</a></p>`);
 }
 
-export function loginLinkPage(returnPath) {
-  return shell('Sign in', `<p>Sign in with the account this change is for, then open the confirmation link again.</p>\n<p><a href="${escapeHtml(`/auth/login?return=${returnPath}`)}">Sign in</a></p>`);
+export function loginLinkPage(returnPath, { expired = false } = {}) {
+  const title = expired ? 'Sign in again' : 'Sign in';
+  const message = expired
+    ? 'Your connection to Bluesky expired. Nothing was written. Sign in to review and confirm the change again.'
+    : 'Sign in with the account this change is for, then open the confirmation link again.';
+  return shell(title, `<p>${escapeHtml(message)}</p>\n<p><a href="${escapeHtml(`/auth/login?return=${returnPath}`)}">Sign in</a></p>`);
 }
 
 // The app's words for each profile field, so a change reads as the editor does.

@@ -1,7 +1,7 @@
 // Vendors the ItF profile and project rules from zhiganov/itfti-website.
 // Usage: node scripts/sync-rules.mjs <commit>
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -39,18 +39,51 @@ if (!/^[0-9a-f]{40}$/.test(commit || '')) {
 }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const files = [];
-for (const [upstream, local] of FILES) {
-  const url = `https://raw.githubusercontent.com/${REPO}/${commit}/${upstream}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url} -> ${res.status}`);
-  const bytes = Buffer.from(await res.arrayBuffer());
-  const target = resolve(root, local);
-  await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, bytes);
-  files.push({ upstream, local, sha256: createHash('sha256').update(bytes).digest('hex') });
-  console.log(`${upstream} -> ${local}`);
-}
+const lock = resolve(root, 'src/.sync-rules-lock');
+await mkdir(lock);
+let staging;
+let keepBackup = false;
+try {
+  staging = await mkdtemp(resolve(root, 'src/.sync-rules-'));
+  const directories = ['src/rules', 'src/lexicons'];
+  for (const dir of directories) {
+    await cp(resolve(root, dir), resolve(staging, dir), { recursive: true, verbatimSymlinks: true });
+  }
+  const files = [];
+  for (const [upstream, local] of FILES) {
+    const url = `https://raw.githubusercontent.com/${REPO}/${commit}/${upstream}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url} -> ${res.status}`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    await writeFile(resolve(staging, local), bytes);
+    files.push({ upstream, local, sha256: createHash('sha256').update(bytes).digest('hex') });
+  }
+  const source = { repo: REPO, commit, files };
+  await writeFile(resolve(staging, 'src/rules/SOURCE.json'), JSON.stringify(source, null, 2) + '\n');
 
-const source = { repo: REPO, commit, files };
-await writeFile(resolve(root, 'src/rules/SOURCE.json'), JSON.stringify(source, null, 2) + '\n');
+  const backedUp = [];
+  const installed = [];
+  try {
+    for (const dir of directories) {
+      await rename(resolve(root, dir), resolve(staging, `${dir}.previous`));
+      backedUp.push(dir);
+    }
+    for (const dir of directories) {
+      await rename(resolve(staging, dir), resolve(root, dir));
+      installed.push(dir);
+    }
+  } catch (error) {
+    try {
+      for (const dir of installed.reverse()) await rename(resolve(root, dir), resolve(staging, dir));
+      for (const dir of backedUp.reverse()) await rename(resolve(staging, `${dir}.previous`), resolve(root, dir));
+    } catch (restoreError) {
+      keepBackup = true;
+      throw new AggregateError([error, restoreError], `Could not restore the previous rules. Backups are in ${staging}.`);
+    }
+    throw error;
+  }
+  for (const { upstream, local } of files) console.log(`${upstream} -> ${local}`);
+} finally {
+  if (staging && !keepBackup) await rm(staging, { recursive: true, force: true });
+  if (!keepBackup) await rm(lock, { recursive: true, force: true });
+}
