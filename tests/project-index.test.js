@@ -192,7 +192,7 @@ const rpc = (base, body) => fetch(`${base}/mcp`, {
 const call = (base, name, args) => rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
 const payload = (j) => JSON.parse(j.result.content[0].text);
 
-function mcpWorld({ suppressed = new Set() } = {}) {
+function mcpWorld({ suppressed = new Set(), projectIndex = seeded(suppressed), accountHandle = 'a.example.test' } = {}) {
   const theory = (title, createdAt) => ({ $type: 'org.itfti.theoryOfChange', title, createdAt, view: 'stated', nodes: [], links: [] });
   const projects = {
     async readPublic(d, key) {
@@ -206,7 +206,7 @@ function mcpWorld({ suppressed = new Set() } = {}) {
         ],
       };
     },
-    account: async (d) => ({ did: d, handle: 'a.example.test' }),
+    account: async (d) => ({ did: d, handle: accountHandle ?? d }),
     theoryText: (record) => `text of ${record.title}`,
   };
   const identity = {
@@ -217,7 +217,7 @@ function mcpWorld({ suppressed = new Set() } = {}) {
     },
   };
   const profileIndex = createProfileIndex({ store: fakeStore(), suppressed });
-  return createApp({ identity, profileIndex, projectIndex: seeded(suppressed), projects, suppressed });
+  return createApp({ identity, profileIndex, projectIndex, projects, suppressed });
 }
 
 test('the public MCP lists project_get and project_search without sign-in', async () => {
@@ -233,9 +233,21 @@ test('project_search returns index entries with app links, area filter included'
   await withServer(mcpWorld(), async (base) => {
     const found = payload(await call(base, 'project_search', { area: 'Food growing' }));
     assert.deepEqual(found.projects.map((p) => p.name), ['Seed Swap']);
-    assert.equal(found.projects[0].url, `https://app.itfti.org/project/${encodeURIComponent(did('b'))}/3mwcj3b6uak20`);
+    // The index holds the handle, so the link uses it (itfti-website#163).
+    assert.equal(found.projects[0].url, 'https://app.itfti.org/project/b.example.test/3mwcj3b6uak20');
     assert.equal(found.projects[0].unclaimed, false);
     assert.equal(found.projects[0].status, null);
+  });
+});
+
+test('project links fall back to the DID when no handle is known', async () => {
+  const projectIndex = createProjectIndex({ store: fakeStore(), suppressed: new Set() });
+  projectIndex.upsert(account('b', [project('Seed Swap', { areas: ['Food growing'] })], { handle: 'handle.invalid' }));
+  await withServer(mcpWorld({ projectIndex, accountHandle: null }), async (base) => {
+    const found = payload(await call(base, 'project_search', { area: 'Food growing' }));
+    assert.equal(found.projects[0].url, `https://app.itfti.org/project/${encodeURIComponent(did('b'))}/3mwcj3b6uak20`);
+    const got = payload(await call(base, 'project_get', { uri: `at://${did('a')}/org.itfti.project/3mwcj3b6uak20` }));
+    assert.equal(got.url, `https://app.itfti.org/project/${encodeURIComponent(did('a'))}/3mwcj3b6uak20`);
   });
 });
 
@@ -245,6 +257,7 @@ test('project_get reads the project with its newest theory and earlier versions'
     assert.equal(got.uri, `at://${did('a')}/org.itfti.project/3mwcj3b6uak20`);
     assert.equal(got.project.name, 'Tool Library');
     assert.equal(got.account.handle, 'a.example.test');
+    assert.equal(got.url, 'https://app.itfti.org/project/a.example.test/3mwcj3b6uak20');
     assert.equal(got.theoryOfChange.record.title, 'Newer');
     assert.equal(got.theoryOfChange.text, 'text of Newer');
     assert.deepEqual(got.earlierVersions, [{ uri: `at://${did('a')}/org.itfti.theoryOfChange/t1`, title: 'Older', createdAt: '2026-01-01T00:00:00Z' }]);

@@ -1,9 +1,10 @@
 import { TID } from '@atproto/common-web';
 import { validateCidString } from '@atproto/lex-data';
 import { isValidNsid, isValidTid } from '@atproto/syntax';
-import { APPVIEW, COLLECTION, RECORD_KEY } from './config.js';
+import { APPVIEW, CERTIFIED_COLLECTIONS, COLLECTION, RECORD_KEY } from './config.js';
 import { httpsUrl, normaliseArea, validDid, recordUri, validateRecord } from './profile.js';
 import { boundedFetch } from './transport.js';
+import { forgetHandle, normaliseHandle, rememberHandle } from './addresses.js';
 import { allowsNewTheory, CONTRIBUTION, INFERRED_ON_CLAIMED, STATED_ON_UNCLAIMED, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
@@ -12,6 +13,9 @@ export class ProfileError extends Error {
     this.mustReload = mustReload;
   }
 }
+
+// A handle no account has now, or one its account doesn't confirm.
+export class HandleNotFoundError extends Error {}
 
 export class ProjectWriteError extends Error {
   constructor(message, { code = 'WriteRefused', mustReload = false, uncertain = false } = {}) {
@@ -49,6 +53,17 @@ export function hasFundingScope(session) {
 }
 
 // Your own contributions are a separate approval too.
+// Writing an organisation profile needs Certified's three collections (#136).
+export function hasCertifiedScope(session) {
+  return hasRepoScope(session, CERTIFIED_COLLECTIONS);
+}
+
+export class CertifiedPermissionError extends ProjectWriteError {
+  constructor() {
+    super('Your organisation profile needs a new approval. Sign in again to save it.', { code: 'CertifiedPermissionRequired' });
+  }
+}
+
 export function hasContributionScope(session) {
   return hasRepoScope(session, [CONTRIBUTION]);
 }
@@ -189,10 +204,14 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
       throw new Error('Enter a full handle, such as name.bsky.social.');
     }
     const { response, data } = await read(`${APPVIEW}/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(value)}`);
-    if (!response.ok || !validDid(data.did)) throw new Error('No account has that handle. Check its spelling.');
+    // The appview answers 400 for a handle no account has; other failures may pass.
+    if (!response.ok && response.status !== 400 && response.status !== 404) throw new Error('The handle couldn’t be checked. Try again.');
+    if (!response.ok || !validDid(data.did)) throw new HandleNotFoundError('No account has that handle. Check its spelling.');
     // Authenticate the reverse direction too: a handle must be listed by its DID.
     const doc = await didDocument(data.did);
-    if (!(doc.alsoKnownAs || []).includes(`at://${value.toLowerCase()}`)) throw new Error('That handle doesn’t point back to its account, so it can’t be trusted. Check it with its owner.');
+    if (!(doc.alsoKnownAs || []).includes(`at://${value.toLowerCase()}`)) throw new HandleNotFoundError('That handle doesn’t point back to its account, so it can’t be trusted. Check it with its owner.');
+    // Verified both ways, so page addresses can use it (#163).
+    rememberHandle(data.did, value);
     return data.did;
   }
 
@@ -253,6 +272,9 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
   async function readIdentity(did) {
     const { response, data } = await read(`${APPVIEW}/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(did)}`);
     if (!response.ok || data.did !== did) throw new Error('Bluesky details are unavailable. The impact record can still be read.');
+    // The appview shows only a verified handle ("handle.invalid" otherwise).
+    if (normaliseHandle(data.handle)) rememberHandle(did, data.handle);
+    else forgetHandle(did);
     return {
       did, handle: typeof data.handle === 'string' ? data.handle : '',
       displayName: typeof data.displayName === 'string' ? data.displayName : '',
@@ -340,6 +362,45 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     });
   }
 
+  // Writes one Certified record in the signed-in account: the organisation
+  // profile and the public profile at key "self", or a location (#136). The
+  // caller builds the record; this checks where it goes and who may write it.
+  async function writeCertified(session, action, collection, rkey, fields) {
+    const repo = session?.sub;
+    if (!validDid(repo) || !CERTIFIED_COLLECTIONS.includes(collection)) throw new CertifiedPermissionError();
+    const creating = action === 'createRecord';
+    if (collection === 'app.certified.location' ? !(creating && isValidTid(rkey)) : rkey !== 'self') {
+      throw new InvalidProjectRecord('This record key is invalid.');
+    }
+    const deleting = action === 'deleteRecord';
+    const record = fields.record;
+    if (deleting ? !validCid(fields.swapRecord) : (!record || record.$type !== collection || typeof record.createdAt !== 'string')) {
+      throw new InvalidProjectRecord('This record is incomplete.');
+    }
+    if (!await hasCertifiedScope(session)) throw new CertifiedPermissionError();
+    const uncertain = () => new ProjectWriteError('The account server did not confirm the change. Reload the record before trying again.',
+      { code: 'WriteUncertain', mustReload: true, uncertain: true });
+    let response;
+    try {
+      response = await postRecord(session, action, JSON.stringify({ repo, collection, rkey, ...fields }));
+    } catch {
+      throw uncertain();
+    }
+    if (!response.ok && (response.status < 400 || response.status >= 500 || response.status === 408)) throw uncertain();
+    if (deleting && response.status === 204) return {};
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      if (data?.error === 'InvalidSwap') {
+        throw new ProjectWriteError('This record changed elsewhere. Reload it before making another change.', { code: 'InvalidSwap', mustReload: true });
+      }
+      if (response.status === 403 && /\berror="insufficient_scope"/.test(response.headers.get('www-authenticate') || '')) throw new CertifiedPermissionError();
+      throw new ProjectWriteError('The account server refused the change.');
+    }
+    if (deleting) return data && typeof data === 'object' ? data : {};
+    if (data?.uri !== `at://${repo}/${collection}/${rkey}` || !validCid(data.cid)) throw uncertain();
+    return { uri: data.uri, cid: data.cid };
+  }
+
   async function writeProject(session, action, collection, rkey, fields) {
     const repo = session?.sub;
     if (!validDid(repo)) throw new ProjectPermissionError();
@@ -417,6 +478,7 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
 
   return {
     resolveDid, readRecord, readIdentity, searchAccounts, publish, unpublish,
+    readDidDocument: didDocument, pdsOf: pdsFor,
     listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder,
     // Any public record, such as one cited as evidence (#130).
     readRecordAt: readProjectRecord,
@@ -438,5 +500,8 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     createContribution: (session, record, key) => writeProject(session, 'createRecord', CONTRIBUTION, key, { record }),
     updateContribution: (session, key, record, cid) => writeProject(session, 'putRecord', CONTRIBUTION, key, { record, swapRecord: cid }),
     deleteContribution: (session, key, cid) => writeProject(session, 'deleteRecord', CONTRIBUTION, key, { swapRecord: cid }),
+    putCertified: (session, collection, record, cid) => writeCertified(session, 'putRecord', collection, 'self', { record, swapRecord: cid ?? null }),
+    createLocation: (session, record, key) => writeCertified(session, 'createRecord', 'app.certified.location', key, { record }),
+    deleteCertified: (session, collection, cid) => writeCertified(session, 'deleteRecord', collection, 'self', { swapRecord: cid }),
   };
 }

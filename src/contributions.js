@@ -5,6 +5,7 @@ import { contributorHidden, suppressedDids } from './rules/moderation.js';
 import { recordsEqual } from './rules/profile.js';
 import { diffRecords } from './confirm/diff.js';
 import { guardedSession } from './auth/guarded-session.js';
+import { profileUrl, projectUrl } from './pageUrls.js';
 
 // A person's own account of their part in a project (org.itfti.contribution),
 // written through the MCP with the same rules and words as the app's "Your
@@ -21,8 +22,6 @@ const partFields = ['role', 'kind', 'status', 'summary', 'periodStart', 'periodE
 const uriFor = (did, collection, key) => `at://${did}/${collection}/${key}`;
 const changed = () => new ProjectWriteError('This record changed elsewhere. Ask your agent to prepare it again.', { code: 'InvalidSwap' });
 const graphemes = (text) => [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)].length;
-const appProjectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
-export const appProfileUrl = (did) => `https://app.itfti.org/profile/${encodeURIComponent(did)}`;
 
 // Where a part for this project page shows, for the account that wrote it:
 // 'hidden' (ItFtI doesn't show them there), 'moved', 'confirmed' (the page
@@ -199,7 +198,7 @@ export function createContributions({ api = createApi(guardFetcher()), now = () 
   }
 
   const publicUrl = (did, candidate) => candidate.named && candidate.projectDid
-    ? appProjectUrl(candidate.projectDid, candidate.projectKey) : appProfileUrl(did);
+    ? projectUrl(candidate.projectDid, candidate.projectKey) : profileUrl(did);
 
   async function publish(session, action, candidate, expectedCid, { canWrite = () => true } = {}) {
     const did = session.sub;
@@ -223,7 +222,7 @@ export function createContributions({ api = createApi(guardFetcher()), now = () 
     if (!canWrite()) throw new Error('This confirmation ended before the write.');
     await api.deleteContribution(writer, candidate.contributionKey, expectedCid);
     if (await readPart(did, candidate.contributionKey)) throw new Error('Your removed part is still present. Check it before trying again.');
-    return { status: 'approved', uris: [uriFor(did, CONTRIBUTION, candidate.contributionKey)], publicUrl: appProfileUrl(did) };
+    return { status: 'approved', uris: [uriFor(did, CONTRIBUTION, candidate.contributionKey)], publicUrl: profileUrl(did) };
   }
 
   return { list, preparePublish, prepareRemoval, assertCurrent, publish, remove };

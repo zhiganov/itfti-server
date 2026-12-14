@@ -4,6 +4,7 @@ import { escapeHtml } from '../html.js';
 import { accountLabel } from '../accountNames.js';
 import { shell, expiryText, notToldLine, preparedBy, toldLine, PUBLISH_UNDO, REMOVE_UNDO } from './shell.js';
 import { fieldLabel, plainValue, reportsPreview, userLink } from './project-page.js';
+import { profileUrl } from '../pageUrls.js';
 
 // No scripts and no external loads: the sign-in stylesheet and its fonts come from this
 // site. Forms may only post back to this site.
@@ -14,14 +15,14 @@ export const GONE_MESSAGE = 'This confirmation link has expired or was already u
 export const DIFFERENT_ACCOUNT_MESSAGE = 'You are signed in as a different account from the one this change was prepared for. Nothing was changed.';
 
 const json = (value) => JSON.stringify(value, null, 2);
-const profileUrl = (did) => `https://app.itfti.org/profile/${encodeURIComponent(did)}`;
 
 // `backTo` is a pending id: the page links back to that change. `told` is set after a
 // decision the connected app can read back: a string (the app's name, or '' when unknown).
-// `profileDid` links a published profile.
-export function messagePage(title, message, { backTo, told, notTold, profileDid } = {}) {
+// `profileDid` links a published profile, by its handle when the server knows
+// it: `profileHandle`, just read back, or one verified earlier.
+export function messagePage(title, message, { backTo, told, notTold, profileDid, profileHandle } = {}) {
   const back = backTo ? `\n<p><a href="/confirm/${escapeHtml(encodeURIComponent(backTo))}">Back to the change</a></p>` : '';
-  const profile = profileDid ? `\n<p><a href="${escapeHtml(profileUrl(profileDid))}">See your profile</a></p>` : '';
+  const profile = profileDid ? `\n<p><a href="${escapeHtml(profileUrl(profileDid, profileHandle))}">See your profile</a></p>` : '';
   const next = typeof told === 'string' ? `\n<p class="next-step">${escapeHtml(toldLine(told))}</p>`
     : typeof notTold === 'string' ? `\n<p class="next-step">${escapeHtml(notToldLine(notTold))}</p>` : '';
   return shell(title, `<p>${escapeHtml(message)}</p>${profile}${back}${next}`);

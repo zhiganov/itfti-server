@@ -16,6 +16,7 @@ const FILES = [
   ['app/lexicons/org.itfti.profile.json', 'src/lexicons/org.itfti.profile.json'],
   ['app/src/account-names.js', 'src/rules/account-names.js'],
   ['app/src/account-search.js', 'src/rules/account-search.js'],
+  ['app/src/addresses.js', 'src/rules/addresses.js'],
   ['app/src/dom.js', 'src/rules/dom.js'],
   ['app/src/projects.js', 'src/rules/projects.js'],
   ['app/src/project-draft.js', 'src/rules/project-draft.js'],

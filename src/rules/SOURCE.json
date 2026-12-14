@@ -1,16 +1,16 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "fc9ba9d01cd56df20ea5d828edc831a3933cf45a",
+  "commit": "17eb3f20db8048484e40661eaad141c3a46cd82d",
   "files": [
     {
       "upstream": "app/src/profile.js",
       "local": "src/rules/profile.js",
-      "sha256": "0ea625ae7db888f7377af637c14a0c2588afdd4b7964b4737f2488fa719eca26"
+      "sha256": "f37c93e385edd8938d54df66dfe1e5b421a5c9cc428aefc2b7270a3c35041657"
     },
     {
       "upstream": "app/src/config.js",
       "local": "src/rules/config.js",
-      "sha256": "7294705127512722a7d9f26ed81ed3da42348bbc806c4dd215723e2642b5011a"
+      "sha256": "5c24b47f9077785818cfbb2e0c3eb9596c2bfa4eee7365903765242dd091f260"
     },
     {
       "upstream": "app/src/draft.js",
@@ -25,7 +25,7 @@
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "a7e4a1db046a8f23d70becac35c8b7e0a9e44c3154c6df50fd4e4d017c8ec110"
+      "sha256": "34ae56c1477f7edeac6b36f00d7cbf76d85251ce14f3830b8b6e013af4535096"
     },
     {
       "upstream": "app/src/transport.js",
@@ -40,22 +40,27 @@
     {
       "upstream": "app/src/account-names.js",
       "local": "src/rules/account-names.js",
-      "sha256": "af3ab2ae73fb85d2b13ce5c36fbf66df47b6afc256676d184e437900ba5dc547"
+      "sha256": "3e54370e1919b3765041746d7399d2e37292452f2f33a24a49b566182ddb3bd9"
     },
     {
       "upstream": "app/src/account-search.js",
       "local": "src/rules/account-search.js",
-      "sha256": "1f2532c0d8e8703078f172fadd3369ee943c65cf0a8cb7a7f49fa72dd0fe38a9"
+      "sha256": "803b2e56c5d64dc4c5372c06959670c899d17c66c115085e5d477cfc6c7aba2c"
+    },
+    {
+      "upstream": "app/src/addresses.js",
+      "local": "src/rules/addresses.js",
+      "sha256": "76e3f94051570424436d5d4911a7f867438491cf8dcc383acf75e78f812a7476"
     },
     {
       "upstream": "app/src/dom.js",
       "local": "src/rules/dom.js",
-      "sha256": "f475092d89b849c1aa933fd7923e1933a73ca84f6b331847285629492bdcba73"
+      "sha256": "8f5a8ae50c9f6082c68b810ea60326c5fa66756ba70ab10592833cb48777eb73"
     },
     {
       "upstream": "app/src/projects.js",
       "local": "src/rules/projects.js",
-      "sha256": "c674695c30a3b442571d1fe4d80e16f5ccffa7bcf6a75fc66af8bf711202f6d5"
+      "sha256": "3ceeb5f0db4c97cecc3ed1cfe2afadb80cd98050f364318a422263a7c02405b8"
     },
     {
       "upstream": "app/src/project-draft.js",

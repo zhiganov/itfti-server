@@ -5,6 +5,7 @@ import {
 } from './rules/projects.js';
 import { recordsEqual } from './rules/profile.js';
 import { guardedSession } from './auth/guarded-session.js';
+import { projectUrl } from './pageUrls.js';
 
 // Handing a project page to another account, as in the app: the holder offers
 // the page (offeredTo), the new owner starts a page from it (movedFrom, through
@@ -12,7 +13,6 @@ import { guardedSession } from './auth/guarded-session.js';
 export const HANDOVER_ACTIONS = new Set(['project_offer', 'project_move']);
 
 const uriFor = (did, collection, key) => `at://${did}/${collection}/${key}`;
-const appProjectUrl = (did, key) => `https://app.itfti.org/project/${encodeURIComponent(did)}/${encodeURIComponent(key)}`;
 export const startUrl = (uri) => `https://app.itfti.org/projects/edit/new?from=${encodeURIComponent(uri)}`;
 const changed = () => new ProjectWriteError('This record changed elsewhere. Ask your agent to prepare it again.', { code: 'InvalidSwap' });
 
@@ -147,9 +147,9 @@ export function createHandover({ api = createApi(guardFetcher()), now = () => ne
     const uris = [written.uri];
     if (action === 'project_offer') {
       return candidate.startUrl
-        ? { status: 'approved', uris, publicUrl: appProjectUrl(did, candidate.projectKey), startUrl: candidate.startUrl,
+        ? { status: 'approved', uris, publicUrl: projectUrl(did, candidate.projectKey), startUrl: candidate.startUrl,
           message: 'The page is offered. We don’t notify them.' }
-        : { status: 'approved', uris, publicUrl: appProjectUrl(did, candidate.projectKey), message: 'The offer is withdrawn.' };
+        : { status: 'approved', uris, publicUrl: projectUrl(did, candidate.projectKey), message: 'The offer is withdrawn.' };
     }
     const failed = [];
     for (const [entries, read, remove] of [
@@ -169,7 +169,7 @@ export function createHandover({ api = createApi(guardFetcher()), now = () => ne
         }
       }
     }
-    const publicUrl = appProjectUrl(candidate.newOwner.did, candidate.newPage.key);
+    const publicUrl = projectUrl(candidate.newOwner.did, candidate.newPage.key, candidate.newOwner.handle);
     return failed.length
       ? { status: 'partial', uris, publicUrl, message: `The page moved. ${failed.length} of the records left behind could not be removed. Ask your agent to remove them.` }
       : { status: 'approved', uris, publicUrl, message: 'The page moved. Its address now links to the new page.' };

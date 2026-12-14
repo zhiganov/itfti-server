@@ -1,6 +1,7 @@
 import { Lexicons } from '@atproto/lexicon';
 import schema from '../lexicons/org.itfti.profile.json' with { type: 'json' };
 import { COLLECTION, RECORD_KEY } from './config.js';
+import { addressActor, normaliseHandle } from './addresses.js';
 
 const lexicons = new Lexicons([schema]);
 export const PROVENANCE = ['self-report', 'ai-assisted', 'peer-review', 'independent-evaluation'];
@@ -83,9 +84,29 @@ export function recordUri(did) {
   return `at://${did}/${COLLECTION}/${RECORD_KEY}`;
 }
 
-export function profilePath(did) {
+export const PROFILE_PREFIX = '/profile/';
+
+// The handle form when the account's handle is known (#163), else the DID form.
+// A handle may be given directly.
+export function profilePath(actor) {
+  if (!validDid(actor) && !normaliseHandle(actor)) throw new Error('Use a valid ATProto DID or handle.');
+  return `${PROFILE_PREFIX}${encodeURIComponent(addressActor(actor))}`;
+}
+
+// Always the DID form: it keeps working if the handle changes.
+export function permanentProfilePath(did) {
   if (!validDid(did)) throw new Error('Use a valid ATProto DID.');
-  return `/profile/${encodeURIComponent(did)}`;
+  return `${PROFILE_PREFIX}${encodeURIComponent(did)}`;
+}
+
+// { did } or { handle } from a profile address, or null when it is incomplete.
+export function parseProfilePath(path) {
+  if (typeof path !== 'string' || !path.startsWith(PROFILE_PREFIX)) return null;
+  let actor;
+  try { actor = decodeURIComponent(path.slice(PROFILE_PREFIX.length)); } catch { return null; }
+  if (validDid(actor)) return { did: actor };
+  const handle = normaliseHandle(actor);
+  return handle ? { handle } : null;
 }
 
 export function validateRecord(record) {
