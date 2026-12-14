@@ -10,25 +10,27 @@ function parseKey(key) {
   return buf.length === 32 ? buf : null;
 }
 
-function encrypt(key, plaintext) {
+function encrypt(key, name, plaintext) {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+  cipher.setAAD(Buffer.from(name));
   const data = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   return JSON.stringify({
-    v: 1,
+    v: 2,
     iv: iv.toString('base64'),
     tag: cipher.getAuthTag().toString('base64'),
     data: data.toString('base64'),
   });
 }
 
-function decrypt(key, raw) {
+function decrypt(key, name, raw) {
   const env = JSON.parse(raw);
-  if (env.v !== 1) throw new Error('unsupported envelope version');
+  if (env.v !== 1 && env.v !== 2) throw new Error('unsupported envelope version');
   const iv = Buffer.from(env.iv, 'base64');
   const tag = Buffer.from(env.tag, 'base64');
   if (iv.length !== 12 || tag.length !== 16) throw new Error('bad envelope');
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+  if (env.v === 2) decipher.setAAD(Buffer.from(name));
   decipher.setAuthTag(tag);
   return Buffer.concat([
     decipher.update(Buffer.from(env.data, 'base64')),
@@ -38,7 +40,7 @@ function decrypt(key, raw) {
 
 export function createStore({ dir, key, logger = console } = {}) {
   const keyBuf = parseKey(key);
-  const stores = new Map(); // name -> { map, encrypted, file }
+  const stores = new Map(); // name -> { map, encrypted, file, shouldPrune }
   const dirty = new Set();
   let timer = null;
   let sigtermHandler = null;
@@ -46,7 +48,7 @@ export function createStore({ dir, key, logger = console } = {}) {
   const skipped = new Map(); // encrypted stores not registered for lack of a key
   let inFlight = Promise.resolve();
 
-  function register(name, map, { encrypted = false } = {}) {
+  function register(name, map, { encrypted = false, shouldPrune } = {}) {
     if (encrypted && !keyBuf) {
       if (!warnedMissingKey) {
         warnedMissingKey = true;
@@ -61,6 +63,7 @@ export function createStore({ dir, key, logger = console } = {}) {
       map,
       encrypted,
       file: path.join(dir, `${name}.${encrypted ? 'enc' : 'json'}`),
+      shouldPrune,
     });
   }
 
@@ -71,38 +74,54 @@ export function createStore({ dir, key, logger = console } = {}) {
   async function writeOne(name) {
     const s = stores.get(name);
     const json = JSON.stringify([...s.map.entries()]);
-    const content = s.encrypted ? encrypt(keyBuf, json) : json;
+    const content = s.encrypted ? encrypt(keyBuf, name, json) : json;
     await fs.mkdir(dir, { recursive: true });
     const tmp = `${s.file}.tmp`;
     try {
-      await fs.writeFile(tmp, content, { mode: 0o600 });
+      await fs.writeFile(tmp, content, { mode: 0o600, flush: true });
       await fs.rename(tmp, s.file);
+      const directory = await fs.open(dir, 'r');
+      try {
+        await directory.sync();
+      } finally {
+        await directory.close();
+      }
     } catch (err) {
       await fs.rm(tmp, { force: true }).catch(() => {});
       throw err;
     }
   }
 
-  function saveNow() {
-    const run = inFlight.then(saveOnce);
+  function saveNow({ strict = false } = {}) {
+    const run = inFlight.then(() => saveOnce(strict));
     inFlight = run.catch(() => {});
     return run;
   }
 
-  async function saveOnce() {
+  async function saveOnce(strict) {
+    for (const [name, { map, shouldPrune }] of stores) {
+      if (!shouldPrune) continue;
+      for (const [key, value] of map) {
+        if (shouldPrune(value)) {
+          map.delete(key);
+          dirty.add(name);
+        }
+      }
+    }
     const names = [...dirty];
     dirty.clear();
-    let saved = true;
+    let failure;
     for (const name of names) {
       try {
         await writeOne(name);
       } catch (err) {
-        saved = false;
+        failure ??= err;
         dirty.add(name);
         logger.error(`Could not save store "${name}": ${err.code || 'write failed'}`);
       }
     }
-    return saved;
+    if (failure && strict) throw failure;
+    return !failure;
   }
 
   async function load() {
@@ -125,7 +144,7 @@ export function createStore({ dir, key, logger = console } = {}) {
         continue;
       }
       try {
-        const text = s.encrypted ? decrypt(keyBuf, raw) : raw;
+        const text = s.encrypted ? decrypt(keyBuf, name, raw) : raw;
         const entries = JSON.parse(text);
         if (!Array.isArray(entries)) throw new Error('bad shape');
         s.map.clear();
@@ -134,7 +153,7 @@ export function createStore({ dir, key, logger = console } = {}) {
         s.map.clear();
         logger.warn(
           s.encrypted
-            ? `Stored "${name}" could not be decrypted (key missing or changed): dropped, people will need to sign in again.`
+            ? `Stored "${name}" could not be read: dropped, people will need to sign in again.`
             : `Stored "${name}" could not be read: starting empty.`,
         );
       }

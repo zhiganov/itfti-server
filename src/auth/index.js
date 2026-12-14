@@ -288,8 +288,12 @@ export async function createAuth({
       let browserChanged = false;
       for (const [id, b] of browserSessions) if (b.did === did) browserChanged = browserSessions.delete(id) || browserChanged;
       if (browserChanged) store.markDirty('browser-sessions');
-      await mcp.revokeDid(did);
-      const current = await revokeProfileGrant(session);
+      let current;
+      try {
+        await mcp.revokeDid(did);
+      } finally {
+        current = await revokeProfileGrant(session);
+      }
       const remoteRevocation = current === 'acknowledged' && session.priorRevocationUnconfirmed
         ? 'unconfirmed'
         : current;
