@@ -25,9 +25,10 @@ const forLog = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u20
 
 // securitySchemes tells ChatGPT (OpenAI Apps SDK) that each tool needs sign-in and which
 // scopes. It is sent in _meta and top level, as OpenAI's docs show both.
+// The title is sent top level and in annotations, where clients read it.
 const publicTool = ({ name, description, inputSchema, annotations, scopes = [BASE_SCOPE] }) => {
   const securitySchemes = [{ type: 'oauth2', scopes }];
-  return { name, description, inputSchema, annotations, securitySchemes, _meta: { securitySchemes } };
+  return { name, ...(annotations?.title && { title: annotations.title }), description, inputSchema, annotations, securitySchemes, _meta: { securitySchemes } };
 };
 // An auth-param quoted-string (RFC 9110): backslash-escape quotes and backslashes.
 const quoted = (value) => `"${String(value).replace(/["\\]/g, '\\$&')}"`;

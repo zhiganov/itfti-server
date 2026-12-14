@@ -131,9 +131,11 @@ test('tools/list advertises the profile and project approval tools', async () =>
     assert.deepEqual(Object.keys(tools).sort(), [
       'contribution_list', 'contribution_publish', 'contribution_unpublish',
       'funding_list', 'funding_publish', 'funding_unpublish',
+      'guild_get', 'guild_publish', 'guild_unpublish',
       'profile_confirm_removal', 'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
       'profile_revoke_publishing', 'profile_search', 'profile_sign_out', 'profile_unpublish',
-      'project_confirm', 'project_get', 'project_list', 'project_move', 'project_offer', 'project_publish', 'project_publish_wait', 'project_unpublish', 'theory_unpublish',
+      'project_confirm', 'project_get', 'project_list', 'project_move', 'project_offer', 'project_publish', 'project_publish_wait', 'project_unpublish',
+      'support_end', 'support_publish', 'support_unpublish', 'theory_unpublish',
     ]);
     assert.equal(tools.profile_prepare_update.annotations.readOnlyHint, true);
     for (const n of ['profile_publish', 'profile_publish_update', 'profile_unpublish', 'profile_confirm_removal']) {
@@ -146,6 +148,19 @@ test('tools/list advertises the profile and project approval tools', async () =>
       assert.match(tools[n].description, /approve in their browser/);
     }
     assert.equal(tools.project_publish_wait.annotations.readOnlyHint, true);
+    // The guild tools' approved titles and hints (#84).
+    const guildHints = {
+      guild_get: ['Read a guild', true, false], guild_publish: ['Publish a guild', false, false], guild_unpublish: ['Remove a guild', false, true],
+      support_publish: ['Publish a support', false, false], support_end: ['End a support', false, false], support_unpublish: ['Remove a support', false, true],
+    };
+    for (const [n, [title, readOnlyHint, destructiveHint]] of Object.entries(guildHints)) {
+      assert.deepEqual(tools[n].annotations, { title, readOnlyHint, destructiveHint }, n);
+      // One-sided: a support never says the project is part of the guild or approved it.
+      assert.doesNotMatch(tools[n].description, /part of|approved by/i, n);
+    }
+    for (const n of ['profile_unpublish', 'project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish', 'project_move', 'project_confirm']) {
+      assert.equal(tools[n].annotations.destructiveHint, true, n);
+    }
     // Every tool tells ChatGPT it needs OAuth sign-in, and which scopes (OpenAI Apps SDK).
     const scopes = (...collections) => ['atproto', ...collections.map((c) => `repo:org.itfti.${c}`)];
     const expected = {
@@ -159,13 +174,21 @@ test('tools/list advertises the profile and project approval tools', async () =>
       project_move: scopes('project', 'theoryOfChange', 'funding'),
       funding_publish: scopes('project', 'theoryOfChange', 'funding'), funding_unpublish: scopes('project', 'theoryOfChange', 'funding'),
       contribution_publish: scopes('contribution'), contribution_unpublish: scopes('contribution'),
-      project_confirm: scopes('project', 'theoryOfChange', 'funding', 'contribution'),
+      project_confirm: scopes('project', 'theoryOfChange', 'funding', 'contribution', 'group', 'supports'),
+      guild_get: scopes(), guild_publish: scopes('group', 'supports'), guild_unpublish: scopes('group', 'supports'),
+      support_publish: scopes('group', 'supports'), support_end: scopes('group', 'supports'), support_unpublish: scopes('group', 'supports'),
     };
     for (const [name, tool] of Object.entries(tools)) {
       const securitySchemes = [{ type: 'oauth2', scopes: expected[name] }];
       assert.deepEqual(tool.securitySchemes, securitySchemes, name);
       assert.deepEqual(tool._meta, { securitySchemes }, name);
       assert.equal('scopes' in tool, false, name);
+      // Every tool has a title and both hints (the Claude directory checklist).
+      assert.equal(typeof tool.title, 'string', name);
+      assert.equal(tool.annotations.title, tool.title, name);
+      assert.equal(typeof tool.annotations.readOnlyHint, 'boolean', name);
+      assert.equal(typeof tool.annotations.destructiveHint, 'boolean', name);
+      if (tool.annotations.readOnlyHint) assert.equal(tool.annotations.destructiveHint, false, name);
       assert.equal('handler' in tool, false, name);
     }
   });

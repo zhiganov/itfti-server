@@ -8,6 +8,7 @@ import { createProjects } from '../src/projects.js';
 import { createFunding } from '../src/funding.js';
 import { createHandover } from '../src/handover.js';
 import { createContributions } from '../src/contributions.js';
+import { createGuilds } from '../src/guilds.js';
 import { createPending } from '../src/confirm/pending.js';
 import { createProfileIndex } from '../src/index/profileIndex.js';
 import { did, fakeStore, listen, MCP_HEADERS, stubLogger } from './helpers.js';
@@ -37,6 +38,8 @@ export function cid(record) {
 export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20, publicBaseUrl = BASE, textPublishing = false } = {}) {
   const records = new Map(), writes = [], reads = [];
   const state = { scope, now, textPublishing, failTheory: false, invalidSwap: false, wrongSub: false, failReads: false };
+  // Fictional handles, verified both ways like real ones.
+  const handles = new Map([['maple-desk.example.test', OWNER], ['river-guild.example.test', OTHER]]);
   const store = fakeStore();
   const pending = createPending({ store, now: () => state.now });
   const seed = (collection, key, record, actor = OWNER) => {
@@ -52,7 +55,12 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
     if (state.failReads) throw new Error('Mocked account outage');
     if (url.hostname === 'plc.directory') {
       const actor = decodeURIComponent(url.pathname.slice(1));
-      return json({ id: actor, service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.example.test' }] });
+      const known = [...handles].filter(([, holder]) => holder === actor).map(([handle]) => `at://${handle}`);
+      return json({ id: actor, alsoKnownAs: known, service: [{ id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: 'https://pds.example.test' }] });
+    }
+    if (url.pathname.endsWith('resolveHandle')) {
+      const holder = handles.get(url.searchParams.get('handle'));
+      return holder ? json({ did: holder }) : json({ error: 'InvalidRequest' }, 400);
     }
     if (url.pathname.endsWith('getProfile')) {
       return json({ did: url.searchParams.get('actor'), handle: 'maple-desk.example.test', displayName: 'Fictional Neighbours Network' });
@@ -76,6 +84,7 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
   const funding = createFunding({ api, now: () => '2026-12-04T12:00:00Z' });
   const handover = createHandover({ api, now: () => '2026-12-04T12:00:00Z' });
   const contributions = createContributions({ api, now: () => '2026-12-04T12:00:00Z' });
+  const guilds = createGuilds({ api, now: () => Date.parse('2026-12-04T12:00:00Z') });
   const connections = new Map([
     ['owner', { did: OWNER, clientId: 'client-a', profileUpdateGrant: 'grant-a' }],
     ['other-client', { did: OWNER, clientId: 'client-b', profileUpdateGrant: 'grant-b' }],
@@ -113,11 +122,11 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
     signOut: async () => ({ remoteRevoked: true }),
   };
   const app = createApp({
-    auth, projects, funding, handover, contributions, pending, profileIndex: createProfileIndex({ suppressed: new Set() }),
+    auth, projects, funding, handover, contributions, guilds, pending, profileIndex: createProfileIndex({ suppressed: new Set() }),
     identity: { readProfile: async () => null }, publicBaseUrl, logger: stubLogger(),
     projectWaitTimeoutMs: waitTimeoutMs,
   });
-  return { app, auth, pending, projects, funding, contributions, records, writes, reads, state, store, seed };
+  return { app, auth, pending, projects, funding, contributions, guilds, handles, records, writes, reads, state, store, seed };
 }
 
 export async function withProjectServer(world, fn) {

@@ -114,7 +114,7 @@ test('a sign-in without the contribution permission is asked to sign in again, a
     assert.equal(refused.status, 200);
     assert.deepEqual(refused.body.result._meta, {
       'mcp/www_authenticate': [
-        'Bearer error="insufficient_scope", scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution", ' +
+        'Bearer error="insufficient_scope", scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution repo:org.itfti.group repo:org.itfti.supports", ' +
         `resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource", error_description="${message}"`,
       ],
     });

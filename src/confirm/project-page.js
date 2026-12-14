@@ -8,6 +8,8 @@ import { partDetails, partText, STATUSES } from '../contributions.js';
 import { accountLabel, accountName } from '../accountNames.js';
 import { copyLink, expiryText, preparedBy, shell, toldLine, OFFER_UNDO, PUBLISH_UNDO, REMOVE_UNDO } from './shell.js';
 import { isProfileUrl, isProjectUrl } from '../pageUrls.js';
+import { GUILD_ACTIONS, GUILD_REMOVALS } from '../guilds.js';
+import { guildPreview, guildTitle } from './guild-page.js';
 
 export const PROJECT_CONFIRM_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -248,8 +250,8 @@ function removalPreview(action, candidate, holder) {
 function exactRecord({ action, currentCid, candidate, expiresAt }) {
   return `<details class="exact-record"><summary>Exact record</summary>
 ${details([
-    ['Project key', candidate.projectKey],
-    ['Project record URI', candidate.projectUri],
+    ...(candidate.projectKey ? [['Project key', candidate.projectKey]] : []),
+    ...(candidate.projectUri ? [['Project record URI', candidate.projectUri]] : []),
     ...(candidate.theoryKey ? [['Theory key', candidate.theoryKey]] : []),
     ...(candidate.fundingKey ? [['Funding key', candidate.fundingKey]] : []),
     ...(candidate.contributionKey ? [['Contribution key', candidate.contributionKey]] : []),
@@ -263,13 +265,14 @@ ${record({ action, currentCid, expiresAt, candidate })}
 function undoLine(action, candidate) {
   if (action === 'project_offer') return candidate.offeredTo ? OFFER_UNDO : '';
   if (action === 'project_move') return '';
-  return ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish'].includes(action) ? REMOVE_UNDO : PUBLISH_UNDO;
+  return ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish'].includes(action) || GUILD_REMOVALS.has(action) ? REMOVE_UNDO : PUBLISH_UNDO;
 }
 
 export function projectConfirmPage({ id, action, handle, displayName, pds, currentCid, candidate, expiresAt, clientName = '', now = Date.now() }) {
-  const project = candidate.project ?? candidate.current;
+  const guild = GUILD_ACTIONS.has(action);
+  const project = guild ? null : candidate.project ?? candidate.current;
   const holder = project?.unclaimed === true ? { name: accountName({ handle, displayName }) } : null;
-  let [title, approve] = actions[action];
+  let [title, approve] = guild ? guildTitle(action, candidate) : actions[action];
   if (action === 'funding_publish' && candidate.current) [title, approve] = ['Publish changes to a funding entry', 'Publish changes'];
   if (action === 'contribution_publish' || action === 'contribution_unpublish') title = `Your part in ${candidate.project.name}`;
   if (action === 'contribution_publish' && candidate.current) approve = 'Save changes';
@@ -286,7 +289,8 @@ export function projectConfirmPage({ id, action, handle, displayName, pds, curre
 <p class="prepared-by">${escapeHtml(preparedBy(clientName))}</p>
 <p class="expiry">${escapeHtml(expiryText(expiresAt, now))}</p>
 ${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
-  const preview = action === 'project_offer' || action === 'project_move' ? handoverPreview(action, candidate)
+  const preview = guild ? guildPreview(action, candidate, { handle, now })
+    : action === 'project_offer' || action === 'project_move' ? handoverPreview(action, candidate)
     : action === 'funding_publish' || action === 'funding_unpublish' ? fundingPreview(action, candidate, holder)
     : action === 'contribution_publish' || action === 'contribution_unpublish' ? partPreview(action, candidate)
     : action === 'project_unpublish' || action === 'theory_unpublish'

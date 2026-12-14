@@ -70,7 +70,7 @@ const rpc = (base, body, headers = {}) =>
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
 const RESOURCE_METADATA = 'resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource"';
-const SCOPES = 'scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution"';
+const SCOPES = 'scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution repo:org.itfti.group repo:org.itfti.supports"';
 const CHALLENGE = `Bearer ${RESOURCE_METADATA}, ${SCOPES}`;
 const call = (base, name, args, headers) =>
   rpc(base, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, headers).then((r) => r.json());
@@ -213,7 +213,8 @@ test('tools/list shows both read tools annotated read-only', async () => {
     const read = j.result.tools.filter((t) => ['profile_get', 'profile_search'].includes(t.name));
     assert.equal(read.length, 2);
     for (const t of read) {
-      assert.deepEqual(t.annotations, { readOnlyHint: true });
+      assert.deepEqual(t.annotations, { title: t.name === 'profile_get' ? 'Read a profile' : 'Search profiles', readOnlyHint: true, destructiveHint: false });
+      assert.equal(t.title, t.annotations.title);
       assert.equal(t.inputSchema.type, 'object');
       assert.equal('handler' in t, false);
     }
