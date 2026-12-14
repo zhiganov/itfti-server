@@ -106,7 +106,18 @@ test('a sign-in without the contribution permission is asked to sign in again, a
     assert.equal((await post(base, prepared.pendingId)).status, 401);
     w.state.textPublishing = true;
     const text = payload(await call(base, 'contribution_publish', { projectUri, part: part() }));
-    assert.match(error(await call(base, 'project_confirm', { approvalId: text.approvalId })), /Confirming your part needs a new approval/);
+    const refused = await call(base, 'project_confirm', { approvalId: text.approvalId });
+    const message = 'Confirming your part needs a new approval. Sign in again, then prepare and review it.';
+    assert.equal(error(refused), message);
+    // The scope challenge ChatGPT reads to offer sign-in again (OpenAI Apps SDK), on a tool
+    // result so clients that ignore it still show the message.
+    assert.equal(refused.status, 200);
+    assert.deepEqual(refused.body.result._meta, {
+      'mcp/www_authenticate': [
+        'Bearer error="insufficient_scope", scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution", ' +
+        `resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource", error_description="${message}"`,
+      ],
+    });
     assert.equal(partWrites(w).length, 0);
   });
 });

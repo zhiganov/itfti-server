@@ -10,7 +10,7 @@ web
 
 **Primary: profile owners.** They use a connected app such as OpenCode to prepare, review, and publish a public ItFtI impact profile. They need to know which account will publish, what will change, and who is asking for their approval.
 
-**Secondary: public readers and integration developers.** Readers look up published profiles without signing in. Developers use the hosted MCP and public API to connect their apps to those profiles.
+**Secondary: public readers and integration developers.** Readers look up published profiles without signing in, in the app or through the public API. Developers use the public API, and the hosted MCP after signing in, to connect their apps to those profiles.
 
 ## Product Purpose
 
@@ -44,7 +44,7 @@ Use **ItFtI** for the product, **Bluesky** for sign-in, and **connected app** fo
 - **Keep public writes deliberate.** Preparing a draft does not publish it. The person sees what will change before granting approval for that write.
 - **Make delegated authority explicit.** Say what the connected app can do, who asks for approval, and how to revoke the grant.
 - **Keep the way back clear.** Name the return destination, offer Cancel, and preserve the permission choice on retries while sign-in is valid.
-- **Support discovery without sign-in.** Reading and searching published profiles does not require account access.
+- **Support discovery without sign-in.** Reading and searching published profiles in the app and the public API does not require account access. The MCP asks for sign-in when it is connected, so a connected app never looks ready and then fails at the first change (#85).
 
 ## Accessibility & Inclusion
 

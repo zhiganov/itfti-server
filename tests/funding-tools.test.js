@@ -79,6 +79,7 @@ test('an earlier sign-in without funding permission is asked to sign in again, a
     const refused = await call(base, 'project_confirm', { approvalId: text.approvalId });
     assert.equal(refused.body.result.isError, true);
     assert.match(refused.body.result.content[0].text, /project and funding permissions/);
+    assert.match(refused.body.result._meta['mcp/www_authenticate'][0], /^Bearer error="insufficient_scope", scope="atproto [^"]*repo:org\.itfti\.funding[^"]*", resource_metadata="/);
     assert.equal(fundingWrites(w).length, 0);
   });
 });

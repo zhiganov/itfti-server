@@ -3,12 +3,12 @@
 The hosted server behind `mcp.itfti.org`. It serves ItF profiles and browser-confirmed project publishing in people's own ATProto accounts:
 
 - **Public profile and project index.** It collects published profiles and projects from the network so they can be listed and searched. Projects are indexed whether or not their account has a profile.
-- **Profile MCP.** Coding agents can read, prepare and publish a person's profile after they sign in with their own Bluesky account. Browser confirmation is the default. A person can opt in to approving updates to their existing profile in their MCP client.
+- **Profile MCP.** Coding agents can read, prepare and publish a person's profile after they sign in with their own Bluesky account. The MCP needs sign-in for every call, reads included. Public profiles and projects stay readable without sign-in in [the app](https://app.itfti.org) and through the index API (`GET /api/profiles`, `/api/projects`, `/api/areas` and the others below). Browser confirmation is the default. A person can opt in to approving updates to their existing profile in their MCP client.
 - **Project MCP.** Agents can list a person's projects and prepare project or theory-of-change changes. Writes need approval in the browser, or in the connected app for text-only changes when the person opted in at sign-in.
 
 Profiles stay in each person's own account. The server keeps an index of public records and the sign-in sessions people create through the MCP. It never stores private evidence.
 
-Status: available at **https://mcp.itfti.org**, with sign-in enabled. Live OpenCode checks on 2 December 2026 verified public reads, confirmed profile updates, session persistence across a restart, wrong-account refusal and the anonymous MCP rate limit. The MCP 2025-11-25 migration is deployed and verified; other launch checks remain incomplete. See the [verification record](docs/verification-2026-12-02.md).
+Status: available at **https://mcp.itfti.org**, with sign-in enabled. Live OpenCode checks on 2 December 2026 verified public reads, confirmed profile updates, session persistence across a restart, wrong-account refusal and the anonymous MCP rate limit. Since #85 the MCP needs sign-in for every call, so its reads are no longer anonymous. The MCP 2025-11-25 migration is deployed and verified; other launch checks remain incomplete. See the [verification record](docs/verification-2026-12-02.md).
 
 The decision and scope are on [impact-to-funding #168](https://github.com/zhiganov/impact-to-funding/issues/168), and the build plan is in [docs/plans](docs/plans/).
 
@@ -31,37 +31,49 @@ Accept: application/json, text/event-stream
 
 Missing or unsupported versions receive HTTP 400. JSON-RPC batches are also refused with 400: they are not part of this protocol revision. `ping` returns an empty result; GET and DELETE with valid headers return 405.
 
-Native clients can omit `Origin`. A supplied Origin must match the configured public origin, or the request receives 403. Requests without credentials can use public tools. Supplied invalid or expired credentials receive 401 with OAuth discovery metadata instead of silently becoming anonymous requests.
+Native clients can omit `Origin`. A supplied Origin must match the configured public origin, or the request receives 403.
+
+Every MCP request needs a valid access token, including `initialize`, `tools/list`, notifications and the read tools ([#85](https://github.com/zhiganov/itfti-server/issues/85)). This makes Claude.ai, ChatGPT and other clients start OAuth sign-in when the connector is added, instead of connecting anonymously and failing at the first write. A request without a token, or with an invalid or expired one, receives 401 before anything else is checked:
+
+```http
+WWW-Authenticate: Bearer resource_metadata="https://mcp.itfti.org/.well-known/oauth-protected-resource", scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution"
+```
+
+An invalid or expired token gets the same challenge with `, error="invalid_token"` added. The OAuth endpoints (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/mcp/register`, `/mcp/authorize`, `/mcp/token`, the JWKS), the consent, sign-in and confirmation pages, `/api/*` and `/health` stay public. So does `OPTIONS` on every route. Public data stays readable without sign-in in the app and through the index API (`/api/*`).
+
+Each tool in `tools/list` carries `securitySchemes: [{ "type": "oauth2", "scopes": [...] }]`, top level and in `_meta`, for ChatGPT (OpenAI Apps SDK): the read and list tools name `atproto`, and the tools that prepare or apply writes add the collections they write. When a signed-in connection's Bluesky grant lacks a permission a write needs (a sign-in from before that permission was added), the tool result keeps its "sign in again" message, is marked `isError`, and adds `_meta["mcp/www_authenticate"]`: a `Bearer error="insufficient_scope"` challenge with the full `scope`, the `resource_metadata` address and the message as `error_description`. It is a tool result rather than HTTP 403, because the gap is found while the tool runs and every client should still show the message.
 
 The [dated live verification record](docs/verification-2026-12-02.md) separates the earlier `2025-03-26` checks from the migrated deployment. The [migration assessment](docs/mcp-protocol-assessment-2026-12-02.md) explains the chosen revision. [Issue #7](https://github.com/zhiganov/itfti-server/issues/7) is resolved.
 
-| Tool | Needs sign-in | What it does |
+Every tool needs sign-in. The second column says what more it needs.
+
+| Tool | Needs | What it does |
 | --- | --- | --- |
-| `profile_get` | No | Reads one published profile by Bluesky handle or DID, with the person's Bluesky display name. |
-| `profile_search` | No | Searches the public index by text, including display names, and areas of impact. |
-| `project_get` | No | Reads one project by `at://` URI from its account, with its newest theory of change (as text and record) and its earlier versions. A moved project returns only where it moved. |
-| `project_search` | No | Searches the public project index by text and areas of impact, with each project's app link, status and whether it is unclaimed. Includes accounts without a profile. Leaves out moved projects. |
-| `profile_prepare_update` | Yes | Returns the account, candidate, exact diff and current `expectedCid`. A connection with text publishing can receive a one-use `updateId` for first publication or an edit. Legacy grants still cover edits. Does not write. |
-| `profile_publish_update` | Yes, plus a publishing grant | Publishes the exact reviewed `updateId`. Returns a public profile link after reading the write back. |
-| `profile_publish` | Yes | Stores a pending action for a prepared candidate and returns a `confirmUrl`. The person must confirm before anything is written to their account. |
-| `profile_unpublish` | Yes | Prepares removal by `expectedCid`. Returns the removal diff and an `approvalId` for a connection with text publishing, or a browser `confirmUrl`. |
-| `profile_confirm_removal` | Yes, plus a text publishing grant | Removes the reviewed profile after the person explicitly approves its `approvalId` in chat. |
-| `profile_revoke_publishing` | Yes | Revokes publishing permission for this connection while leaving it signed in. |
-| `profile_sign_out` | Yes | Signs the account out of ItFtI and reports separately whether Bluesky acknowledged revocation. |
-| `project_list` | Yes | Lists projects held in your account and their theory versions, with current CIDs. Unclaimed projects include inferred theories. |
-| `project_publish` | Yes | Validates a local project draft and returns its account, fields or diff and theory text. Returns an `approvalId` for eligible text changes or a browser `pendingId` and `confirmUrl`. Does not write. |
-| `project_unpublish` | Yes | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove the listed theories too. Does not write. |
-| `theory_unpublish` | Yes | Prepares removal of a listed theory by `key` and `expectedCid`. Does not write. |
-| `project_confirm` | Yes, plus a text publishing grant | Applies a reviewed text-only project, funding or contribution publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
-| `funding_list` | Yes | Lists funding entries in your account, optionally for one project, with keys and current CIDs. |
-| `funding_publish` | Yes | Prepares a funding entry for a project in your account, or an edit of one by `key` and `expectedCid`. Returns the account, the entry as the project page will show it, and an `approvalId` for a connection with text publishing or a browser `confirmUrl`. An unclaimed project needs an evidence link. Does not write. |
-| `funding_unpublish` | Yes | Prepares removal of a funding entry by `key` and `expectedCid`. Does not write. |
-| `contribution_list` | Yes | Lists the parts you published in projects (`org.itfti.contribution` records), optionally for one project page, with keys and current CIDs. |
-| `contribution_publish` | Yes | Prepares your part in a project page held by any account, or a change to it by `key` and `expectedCid`. One part per project page. Returns the part as your profile and the project page will show it: "Confirmed" only when the project names you. Returns an `approvalId` for a connection with text publishing or a browser `confirmUrl`. Does not write. |
-| `contribution_unpublish` | Yes | Prepares removal of your part by `key` and `expectedCid`. Does not write. |
-| `project_offer` | Yes | Prepares an offer of a project page, by `key` and `expectedCid`, to another `account` (a handle or DID), or withdraws it with `null`. Returns the start link to send. Does not write. |
-| `project_move` | Yes | Prepares marking a page moved to `newProjectUri`, the page the offered account started from it. Optional `removeLeftBehind` also removes its theory versions and funding entries, except theories the new page keeps as a reading. Can't be undone. Does not write. |
-| `project_publish_wait` | Yes | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
+| `profile_get` | Sign-in | Reads one published profile by Bluesky handle or DID, with the person's Bluesky display name. |
+| `profile_search` | Sign-in | Searches the public index by text, including display names, and areas of impact. |
+| `project_get` | Sign-in | Reads one project by `at://` URI from its account, with its newest theory of change (as text and record) and its earlier versions. A moved project returns only where it moved. |
+| `project_search` | Sign-in | Searches the public project index by text and areas of impact, with each project's app link, status and whether it is unclaimed. Includes accounts without a profile. Leaves out moved projects. |
+| `profile_prepare_update` | Sign-in | Returns the account, candidate, exact diff and current `expectedCid`. A connection with text publishing can receive a one-use `updateId` for first publication or an edit. Legacy grants still cover edits. Does not write. |
+| `profile_publish_update` | Sign-in, plus a publishing grant | Publishes the exact reviewed `updateId`. Returns a public profile link after reading the write back. |
+| `profile_publish` | Sign-in | Stores a pending action for a prepared candidate and returns a `confirmUrl`. The person must confirm before anything is written to their account. |
+| `profile_unpublish` | Sign-in | Prepares removal by `expectedCid`. Returns the removal diff and an `approvalId` for a connection with text publishing, or a browser `confirmUrl`. |
+| `profile_confirm_removal` | Sign-in, plus a text publishing grant | Removes the reviewed profile after the person explicitly approves its `approvalId` in chat. |
+| `profile_revoke_publishing` | Sign-in | Revokes publishing permission for this connection while leaving it signed in. |
+| `profile_sign_out` | Sign-in | Signs the account out of ItFtI and reports separately whether Bluesky acknowledged revocation. |
+| `project_list` | Sign-in | Lists projects held in your account and their theory versions, with current CIDs. Unclaimed projects include inferred theories. |
+| `project_publish` | Sign-in | Validates a local project draft and returns its account, fields or diff and theory text. Returns an `approvalId` for eligible text changes or a browser `pendingId` and `confirmUrl`. Does not write. |
+| `project_unpublish` | Sign-in | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove the listed theories too. Does not write. |
+| `theory_unpublish` | Sign-in | Prepares removal of a listed theory by `key` and `expectedCid`. Does not write. |
+| `project_confirm` | Sign-in, plus a text publishing grant | Applies a reviewed text-only project, funding or contribution publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
+| `funding_list` | Sign-in | Lists funding entries in your account, optionally for one project, with keys and current CIDs. |
+| `funding_publish` | Sign-in | Prepares a funding entry for a project in your account, or an edit of one by `key` and `expectedCid`. Returns the account, the entry as the project page will show it, and an `approvalId` for a connection with text publishing or a browser `confirmUrl`. An unclaimed project needs an evidence link. Does not write. |
+| `funding_unpublish` | Sign-in | Prepares removal of a funding entry by `key` and `expectedCid`. Does not write. |
+| `contribution_list` | Sign-in | Lists the parts you published in projects (`org.itfti.contribution` records), optionally for one project page, with keys and current CIDs. |
+| `contribution_publish` | Sign-in | Prepares your part in a project page held by any account, or a change to it by `key` and `expectedCid`. One part per project page. Returns the part as your profile and the project page will show it: "Confirmed" only when the project names you. Returns an `approvalId` for a connection with text publishing or a browser `confirmUrl`. Does not write. |
+| `contribution_unpublish` | Sign-in | Prepares removal of your part by `key` and `expectedCid`. Does not write. |
+| `project_offer` | Sign-in | Prepares an offer of a project page, by `key` and `expectedCid`, to another `account` (a handle or DID), or withdraws it with `null`. Returns the start link to send. Does not write. |
+| `project_move` | Sign-in | Prepares marking a page moved to `newProjectUri`, the page the offered account started from it. Optional `removeLeftBehind` also removes its theory versions and funding entries, except theories the new page keeps as a reading. Can't be undone. Does not write. |
+| `project_publish_wait` | Sign-in | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
 
 ### Publish a project from an agent
 
@@ -298,7 +310,7 @@ one-sided: the project hasn't confirmed them.
 | `PORT` | `3000` | The default is used. Railway sets it. |
 | `DATA_DIR` | `/data` | The default is used. Mount the Railway volume here. If the folder cannot be written, the server still runs, logs `Could not save store`, and keeps everything in memory only. |
 | `SESSION_ENCRYPTION_KEY` | none | A warning is logged. The server runs, and the public index is still saved, but the encrypted stores (sign-in sessions, MCP clients, pending confirmations) are not. After a restart everyone signs in again. The value is 32 random bytes in base64. |
-| `ATPROTO_PRIVATE_KEY` | none | The server starts without sign-in: the index, the API and the four read tools work. There are no account tools and no confirm page. The value is a signing key (ES256, as a JWK) in base64. A key that cannot be read does the same and logs why. |
+| `ATPROTO_PRIVATE_KEY` | none | The server starts without sign-in: the index and the API work. There are no tools and no confirm page: `POST /mcp` answers every request with 401, since every MCP call needs sign-in. The value is a signing key (ES256, as a JWK) in base64. A key that cannot be read does the same and logs why. |
 | `MCP_JWT_SECRET` | none | Same as a missing `ATPROTO_PRIVATE_KEY`. It must be at least 32 characters. |
 | `EXTERNAL_MCP_RESOURCE_URL` | none | Sign-in for another MCP server (fti-discovery) is off. Set all three `EXTERNAL_MCP_` variables to turn it on. If one is missing or wrong, it stays off and the log says why. The value is that server's resource URL. It must match the other server's own setting exactly (for fti-discovery, `FTI_RESOURCE_URL`), including the `/mcp` path. |
 | `EXTERNAL_MCP_SCOPE` | none | Same as a missing `EXTERNAL_MCP_RESOURCE_URL`. It must be the scope the other server checks. For fti-discovery that is `fti:discover`, fixed in its code. |
@@ -343,7 +355,7 @@ DATA_DIR=./data PORT=3000 PUBLIC_BASE_URL=http://localhost:3000 node src/index.j
 
 Node 22.12 or newer is needed. The tests use fictional accounts and make no network calls.
 
-Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/projects`, `GET /api/funders/<host>`, `GET /api/supports`, `GET /api/areas` and the four read tools. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
+Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/projects`, `GET /api/funders/<host>`, `GET /api/supports` and `GET /api/areas`. The MCP needs sign-in for every call, so without the secrets it answers 401. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
 
 ## Deploying
 
@@ -361,7 +373,7 @@ Pushes to this repository's `main` trigger CI, and Railway deploys every push to
 
 The Cloudflare record for `mcp.itfti.org` must be DNS-only (grey cloud), not proxied. The server counts requests per client address and trusts exactly one proxy in front of it (`trust proxy` is `1`: Railway's). If Cloudflare also sat in front, the address the server sees would be a Cloudflare address shared by many people, and the rate limits would apply to all of them together. If the record is ever proxied, change `trust proxy` in `src/index.js` first.
 
-Limits per client address: `POST /mcp` allows 60 requests a minute without a valid token and 240 with one. Client registration allows 30 an hour, the authorize and consent steps 120 an hour, and browser sign-in 30 an hour.
+Limits per client address: `POST /mcp` allows 60 requests a minute without a valid token (each answered with 401) and 240 with one. Client registration allows 30 an hour, the authorize and consent steps 120 an hour, and browser sign-in 30 an hour.
 
 ## Index updates
 
@@ -392,17 +404,17 @@ Everything is in `DATA_DIR`. Changes are written about every 30 seconds and when
 | `funding.json` | Awarded funding records, with handle and display name, per account. | No |
 | `supports.json` | Guild supports records with the guild's name and summary line, handle and display name, per account. | No |
 | `jetstream.json` | Where to resume the Jetstream stream. | No |
-| `atproto-sessions.enc` | The sign-in session for each person's Bluesky account, as the OAuth library keeps it. | Yes |
-| `atproto-states.enc` | Sign-ins that have started and not finished. | Yes |
-| `browser-sessions.enc` | Browser sign-ins for the confirm page. | Yes |
-| `mcp-clients.enc` | Registered MCP clients, their account binding and a hash of their refresh token. | Yes |
-| `mcp-pending-auths.enc`, `mcp-auth-codes.enc` | Authorization steps that have not finished. | Yes |
-| `mcp-signed-out.enc` | When each account last signed out. | Yes |
-| `pending-writes.enc` | Changes waiting for confirmation. | Yes |
+| `atproto-sessions.enc` | The sign-in session for each person's Bluesky account, as the OAuth library keeps it. | Sign-in |
+| `atproto-states.enc` | Sign-ins that have started and not finished. | Sign-in |
+| `browser-sessions.enc` | Browser sign-ins for the confirm page. | Sign-in |
+| `mcp-clients.enc` | Registered MCP clients, their account binding and a hash of their refresh token. | Sign-in |
+| `mcp-pending-auths.enc`, `mcp-auth-codes.enc` | Authorization steps that have not finished. | Sign-in |
+| `mcp-signed-out.enc` | When each account last signed out. | Sign-in |
+| `pending-writes.enc` | Changes waiting for confirmation. | Sign-in |
 
 When the `EXTERNAL_MCP_` variables are set, itfti-server also learns who signs in to that other server. `mcp-clients.enc` keeps the refresh-token hash for each client, with the DID and the server it was issued for. Signing in to it shares only the person's DID. It gives no permission to publish or change their profile, and no Bluesky session is kept for it.
 
-Logs hold the MCP method, the tool name, the account's DID, MCP client ids, and status and error messages. These include why a token was rejected, the result of each confirmation, and errors from sign-in, storage and the index. A rejected token is not logged once its sender is over the rate limit. Logs never hold tokens, tool arguments, authorization links, callback parameters or confirmation ids.
+Logs hold the MCP method, the tool name, the account's DID, MCP client ids, and status and error messages. These include why a token was rejected, each MCP method refused for having no token, the result of each confirmation, and errors from sign-in, storage and the index. A rejected token is not logged once its sender is over the rate limit. Logs never hold tokens, tool arguments, authorization links, callback parameters or confirmation ids.
 
 ## Rotating secrets
 

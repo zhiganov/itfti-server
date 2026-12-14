@@ -4,7 +4,8 @@
 import express, { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { bearerFrom } from '../auth/index.js';
-import { ToolError, buildReadTools, validateArgs } from './tools.js';
+import { BASE_SCOPE, SERVER_SCOPE } from '../auth/scope.js';
+import { ScopeRequiredError, ToolError, buildReadTools, validateArgs } from './tools.js';
 
 const PROTOCOL_VERSION = '2025-11-25';
 const SERVER_NAME = 'itfti';
@@ -22,14 +23,22 @@ const REQUEST_SIGNAL = Symbol('mcp request signal');
 // Caller-controlled text goes into log lines only without control characters and cut short.
 const forLog = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').slice(0, 100);
 
-const publicTool = ({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations });
+// securitySchemes tells ChatGPT (OpenAI Apps SDK) that each tool needs sign-in and which
+// scopes. It is sent in _meta and top level, as OpenAI's docs show both.
+const publicTool = ({ name, description, inputSchema, annotations, scopes = [BASE_SCOPE] }) => {
+  const securitySchemes = [{ type: 'oauth2', scopes }];
+  return { name, description, inputSchema, annotations, securitySchemes, _meta: { securitySchemes } };
+};
+// An auth-param quoted-string (RFC 9110): backslash-escape quotes and backslashes.
+const quoted = (value) => `"${String(value).replace(/["\\]/g, '\\$&')}"`;
 
 export function createMcpRouter({ auth, identity, profileIndex, projectIndex, projects, publicBaseUrl, logger = console, tools, suppressed, rateLimits = {} } = {}) {
   const registry = tools || buildReadTools({ identity, profileIndex, projectIndex, projects, suppressed });
   const byName = new Map(registry.map((t) => [t.name, t]));
   const router = Router();
 
-  // No credential permits public reads; a supplied but invalid credential gets 401.
+  // Every MCP request needs a valid token, so clients sign in when the connector is added
+  // (#85). Public data stays readable through the app and the index API.
   // `quiet` only selects the rate budget, without logging a rejection twice.
   async function authContext(req, { quiet = false } = {}) {
     if (req.get('authorization') === undefined) return { did: null };
@@ -45,10 +54,24 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, pr
     }
   }
 
+  // The MCP authorization spec's challenge: where the resource metadata is and which scopes to ask for.
+  const resourceMetadata = `resource_metadata=${quoted(`${publicBaseUrl}/.well-known/oauth-protected-resource`)}`;
+  const scopeParam = `scope=${quoted(SERVER_SCOPE)}`;
   function requireAuthentication(res, id, { invalidToken = false } = {}) {
-    const challenge = `Bearer resource_metadata="${publicBaseUrl}/.well-known/oauth-protected-resource"`;
-    res.set('WWW-Authenticate', challenge + (invalidToken ? ', error="invalid_token"' : ''));
+    res.set('WWW-Authenticate', `Bearer ${resourceMetadata}, ${scopeParam}${invalidToken ? ', error="invalid_token"' : ''}`);
     return res.status(401).json(fail(id, -32001, invalidToken ? 'Invalid or expired access token' : 'Authentication required'));
+  }
+  // A signed-in connection whose sign-in lacks a permission the tool needs. Signing in again
+  // always grants the whole server scope, so the challenge asks for all of it. RFC 6750 allows
+  // only printable ASCII without quotes or backslashes in error_description.
+  const insufficientScope = (message) =>
+    `Bearer error="insufficient_scope", ${scopeParam}, ${resourceMetadata}, error_description="${message.replace(/[^\x20\x21\x23-\x5b\x5d-\x7e]/g, '')}"`;
+  // GET and DELETE answer only signed-in callers too.
+  async function signedIn(req, res) {
+    const ctx = await authContext(req);
+    if (ctx.did) return true;
+    requireAuthentication(res, null, { invalidToken: ctx.invalidToken === true });
+    return false;
   }
 
   function validProtocol(req, res, { id = null, initialize = false } = {}) {
@@ -63,7 +86,7 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, pr
   try {
     const url = new URL(publicBaseUrl);
     if (url.origin === publicBaseUrl) trustedOrigin = url.origin;
-  } catch { /* A bad public URL must not stop the anonymous read service. */ }
+  } catch { /* A bad public URL must not stop native clients. */ }
   // This exact endpoint guard does not wrap the OAuth or confirmation routes.
   router.all('/mcp', (req, res, next) => {
     const abort = new AbortController();
@@ -94,13 +117,13 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, pr
     return (did ? limitAuthenticated : limitAnonymous)(req, res, next);
   };
 
-  router.get('/mcp', (req, res) => {
-    if (!validProtocol(req, res)) return;
+  router.get('/mcp', async (req, res) => {
+    if (!await signedIn(req, res) || !validProtocol(req, res)) return;
     res.set('Allow', 'POST');
     res.status(405).json({ error: 'This MCP endpoint does not offer an SSE stream. Use POST for JSON-RPC.' });
   });
-  router.delete('/mcp', (req, res) => {
-    if (!validProtocol(req, res)) return;
+  router.delete('/mcp', async (req, res) => {
+    if (!await signedIn(req, res) || !validProtocol(req, res)) return;
     res.set('Allow', 'POST');
     res.status(405).json({ error: 'This MCP endpoint is stateless. There is no session to end.' });
   });
@@ -114,10 +137,15 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, pr
     if (id !== undefined && typeof id !== 'string' && !Number.isSafeInteger(id)) {
       return res.status(400).json(fail(null, -32600, 'Invalid JSON-RPC request ID'));
     }
-    if (!validProtocol(req, res, { id: id ?? null, initialize: method === 'initialize' })) return;
-    // Checked again now that the body has arrived: the person may have signed out meanwhile.
+    // Checked now that the body has arrived: the person may have signed out meanwhile.
+    // Every method needs sign-in, initialize and tools/list included, so a client that
+    // connects without a token is sent to OAuth at once.
     const ctx = await authContext(req);
-    if (ctx.invalidToken) return requireAuthentication(res, id ?? null, { invalidToken: true });
+    if (!ctx.did) {
+      if (!ctx.invalidToken) logger.info(`MCP ${forLog(method)} refused: no access token`);
+      return requireAuthentication(res, id ?? null, { invalidToken: ctx.invalidToken === true });
+    }
+    if (!validProtocol(req, res, { id: id ?? null, initialize: method === 'initialize' })) return;
     if (method.startsWith('notifications/') && id !== undefined) {
       return res.status(400).json(fail(id, -32600, 'Notifications must not include an ID'));
     }
@@ -125,7 +153,7 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, pr
     // Nothing runs and nothing is logged for it.
     if (method.startsWith('notifications/') || id === undefined) return res.status(202).end();
     const toolName = method === 'tools/call' && typeof params?.name === 'string' ? params.name : null;
-    logger.info(`MCP ${forLog(method)}${toolName ? ` ${forLog(toolName)}` : ''} (${ctx.did ? `authenticated as ${ctx.did}` : 'unauthenticated'})`);
+    logger.info(`MCP ${forLog(method)}${toolName ? ` ${forLog(toolName)}` : ''} (authenticated as ${ctx.did})`);
 
     switch (method) {
       case 'initialize':
@@ -146,9 +174,6 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, pr
       case 'tools/call': {
         const tool = byName.get(toolName);
         if (!tool) return res.json(fail(id, -32602, `Unknown tool: ${String(params?.name).slice(0, 100)}`));
-        if (tool.requiresAuth && !ctx.did) {
-          return requireAuthentication(res, id);
-        }
         const args = params?.arguments ?? {};
         const invalid = validateArgs(tool.inputSchema, args);
         if (invalid) return res.json(ok(id, { isError: true, content: text(invalid) }));
@@ -156,6 +181,11 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, pr
           const result = await tool.handler(args, { ...ctx, signal: req[REQUEST_SIGNAL] });
           return res.json(ok(id, { content: text(typeof result === 'string' ? result : JSON.stringify(result)) }));
         } catch (err) {
+          // A missing permission: the message as before, plus the challenge ChatGPT reads to
+          // offer sign-in again. A tool result, not HTTP 403, so every client still shows the message.
+          if (err instanceof ScopeRequiredError) {
+            return res.json(ok(id, { isError: true, content: text(err.message), _meta: { 'mcp/www_authenticate': [insufficientScope(err.message)] } }));
+          }
           if (!(err instanceof ToolError)) logger.error(`MCP tool ${tool.name} failed: ${err?.name || 'Error'}`);
           const message = err instanceof ToolError ? err.message : 'Something went wrong. Please try again.';
           return res.json(ok(id, { isError: true, content: text(message) }));

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { get } from 'node:http';
 import { createApp } from '../src/index.js';
 import { createProfileIndex } from '../src/index/profileIndex.js';
-import { did, entry, fakeStore, listen, MCP_HEADERS, stubLogger } from './helpers.js';
+import { did, entry, fakeMcpAuth, fakeStore, listen, SIGNED_IN_MCP_HEADERS, stubLogger } from './helpers.js';
 
 function fixture() {
   const store = fakeStore();
@@ -33,7 +33,7 @@ async function withServer(fn) {
     readProfile() { throw new Error('Fixture never reads an account.'); },
   };
   const app = createApp({
-    profileIndex: fixtureData.index, identity, suppressed: fixtureData.suppressed,
+    profileIndex: fixtureData.index, identity, suppressed: fixtureData.suppressed, auth: fakeMcpAuth(),
     publicBaseUrl: 'https://mcp.example.test', logger: stubLogger(),
   });
   const server = await listen(app);
@@ -171,7 +171,7 @@ test('profile_search advertises area and applies the same filter with q', async 
     const rpc = async (method, params) => {
       const response = await fetch(`${base}/mcp`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', ...MCP_HEADERS },
+        headers: { 'content-type': 'application/json', ...SIGNED_IN_MCP_HEADERS },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       });
       assert.equal(response.status, 200);

@@ -1971,3 +1971,77 @@ test('the consent page has its own title, and clientName gives a registered app 
     await t.cleanup();
   }
 });
+
+test('sign in at connect: every MCP request needs a token, discovery and the index stay public (#85)', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake, appDeps: { ...readSide, publicBaseUrl: BASE, logger: stubLogger() } });
+  const challenge = `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource", ` +
+    'scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution"';
+  const rpc = (body, headers = {}) => fetch(`${t.url}/mcp`, {
+    method: 'POST', headers: { 'content-type': 'application/json', accept: MCP_HEADERS.accept, ...headers }, body: JSON.stringify(body),
+  });
+  try {
+    // A client connecting with no token is told to sign in, from the first message on.
+    const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fictional', version: '1' } } };
+    for (const [body, headers] of [
+      [initialize, {}],
+      [{ jsonrpc: '2.0', id: 2, method: 'tools/list' }, MCP_HEADERS],
+      [{ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'profile_get', arguments: { actor: USER } } }, MCP_HEADERS],
+      [{ jsonrpc: '2.0', method: 'notifications/initialized' }, MCP_HEADERS],
+    ]) {
+      const res = await rpc(body, headers);
+      assert.equal(res.status, 401, body.method);
+      assert.equal(res.headers.get('www-authenticate'), challenge, body.method);
+      assert.deepEqual(await res.json(), { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Authentication required' } });
+    }
+    for (const method of ['GET', 'DELETE']) {
+      const res = await fetch(`${t.url}/mcp`, { method, headers: MCP_HEADERS });
+      assert.equal(res.status, 401, method);
+      assert.equal(res.headers.get('www-authenticate'), challenge, method);
+    }
+
+    // The challenge leads to metadata a client can follow without a token.
+    const resource = await fetch(`${t.url}/.well-known/oauth-protected-resource`);
+    assert.equal(resource.status, 200);
+    assert.equal((await resource.json()).resource, `${BASE}/mcp`);
+    const server = await fetch(`${t.url}/.well-known/oauth-authorization-server`);
+    assert.equal(server.status, 200);
+    const { scopes_supported: scopes } = await server.json();
+    for (const scope of ['atproto', 'repo:org.itfti.contribution']) assert.ok(scopes.includes(scope), scope);
+    for (const route of ['/health', '/api/profiles', '/client-metadata.json', '/jwks.json']) {
+      assert.equal((await fetch(`${t.url}${route}`)).status, 200, route);
+    }
+    const authorize = await fetch(`${t.url}/mcp/authorize`, { redirect: 'manual' });
+    assert.notEqual(authorize.status, 401);
+    const token = await fetch(`${t.url}/mcp/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'grant_type=authorization_code' });
+    assert.equal(token.status, 400);
+    const { res: registered, body: client } = await register(t.url);
+    assert.equal(registered.status, 201);
+
+    // A CORS preflight carries no credentials, so it is never refused for lacking one.
+    for (const route of ['/mcp', '/.well-known/oauth-protected-resource', '/.well-known/oauth-authorization-server', '/mcp/token', '/mcp/register', '/api/profiles']) {
+      const res = await fetch(`${t.url}${route}`, {
+        method: 'OPTIONS', headers: { origin: BASE, 'access-control-request-method': 'POST', 'access-control-request-headers': 'authorization, content-type' },
+      });
+      assert.equal(res.status, 200, route);
+      assert.equal(res.headers.get('www-authenticate'), null, route);
+    }
+
+    // Signed in, the same requests work. A token from before a sign-out is refused as invalid.
+    const { access_token: accessToken } = await (await signIn(t, fake, client, USER, 'connect')).res.json();
+    const signedIn = { ...MCP_HEADERS, authorization: `Bearer ${accessToken}` };
+    const hello = await rpc(initialize, { authorization: `Bearer ${accessToken}` });
+    assert.equal(hello.status, 200);
+    assert.equal((await hello.json()).result.protocolVersion, '2025-11-25');
+    assert.equal((await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, signedIn)).status, 200);
+    await t.auth.signOut(USER);
+    for (const authorization of [`Bearer ${accessToken}`, 'Bearer not-a-token']) {
+      const res = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, { ...MCP_HEADERS, authorization });
+      assert.equal(res.status, 401);
+      assert.equal(res.headers.get('www-authenticate'), `${challenge}, error="invalid_token"`);
+      assert.equal((await res.json()).error.message, 'Invalid or expired access token');
+    }
+  } finally {
+    await t.cleanup();
+  }
+});

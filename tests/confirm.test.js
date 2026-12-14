@@ -126,7 +126,7 @@ async function publishPending(base, changes) {
 test('tools/list advertises the profile and project approval tools', async () => {
   const w = world();
   await withServer(w.app, async (base) => {
-    const j = await (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
+    const j = await (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS, authorization: 'Bearer tok-alice' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json();
     const tools = Object.fromEntries(j.result.tools.map((t) => [t.name, t]));
     assert.deepEqual(Object.keys(tools).sort(), [
       'contribution_list', 'contribution_publish', 'contribution_unpublish',
@@ -146,6 +146,28 @@ test('tools/list advertises the profile and project approval tools', async () =>
       assert.match(tools[n].description, /approve in their browser/);
     }
     assert.equal(tools.project_publish_wait.annotations.readOnlyHint, true);
+    // Every tool tells ChatGPT it needs OAuth sign-in, and which scopes (OpenAI Apps SDK).
+    const scopes = (...collections) => ['atproto', ...collections.map((c) => `repo:org.itfti.${c}`)];
+    const expected = {
+      profile_get: scopes(), profile_search: scopes(), project_get: scopes(),
+      profile_prepare_update: scopes('profile'), profile_publish_update: scopes('profile'), profile_publish: scopes('profile'),
+      profile_unpublish: scopes('profile'), profile_confirm_removal: scopes('profile'),
+      profile_revoke_publishing: scopes(), profile_sign_out: scopes(),
+      project_list: scopes(), funding_list: scopes(), contribution_list: scopes(), project_publish_wait: scopes(),
+      project_publish: scopes('project', 'theoryOfChange', 'funding'), project_unpublish: scopes('project', 'theoryOfChange'),
+      theory_unpublish: scopes('project', 'theoryOfChange'), project_offer: scopes('project', 'theoryOfChange'),
+      project_move: scopes('project', 'theoryOfChange', 'funding'),
+      funding_publish: scopes('project', 'theoryOfChange', 'funding'), funding_unpublish: scopes('project', 'theoryOfChange', 'funding'),
+      contribution_publish: scopes('contribution'), contribution_unpublish: scopes('contribution'),
+      project_confirm: scopes('project', 'theoryOfChange', 'funding', 'contribution'),
+    };
+    for (const [name, tool] of Object.entries(tools)) {
+      const securitySchemes = [{ type: 'oauth2', scopes: expected[name] }];
+      assert.deepEqual(tool.securitySchemes, securitySchemes, name);
+      assert.deepEqual(tool._meta, { securitySchemes }, name);
+      assert.equal('scopes' in tool, false, name);
+      assert.equal('handler' in tool, false, name);
+    }
   });
 });
 
@@ -213,7 +235,7 @@ test('initialize tells the client to ask for approval of the exact draft', async
   await withServer(w.app, async (base) => {
     const hello = await fetch(`${base}/mcp`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...MCP_HEADERS },
+      headers: { 'content-type': 'application/json', ...MCP_HEADERS, authorization: 'Bearer tok-alice' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
     });
     const { result } = await hello.json();

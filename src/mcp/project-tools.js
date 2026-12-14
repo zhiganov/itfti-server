@@ -1,4 +1,5 @@
-import { ToolError, textApprovalId } from './tools.js';
+import { ScopeRequiredError, ToolError, textApprovalId } from './tools.js';
+import { TOOL_SCOPES } from '../auth/scope.js';
 import { createPending } from '../confirm/pending.js';
 import { hasContributionScope, hasFundingScope, hasProjectScope } from '../rules/api.js';
 import { FUNDING_ACTIONS, fundingText } from '../funding.js';
@@ -10,9 +11,22 @@ const pendingId = { type: 'string', minLength: 43, maxLength: 43, description: '
 const expectedCid = { type: 'string', minLength: 1, maxLength: 200, description: 'The current record CID.' };
 const key = { type: 'string', minLength: 1, maxLength: 512, description: 'The record key in the signed-in account.' };
 const approvalRule = 'This tool never writes. Show the account and exact preview. If it returns approvalId, get explicit approval in chat before calling project_confirm. If it returns confirmUrl, the person must approve in their browser.';
+// What each tool writes, or prepares to write. Lists and waiting only read.
+const TOOL_WRITES = {
+  project_publish: TOOL_SCOPES.projectAndFunding,
+  project_unpublish: TOOL_SCOPES.project,
+  theory_unpublish: TOOL_SCOPES.project,
+  funding_publish: TOOL_SCOPES.projectAndFunding,
+  funding_unpublish: TOOL_SCOPES.projectAndFunding,
+  contribution_publish: TOOL_SCOPES.contribution,
+  contribution_unpublish: TOOL_SCOPES.contribution,
+  project_offer: TOOL_SCOPES.project,
+  project_move: TOOL_SCOPES.projectAndFunding,
+  project_confirm: TOOL_SCOPES.confirm,
+};
 const tool = (name, description, properties, required, handler, readOnlyHint = false) => ({
   name, description, inputSchema: { type: 'object', properties, required },
-  annotations: { readOnlyHint }, requiresAuth: true, handler,
+  annotations: { readOnlyHint }, scopes: TOOL_WRITES[name] ?? TOOL_SCOPES.read, handler,
 });
 
 export function buildProjectTools({ auth, projects, funding, handover, contributions, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
@@ -172,7 +186,12 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
   };
   const safe = (handler) => async (args, ctx) => {
     try { return await handler(args, ctx); }
-    catch (error) { throw new ToolError(error instanceof Error ? error.message : 'The request could not be prepared.'); }
+    catch (error) {
+      if (error instanceof ToolError) throw error;
+      // A write the account server refused for a missing permission (rules/api.js).
+      if (error?.code === 'ProjectPermissionRequired') throw new ScopeRequiredError(error.message);
+      throw new ToolError(error instanceof Error ? error.message : 'The request could not be prepared.');
+    }
   };
   return [
     tool('project_list', 'List projects held in your account and every theory version that belongs to each, with shown: false for one its page doesn’t show (a reconstruction on a page the account runs). Returns keys and current CIDs.', {}, [],
@@ -237,7 +256,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       const { action, candidate, expectedCid } = draft.candidate;
       if (CONTRIBUTION_ACTIONS.has(action)) {
         if (session?.sub !== ctx.did || !await hasContributionScope(session)) {
-          throw new Error('Confirming your part needs a new approval. Sign in again, then prepare and review it.');
+          throw new ScopeRequiredError('Confirming your part needs a new approval. Sign in again, then prepare and review it.');
         }
         if (!canWrite()) throw new Error('This text approval is no longer available.');
         return action === 'contribution_publish'
@@ -246,7 +265,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       }
       const needsFunding = FUNDING_ACTIONS.has(action) || candidate.fundingEntries?.length > 0 || candidate.leftBehind?.funding?.length > 0;
       if (session?.sub !== ctx.did || !await hasProjectScope(session) || (needsFunding && !await hasFundingScope(session))) {
-        throw new Error(needsFunding
+        throw new ScopeRequiredError(needsFunding
           ? 'Sign in again with project and funding permissions, then prepare and review the change.'
           : 'Sign in again with project permissions, then prepare and review the change.');
       }

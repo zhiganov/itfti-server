@@ -49,3 +49,12 @@ export async function listen(app) {
   }
   throw new Error('could not get a port that fetch accepts');
 }
+
+// A fake sign-in for the MCP: the token 'good' is a signed-in connection for `as`.
+// Every MCP request needs one (#85).
+export const MCP_TOKEN = 'good';
+export const fakeMcpAuth = (as = did('a')) => ({
+  router: (req, res, next) => next(),
+  verifyMcpToken: async (token) => (token === MCP_TOKEN ? { did: as, clientId: 'c' } : null),
+});
+export const SIGNED_IN_MCP_HEADERS = Object.freeze({ ...MCP_HEADERS, authorization: `Bearer ${MCP_TOKEN}` });
