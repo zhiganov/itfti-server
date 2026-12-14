@@ -25,6 +25,7 @@ function world({ record = null, failWrite = false, mangleWrite = false, swapErro
     async resolveActor() { return alice; },
     async readIdentity() { return { handle: 'alice.example.test' }; },
     async readProfile(d) {
+      sessions.beforeRead?.();
       const r = repo.get(d);
       return r ? { did: d, handle: `${d === alice ? 'alice' : 'bob'}.example.test`, record: r.record, cid: r.cid, source: `${PDS}/xrpc/com.atproto.repo.getRecord?repo=${d}` } : null;
     },
@@ -380,6 +381,19 @@ test('an invalid confirmation ID returns a real error page even without a sessio
     const response = await post(base, 'invalid-id', { headers: { 'x-browser-did': '' } });
     assert.equal(response.status, 404);
     assert.match(await response.text(), /Link not found/);
+    assert.equal(w.writes.length, 0);
+  });
+});
+
+test('signing out during the confirmation read cancels the pending write', async () => {
+  const w = world({ record: existing });
+  await withServer(w.app, async (base) => {
+    const { id } = await publishPending(base);
+    w.sessions.beforeRead = () => {
+      w.sessions.expired = true;
+      w.pending.removeAll(alice);
+    };
+    assert.equal((await post(base, id)).status, 404);
     assert.equal(w.writes.length, 0);
   });
 });

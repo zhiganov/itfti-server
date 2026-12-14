@@ -80,33 +80,36 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
     const waiting = pending.peek(id);
     if (!waiting) return note(res, 404, 'Link not found', GONE_MESSAGE);
     if (waiting.did !== session.did) return page(res, 403, differentAccountPage(id));
-
-    const oauthSession = decision === 'confirm' ? await auth.restoreSession(waiting.did) : null;
-    if (decision === 'confirm' && !oauthSession) {
-      outcome(waiting.did, waiting.action, 'refused: no account session');
-      return page(res, 401, loginLinkPage(`/confirm/${id}`, { expired: true }));
-    }
-
-    // Single use: consume before anything is written, so no retry or replay can follow.
-    const action = pending.take(id);
-    if (!action) return note(res, 404, 'Link not found', GONE_MESSAGE);
-    const { did } = action;
+    const { did } = waiting;
     if (decision === 'cancel') {
-      outcome(did, action.action, 'cancelled');
-      return note(res, 200, 'Cancelled', 'Nothing was changed.', { notTold: appName(action) });
+      if (!pending.take(id)) return note(res, 404, 'Link not found', GONE_MESSAGE);
+      outcome(did, waiting.action, 'cancelled');
+      return note(res, 200, 'Cancelled', 'Nothing was changed.', { notTold: appName(waiting) });
     }
 
     let current;
     try {
       current = await identity.readProfile(did);
     } catch {
-      outcome(did, action.action, 'refused: current profile unreadable');
+      pending.take(id);
+      outcome(did, waiting.action, 'refused: current profile unreadable');
       return note(res, 502, 'Nothing was changed', 'Your current profile could not be read, so nothing was written. Ask your agent to prepare the update again.');
     }
-    if ((current?.cid ?? null) !== action.expectedCid) {
-      outcome(did, action.action, 'refused: profile changed');
+    if ((current?.cid ?? null) !== waiting.expectedCid) {
+      pending.take(id);
+      outcome(did, waiting.action, 'refused: profile changed');
       return note(res, 409, 'Profile changed', STALE_MESSAGE);
     }
+    const oauthSession = await auth.restoreSession(did);
+    if (!oauthSession) {
+      if (!pending.peek(id)) return note(res, 404, 'Link not found', GONE_MESSAGE);
+      outcome(did, waiting.action, 'refused: no account session');
+      return page(res, 401, loginLinkPage(`/confirm/${id}`, { expired: true }));
+    }
+    // Consume only after the preflight, so a sign-out or another click during
+    // those reads can still cancel the write.
+    const action = pending.take(id);
+    if (!action) return note(res, 404, 'Link not found', GONE_MESSAGE);
     if (oauthSession.sub !== did) {
       outcome(did, action.action, 'refused: session is for another account');
       return note(res, 403, 'Nothing was changed', 'The stored connection does not belong to this account, so nothing was written. Sign in through your agent again.');
