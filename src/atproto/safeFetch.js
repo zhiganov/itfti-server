@@ -15,7 +15,7 @@ function blockedV4(address) {
   );
 }
 
-// True for loopback, private, link-local, unique-local, CGNAT and unspecified addresses.
+// Block private and special-use addresses, including IPv4 translation prefixes.
 export function isBlockedAddress(address) {
   if (net.isIPv4(address)) return blockedV4(address);
   const raw = address.replace(/^\[|\]$/g, '').split('%')[0];
@@ -29,8 +29,10 @@ export function isBlockedAddress(address) {
   }
   // The URL parser canonicalizes expanded and dotted IPv6 before prefix checks.
   const v4Compatible = /^::(?:[0-9a-f]+(?::[0-9a-f]+)?)?$/;
+  const v4Translated = /^::ffff:0:[0-9a-f]+:[0-9a-f]+$/;
   const nat64 = /^64:ff9b::(?:[0-9a-f]+(?::[0-9a-f]+)?)?$/;
-  return v4Compatible.test(v6) || nat64.test(v6) || /^(2002:|fe[89ab]|f[cd])/.test(v6);
+  return v4Compatible.test(v6) || v4Translated.test(v6) || nat64.test(v6)
+    || /^(64:ff9b:1:|2002:|fe[89ab]|f[cd])/.test(v6);
 }
 
 function pinnedLookup(host, addresses) {
