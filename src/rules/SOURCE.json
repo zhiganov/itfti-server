@@ -1,6 +1,6 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "043dc088ea8a5490a014a74c828df5aae581f4f9",
+  "commit": "7304064d3ea44a9ae8e6332421b39804f81735d9",
   "files": [
     {
       "upstream": "app/src/profile.js",
@@ -10,7 +10,7 @@
     {
       "upstream": "app/src/config.js",
       "local": "src/rules/config.js",
-      "sha256": "5c24b47f9077785818cfbb2e0c3eb9596c2bfa4eee7365903765242dd091f260"
+      "sha256": "a4c5565425389a7d00804a85d14570ac5336f0bbf4fd9c47513c4baba755dcc0"
     },
     {
       "upstream": "app/src/draft.js",
@@ -25,7 +25,7 @@
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "34ae56c1477f7edeac6b36f00d7cbf76d85251ce14f3830b8b6e013af4535096"
+      "sha256": "b7f2e49dab30fe03cea0ebfe4716f385eb45a93120263c22cddefa636e21e486"
     },
     {
       "upstream": "app/src/transport.js",
@@ -55,12 +55,27 @@
     {
       "upstream": "app/src/dom.js",
       "local": "src/rules/dom.js",
-      "sha256": "8f5a8ae50c9f6082c68b810ea60326c5fa66756ba70ab10592833cb48777eb73"
+      "sha256": "a40c762620dd9df48961f73e17f7b24fcdb6f3fdd9705915e27f84b0b04f2bee"
     },
     {
       "upstream": "app/src/projects.js",
       "local": "src/rules/projects.js",
-      "sha256": "3ceeb5f0db4c97cecc3ed1cfe2afadb80cd98050f364318a422263a7c02405b8"
+      "sha256": "8bdcecd6765098f33db1332ad041ca7495e8ee091d267863815d8dd9a5abb3fa"
+    },
+    {
+      "upstream": "app/src/guilds.js",
+      "local": "src/rules/guilds.js",
+      "sha256": "ca50fbc2aabb97fa3b2de46004119025ff9dd13e42856717f0afde9c5443a9d6"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.group.json",
+      "local": "src/lexicons/org.itfti.group.json",
+      "sha256": "61b9c07b0ea25fb60da110fca8164c4f0b2ca8df3cba77d1f02b738fc3d03dd7"
+    },
+    {
+      "upstream": "app/lexicons/org.itfti.supports.json",
+      "local": "src/lexicons/org.itfti.supports.json",
+      "sha256": "2a5a86409ea9d87cd4851ff3c3cea78d682cf51daec5d0ab679f326634208d1f"
     },
     {
       "upstream": "app/src/project-draft.js",

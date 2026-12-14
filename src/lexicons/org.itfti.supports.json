@@ -1,0 +1,54 @@
+{
+  "lexicon": 1,
+  "id": "org.itfti.supports",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A guild's statement that it supports a project. One-sided: it says nothing about the project's agreement, and gives the guild no say over the project. Name the project as contribution records do: give the uri of its org.itfti.project record when it has a page, since one account can hold several projects.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": [
+          "project",
+          "createdAt"
+        ],
+        "properties": {
+          "project": {
+            "type": "ref",
+            "ref": "org.itfti.defs#projectRef"
+          },
+          "covers": {
+            "type": "string",
+            "maxGraphemes": 300,
+            "maxLength": 3000,
+            "description": "What the support covers, e.g. \"maintenance help and peer review\"."
+          },
+          "periodStart": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "periodEnd": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 32,
+            "knownValues": [
+              "ongoing",
+              "ended"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime"
+          }
+        }
+      }
+    }
+  }
+}

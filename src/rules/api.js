@@ -2,9 +2,10 @@ import { TID } from '@atproto/common-web';
 import { validateCidString } from '@atproto/lex-data';
 import { isValidNsid, isValidTid } from '@atproto/syntax';
 import { APPVIEW, CERTIFIED_COLLECTIONS, COLLECTION, RECORD_KEY } from './config.js';
-import { httpsUrl, normaliseArea, validDid, recordUri, validateRecord } from './profile.js';
+import { httpsUrl, normaliseArea, recordsEqual, validDid, recordUri, validateRecord } from './profile.js';
 import { boundedFetch } from './transport.js';
 import { forgetHandle, normaliseHandle, rememberHandle } from './addresses.js';
+import { GROUP, GROUP_KEY, guildRecordUri, InvalidGuildRecord, SUPPORTS, validateGroupRecord, validateSupportsRecord } from './guilds.js';
 import { allowsNewTheory, CONTRIBUTION, INFERRED_ON_CLAIMED, STATED_ON_UNCLAIMED, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
@@ -33,11 +34,15 @@ export class ProjectPermissionError extends ProjectWriteError {
 }
 
 const fundingPermission = () => new ProjectPermissionError('Funding needs a new approval. Sign in again to add or change funding.');
+// The approval wording Your part uses: a guild's records are a separate approval.
+const guildPermission = () => new ProjectPermissionError('This needs a new approval.');
 const contributionPermission = () => new ProjectPermissionError('Confirming your part needs a new approval. Sign in again to publish it.');
 
 const repoActions = ['create', 'update', 'delete'];
 const validCid = (cid) => typeof cid === 'string' && validateCidString(cid);
 const PROFILE_INDEX = 'https://mcp.itfti.org';
+// A guild page lists at most this many supports: three pages of 100.
+export const MAX_SUPPORTS = 300;
 
 export function newProjectKey() {
   return TID.nextStr();
@@ -66,6 +71,11 @@ export class CertifiedPermissionError extends ProjectWriteError {
 
 export function hasContributionScope(session) {
   return hasRepoScope(session, [CONTRIBUTION]);
+}
+
+// A guild's own record and its supports records are one more approval (#162).
+export function hasGuildScope(session) {
+  return hasRepoScope(session, [GROUP, SUPPORTS]);
 }
 
 async function hasRepoScope(session, wanted) {
@@ -101,6 +111,9 @@ async function hasRepoScope(session, wanted) {
   }
   return [...granted.values()].every(actions => actions.size === repoActions.length);
 }
+
+const writeUncertain = () => new ProjectWriteError('The account server did not confirm the change. Reload the record before trying again.',
+  { code: 'WriteUncertain', mustReload: true, uncertain: true });
 
 function postRecord(session, action, body) {
   return session.fetchHandler(`/xrpc/com.atproto.repo.${action}`, {
@@ -324,6 +337,44 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     throw new Error('The account server did not return a complete list.');
   }
 
+  // A guild's own record (#162): null when the account has none.
+  async function readGroup(did) {
+    const pds = await pdsFor(did);
+    const query = new URLSearchParams({ repo: did, collection: GROUP, rkey: GROUP_KEY });
+    const source = pdsRequestUrl(pds, 'getRecord', query);
+    const { response, data } = await read(source);
+    if ([400, 404].includes(response.status) && data?.error === 'RecordNotFound') return { record: null, cid: null, source };
+    if (!response.ok) throw new Error('The account server could not load this record.');
+    if (data?.uri !== guildRecordUri(did) || !validCid(data.cid)) throw new InvalidGuildRecord('The account server returned a different record.');
+    return { record: validateGroupRecord(data.value), cid: data.cid, source };
+  }
+
+  // The projects a guild says it supports, up to MAX_SUPPORTS. Records that
+  // don't validate are left out.
+  async function listSupports(did) {
+    const pds = await pdsFor(did);
+    const query = new URLSearchParams({ repo: did, collection: SUPPORTS, limit: '100' });
+    const seenCursors = new Set();
+    const records = new Map();
+    for (let page = 0; page < MAX_SUPPORTS / 100; page++) {
+      const { response, data } = await read(pdsRequestUrl(pds, 'listRecords', query));
+      if (!response.ok || !Array.isArray(data?.records)) throw new Error('The account server could not list these records.');
+      for (const entry of data.records) {
+        const ref = recordRef(entry?.uri, SUPPORTS);
+        if (ref?.actor !== did || !isValidTid(ref.key) || records.has(ref.key) || records.size >= MAX_SUPPORTS) continue;
+        try {
+          records.set(ref.key, { key: ref.key, record: validateSupportsRecord(entry.value), cid: validCid(entry.cid) ? entry.cid : null });
+        } catch (error) {
+          if (!(error instanceof InvalidGuildRecord)) throw error;
+        }
+      }
+      if (!data.cursor || typeof data.cursor !== 'string' || seenCursors.has(data.cursor)) break;
+      seenCursors.add(data.cursor);
+      query.set('cursor', data.cursor);
+    }
+    return [...records.values()];
+  }
+
   async function write(session, action, body) {
     if (!validDid(session?.sub) || body.repo !== session.sub) throw new Error('The signed-in account does not match this profile.');
     let response;
@@ -378,8 +429,7 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
       throw new InvalidProjectRecord('This record is incomplete.');
     }
     if (!await hasCertifiedScope(session)) throw new CertifiedPermissionError();
-    const uncertain = () => new ProjectWriteError('The account server did not confirm the change. Reload the record before trying again.',
-      { code: 'WriteUncertain', mustReload: true, uncertain: true });
+    const uncertain = writeUncertain;
     let response;
     try {
       response = await postRecord(session, action, JSON.stringify({ repo, collection, rkey, ...fields }));
@@ -440,22 +490,26 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
         throw new InvalidProjectRecord('Funding must point to a project in your account.');
       }
     }
-    const body = JSON.stringify({ repo, collection, rkey, ...fields });
     const permitted = collection === FUNDING ? hasFundingScope(session)
       : collection === CONTRIBUTION ? hasContributionScope(session) : hasProjectScope(session);
     const permissionError = () => (collection === FUNDING ? fundingPermission()
       : collection === CONTRIBUTION ? contributionPermission() : new ProjectPermissionError());
     if (!await permitted) throw permissionError();
+    return sendWrite(session, action, { repo, collection, rkey, ...fields }, permissionError);
+  }
 
-    const uncertain = () => new ProjectWriteError('The account server did not confirm the change. Reload the record before trying again.',
-      { code: 'WriteUncertain', mustReload: true, uncertain: true });
+  // Sends one checked write and reads what the account server says: the new
+  // record's address, a refusal, a stale swap, or an outcome it can't confirm.
+  async function sendWrite(session, action, body, permissionError) {
+    const { repo, collection, rkey } = body;
+    const deleting = action === 'deleteRecord';
     let response;
     try {
-      response = await postRecord(session, action, body);
+      response = await postRecord(session, action, JSON.stringify(body));
     } catch {
-      throw uncertain();
+      throw writeUncertain();
     }
-    if (!response.ok && (response.status < 400 || response.status >= 500 || response.status === 408)) throw uncertain();
+    if (!response.ok && (response.status < 400 || response.status >= 500 || response.status === 408)) throw writeUncertain();
     if (deleting && response.status === 204) return {};
     const data = await response.json().catch(() => null);
     if (!response.ok) {
@@ -470,10 +524,59 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     }
     if (deleting) {
       if (data && typeof data === 'object' && !Array.isArray(data) && !Object.hasOwn(data, 'error')) return data;
-      throw uncertain();
+      throw writeUncertain();
     }
-    if (data?.uri !== `at://${repo}/${collection}/${rkey}` || !validCid(data.cid)) throw uncertain();
+    if (data?.uri !== `at://${repo}/${collection}/${rkey}` || !validCid(data.cid)) throw writeUncertain();
     return { uri: data.uri, cid: data.cid };
+  }
+
+  // One supports record: null when there is none at that key.
+  async function readSupport(did, rkey) {
+    if (!isValidTid(rkey)) throw new InvalidGuildRecord('This record key is invalid.');
+    const pds = await pdsFor(did);
+    const query = new URLSearchParams({ repo: did, collection: SUPPORTS, rkey });
+    const { response, data } = await read(pdsRequestUrl(pds, 'getRecord', query));
+    if ([400, 404].includes(response.status) && data?.error === 'RecordNotFound') return null;
+    if (!response.ok) throw new Error('The account server could not load this record.');
+    if (data?.uri !== `at://${did}/${SUPPORTS}/${rkey}` || !validCid(data.cid)) throw new InvalidGuildRecord('The account server returned a different record.');
+    return { key: rkey, record: validateSupportsRecord(data.value), cid: data.cid };
+  }
+
+  // Writes the guild record (key "self") or one supports record in the
+  // signed-in account. Each record is validated first, then read back: a
+  // write is done only once the account server holds exactly what was sent.
+  async function writeGuild(session, action, collection, rkey, fields) {
+    const repo = session?.sub;
+    if (!validDid(repo) || ![GROUP, SUPPORTS].includes(collection)) throw guildPermission();
+    const group = collection === GROUP;
+    const deleting = action === 'deleteRecord';
+    if (group ? rkey !== GROUP_KEY : !isValidTid(rkey)) throw new InvalidGuildRecord('This record key is invalid.');
+    // A guild record is put with a null swap when there is none yet.
+    const editing = deleting || (action === 'putRecord' && (!group || fields.swapRecord !== null));
+    if (editing && !validCid(fields.swapRecord)) {
+      throw new ProjectWriteError('Load the current record before making this change.', { mustReload: true });
+    }
+    if (!deleting) {
+      (group ? validateGroupRecord : validateSupportsRecord)(fields.record);
+      if (editing && !fields.record.updatedAt) throw new InvalidGuildRecord('An edit needs an updatedAt timestamp.');
+    }
+    if (!await hasGuildScope(session)) throw guildPermission();
+    const readBack = () => (group ? readGroup(repo) : readSupport(repo, rkey));
+    let result;
+    try {
+      result = await sendWrite(session, action, { repo, collection, rkey, ...fields }, guildPermission);
+    } catch (error) {
+      if (!error.uncertain) throw error;
+      // A lost reply: the record as the account server now holds it decides.
+      const current = await readBack().catch(() => undefined);
+      if (deleting && (current === null || current?.record === null)) return {};
+      if (!deleting && current?.record && recordsEqual(current.record, fields.record)) return { uri: `at://${repo}/${collection}/${rkey}`, cid: current.cid };
+      throw error;
+    }
+    const current = await readBack().catch(() => undefined);
+    const gone = current === null || current?.record === null;
+    if (deleting ? !gone : current?.cid !== result.cid) throw writeUncertain();
+    return result;
   }
 
   return {
@@ -483,6 +586,12 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     // Any public record, such as one cited as evidence (#130).
     readRecordAt: readProjectRecord,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),
+    readGroup, listSupports, readSupport,
+    putGroup: (session, record, { swapCid = null } = {}) => writeGuild(session, 'putRecord', GROUP, GROUP_KEY, { record, swapRecord: swapCid }),
+    deleteGroup: (session, cid) => writeGuild(session, 'deleteRecord', GROUP, GROUP_KEY, { swapRecord: cid }),
+    createSupport: (session, record, key) => writeGuild(session, 'createRecord', SUPPORTS, key, { record }),
+    putSupport: (session, key, record, cid) => writeGuild(session, 'putRecord', SUPPORTS, key, { record, swapRecord: cid }),
+    deleteSupport: (session, key, cid) => writeGuild(session, 'deleteRecord', SUPPORTS, key, { swapRecord: cid }),
     readTheory: (did, key) => readProjectRecord(did, THEORY, key),
     listProjects: (did) => listProjectRecords(did, PROJECT),
     listTheories: (did) => listProjectRecords(did, THEORY),

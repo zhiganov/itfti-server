@@ -1,0 +1,75 @@
+{
+  "lexicon": 1,
+  "id": "org.itfti.group",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "ItF facts about a guild, written as the guild. A guild in an ordinary account carries its own name and summary. For an Atmosphere group, take its name and description from org.atgrp.about rather than repeating them here. Projects use org.itfti.project.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": [
+          "kind",
+          "createdAt"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "maxLength": 32,
+            "enum": [
+              "guild"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "maxGraphemes": 120,
+            "maxLength": 1200
+          },
+          "summary": {
+            "type": "string",
+            "maxGraphemes": 300,
+            "maxLength": 3000
+          },
+          "areas": {
+            "type": "array",
+            "maxLength": 8,
+            "items": {
+              "type": "string",
+              "maxGraphemes": 80,
+              "maxLength": 800
+            }
+          },
+          "links": {
+            "type": "array",
+            "maxLength": 8,
+            "items": {
+              "type": "ref",
+              "ref": "org.itfti.project#link"
+            }
+          },
+          "supportProfile": {
+            "type": "string",
+            "format": "uri",
+            "description": "Link to its approved public itf-manifest.json."
+          },
+          "reports": {
+            "type": "array",
+            "maxLength": 10,
+            "items": {
+              "type": "ref",
+              "ref": "org.itfti.defs#reportLink"
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime"
+          }
+        }
+      }
+    }
+  }
+}
