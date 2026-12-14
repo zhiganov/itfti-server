@@ -514,6 +514,45 @@ test('a refresh token works for 90 days and is refused after that', async () => 
   }
 });
 
+test('a previously rotated refresh token ends its grant, while an unknown token does not', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const { body: client } = await register(t.url);
+    const first = await (await signIn(t, fake, client, USER, 'one')).res.json();
+    assert.equal((await refreshWith(t, client, 'unknown-test-token')).status, 400);
+    const refreshed = await refreshWith(t, client, first.refresh_token);
+    assert.equal(refreshed.status, 200);
+    const second = await refreshed.json();
+    assert.ok(t.auth.verifyMcpToken(second.access_token));
+    assert.equal((await refreshWith(t, client, first.refresh_token)).status, 400);
+    assert.equal((await refreshWith(t, client, second.refresh_token)).status, 400);
+    assert.equal(t.auth.verifyMcpToken(first.access_token), null);
+    assert.equal(t.auth.verifyMcpToken(second.access_token), null);
+    const replacement = await (await signIn(t, fake, client, USER, 'new-grant')).res.json();
+    assert.ok(t.auth.verifyMcpToken(replacement.access_token));
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('PKCE rejects challenges outside the allowed alphabet or length', async () => {
+  const t = await setup({ atprotoClient: fakeAtprotoClient() });
+  try {
+    const { body: client } = await register(t.url);
+    for (const challenge of ['a'.repeat(42), 'a'.repeat(129), `${'a'.repeat(42)}=`, `${'a'.repeat(43)}\n`]) {
+      const res = await fetch(authorizeUrl(t.url, {
+        response_type: 'code', client_id: client.client_id, redirect_uri: REDIRECT, state: 'test',
+        code_challenge: challenge, code_challenge_method: 'S256',
+      }));
+      assert.equal(res.status, 400);
+      assert.equal((await res.json()).error, 'invalid_request');
+    }
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('tokens with the wrong issuer or audience are rejected', async () => {
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake });
@@ -1067,7 +1106,7 @@ test('a browser callback without the matching pre-login cookie is refused', asyn
   const t = await setup({ atprotoClient: fake });
   try {
     const { loginCookie } = await startBrowserLogin(t, fake);
-    assert.match(loginCookie, /^itfti_login=/);
+    assert.match(loginCookie, /^__Host-itfti_login_[A-Za-z0-9_-]{22}=/);
     for (const headers of [{}, { cookie: 'itfti_login=wrong' }]) {
       const cb = await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual', headers });
       assert.equal(cb.status, 400);
@@ -1075,6 +1114,30 @@ test('a browser callback without the matching pre-login cookie is refused', asyn
     }
     const ok = await fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual', headers: { cookie: loginCookie } });
     assert.equal(ok.status, 302);
+  } finally {
+    await t.cleanup();
+  }
+});
+
+test('two browser sign-ins keep separate nonces and replacing a session retires the previous cookie', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const first = await startBrowserLogin(t, fake, '/first');
+    const firstResult = fake.callbackResult;
+    const second = await startBrowserLogin(t, fake, '/second');
+    assert.notEqual(first.loginCookie.split('=')[0], second.loginCookie.split('=')[0]);
+    const cookies = `${first.loginCookie}; ${second.loginCookie}`;
+    const complete = (cookie) => fetch(`${t.url}/auth/callback?code=x`, { redirect: 'manual', headers: { cookie } });
+    const secondDone = await complete(cookies);
+    assert.equal(secondDone.headers.get('location'), '/second');
+    const retired = sessionCookie(secondDone).split(';')[0];
+    fake.callbackResult = { ...firstResult, session: { did: did('b') } };
+    const firstDone = await complete(`${first.loginCookie}; ${retired}`);
+    assert.equal(firstDone.headers.get('location'), '/first');
+    const current = sessionCookie(firstDone).split(';')[0];
+    assert.equal(t.auth.getBrowserSession({ headers: { cookie: retired } }), null);
+    assert.deepEqual(t.auth.getBrowserSession({ headers: { cookie: current } }), { did: did('b') });
   } finally {
     await t.cleanup();
   }
@@ -1442,6 +1505,24 @@ test('a code issued before a sign-out cannot be exchanged after it', async () =>
   }
 });
 
+test('a sign-out closes an earlier flow for that DID even on an unbound client', async () => {
+  const fake = fakeAtprotoClient();
+  const t = await setup({ atprotoClient: fake });
+  try {
+    const earlier = await startMcpFlow(t, fake);
+    const another = await startMcpFlow(t, fake);
+    await t.auth.signOut(USER);
+    const refused = new URL(t.auth.tryMcpCallback(earlier.internalState, USER));
+    assert.equal(refused.searchParams.get('error'), 'access_denied');
+    assert.equal(refused.searchParams.has('code'), false);
+    assert.ok(new URL(t.auth.tryMcpCallback(another.internalState, did('b'))).searchParams.get('code'));
+    const later = await signIn(t, fake, earlier.client, USER, 'new-consent');
+    assert.equal(later.res.status, 200);
+  } finally {
+    await t.cleanup();
+  }
+});
+
 // Holds the next store.saveNow() until released; later calls pass through.
 function gateNextSave(store) {
   const real = store.saveNow.bind(store);
@@ -1562,15 +1643,21 @@ test('an oversized body gets a short plain message with no stack, whatever NODE_
   }
 });
 
-test('malformed JSON to /mcp/register is a plain 400, not a JSON-RPC envelope; POST /mcp keeps its JSON-RPC errors', async () => {
+test('OAuth parser failures use JSON errors; POST /mcp keeps its JSON-RPC errors', async () => {
   const t = await setup({ appDeps: { ...readSide, publicBaseUrl: BASE } });
   try {
     const res = await fetch(`${t.url}/mcp/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"redirect_uris": [' });
     assert.equal(res.status, 400);
-    assert.match(res.headers.get('content-type'), /text\/plain/);
-    const text = await res.text();
-    assert.equal(text, 'The request could not be read.');
-    assert.doesNotMatch(text, /jsonrpc|node_modules|\bat \w/);
+    assert.match(res.headers.get('content-type'), /application\/json/);
+    assert.deepEqual(await res.json(), { error: 'invalid_request' });
+
+    const token = await fetch(`${t.url}/mcp/token`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'key='.padEnd(17_000, 'x'),
+    });
+    assert.equal(token.status, 413);
+    assert.equal(token.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await token.json(), { error: 'invalid_request' });
 
     const rpc = await fetch(`${t.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...MCP_HEADERS }, body: '{' });
     assert.equal(rpc.status, 400);

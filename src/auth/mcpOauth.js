@@ -32,6 +32,14 @@ const FLOW_COOKIE = '__Host-itfti_mcp_flow';
 const MCP_STATE_PREFIX = 'mcp.';
 
 const isString = (v) => typeof v === 'string' && v.length > 0;
+const validChallenge = (value) => /^[A-Za-z0-9_-]{43,128}$/.test(value);
+
+function oauthRequestError(err, req, res, next) {
+  if (res.headersSent) return next(err);
+  const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 ? err.status : 500;
+  res.set({ 'Cache-Control': 'no-store', Pragma: 'no-cache' });
+  return res.status(status).json({ error: status === 500 ? 'server_error' : 'invalid_request' });
+}
 
 // https, http on a loopback host, or a private-use scheme with a dot (RFC 8252,
 // e.g. com.example.app:). Never javascript:, data: or file:.
@@ -268,6 +276,7 @@ export function createMcpOauth({
   store.register('mcp-signed-out', signedOutAt, { encrypted: true });
   // did -> number of sign-outs since this process started; lets a grant in flight notice one.
   const signOutCount = new Map();
+  const signOutEpoch = crypto.randomUUID();
   let signOutSequence = 0;
   const signOutGeneration = (did) => did === undefined ? signOutSequence : (signOutCount.get(did) ?? 0);
 
@@ -292,15 +301,16 @@ export function createMcpOauth({
     return scope === undefined || scope === externalTokens.scope ? null : 'invalid_scope';
   }
 
-  function mintAccessToken({ did, clientId, profileUpdateGrant }) {
+  function mintAccessToken({ did, clientId, profileUpdateGrant, profileTokenEpoch }) {
     return signToken(jwtSecret, {
       sub: did, iss: publicBaseUrl, aud: publicBaseUrl, client_id: clientId, mcp_client_id: clientId,
       so: signedOutAt.get(did) ?? 0,
+      ...(profileTokenEpoch && { profile_token_epoch: profileTokenEpoch }),
       ...(profileUpdateGrant && { profile_update_grant: profileUpdateGrant }),
     }, ACCESS_TTL_S);
   }
 
-  async function issueTokens(client, { did, allowProfileUpdates, allowTextPublishing, resource }) {
+  async function issueTokens(client, { did, allowProfileUpdates, allowTextPublishing, resource, rotating = false }) {
     const external = resource !== undefined;
     const tokens = external ? externalTokens : null;
     const externalAccessToken = tokens?.sign({ did, clientId: client.client_id, now: now() });
@@ -310,15 +320,23 @@ export function createMcpOauth({
     const previousHash = client.refreshTokenHash;
     const previousExpiry = client.refreshTokenExpiresAt;
     const previousDid = client.refreshDid;
+    const previousUsed = client.usedRefreshTokens;
     const newHash = refreshHash(refreshToken);
     const refresh = {
       refreshTokenHash: newHash,
       refreshTokenExpiresAt: now() + REFRESH_LIFETIME_MS,
       refreshDid: did, // refreshed tokens are minted for this DID only
     };
+    const previousGrant = external ? previousExternal : client;
+    if (rotating) {
+      const used = Object.entries(previousGrant.usedRefreshTokens ?? {}).filter(([, expiresAt]) => expiresAt > now());
+      refresh.usedRefreshTokens = Object.fromEntries(used);
+      refresh.usedRefreshTokens[previousGrant.refreshTokenHash] = previousGrant.refreshTokenExpiresAt;
+    }
     if (external) {
       client.externalRefresh = { ...refresh, resource, scope: tokens.scope };
     } else {
+      delete client.usedRefreshTokens;
       Object.assign(client, refresh);
     }
     // Only a new browser consent can enable publishing. A new grant cannot
@@ -345,6 +363,7 @@ export function createMcpOauth({
           client.refreshTokenHash = previousHash;
           client.refreshTokenExpiresAt = previousExpiry;
           client.refreshDid = previousDid;
+          client.usedRefreshTokens = previousUsed;
           if (allowProfileUpdates === true && client.profileUpdateGrant === profileUpdateGrant) {
             delete client.profileUpdateGrant;
             delete client.textPublishing;
@@ -367,6 +386,7 @@ export function createMcpOauth({
         : mintAccessToken({
           did, clientId: client.client_id,
           profileUpdateGrant: client.profileUpdateGrant === profileUpdateGrant ? profileUpdateGrant : undefined,
+          profileTokenEpoch: client.profileTokenEpoch,
         }),
       token_type: 'Bearer',
       expires_in: external ? tokens.expiresIn : ACCESS_TTL_S,
@@ -402,6 +422,7 @@ export function createMcpOauth({
         );
         return null;
       }
+      if (client.profileTokenEpoch !== claims.profile_token_epoch) return null;
       const context = { did: claims.sub, clientId };
       if (client.profileUpdateGrant && client.profileUpdateGrant === claims.profile_update_grant) {
         context.profileUpdateGrant = client.profileUpdateGrant;
@@ -457,6 +478,7 @@ export function createMcpOauth({
         delete client.refreshTokenHash;
         delete client.refreshTokenExpiresAt;
         delete client.refreshDid;
+        delete client.usedRefreshTokens;
         delete client.externalRefresh;
         if (client.did === did) {
           clients.unbind(client.client_id);
@@ -468,7 +490,7 @@ export function createMcpOauth({
       if (entry.did === did || unbound.has(entry.mcpClientId)) authCodes.delete(code);
     }
     for (const [id, entry] of pendingAuths) {
-      if (unbound.has(entry.mcpClientId)) pendingAuths.delete(id);
+      if (unbound.has(entry.mcpClientId) || entry.browserDid === did) pendingAuths.delete(id);
     }
     store.markDirty('mcp-auth-codes');
     store.markDirty('mcp-pending-auths');
@@ -581,7 +603,12 @@ export function createMcpOauth({
   }
 
   function finishConsent(pending, did) {
-    if (pending.createdAt < now() - PENDING_TTL_MS || !grantMatches(pending, pending.resource)) {
+    // A previously unbound client's DID may only become known after the callback.
+    const lastSignOut = signedOutAt.get(did);
+    const signedOutSinceStart = pending.signOutEpoch === signOutEpoch
+      ? signOutGeneration(did) > pending.signOutSequence
+      : lastSignOut !== undefined && lastSignOut >= (pending.startedAt ?? pending.createdAt);
+    if (signedOutSinceStart || pending.createdAt < now() - PENDING_TTL_MS || !grantMatches(pending, pending.resource)) {
       return { redirect: clientRedirect(pending, { error: 'access_denied' }), acceptGrant: false };
     }
     const client = clients.get(pending.mcpClientId);
@@ -664,7 +691,7 @@ export function createMcpOauth({
       response_types: client.response_types,
       token_endpoint_auth_method: client.token_endpoint_auth_method,
     });
-  });
+  }, oauthRequestError);
 
   // Step 1: validate, then ask the person whether to let this client sign in.
   // The account signed in on this browser, named by its handle. Bluesky's
@@ -684,6 +711,9 @@ export function createMcpOauth({
     const { response_type, client_id, redirect_uri, state, code_challenge, code_challenge_method, resource, scope } = req.query;
     if (![response_type, client_id, redirect_uri, state, code_challenge].every(isString)) {
       return res.status(400).json({ error: 'Missing required OAuth parameters (response_type, client_id, redirect_uri, state, code_challenge)' });
+    }
+    if (!validChallenge(code_challenge)) {
+      return res.status(400).json({ error: 'invalid_request', error_description: 'Invalid PKCE code challenge' });
     }
     if (response_type !== 'code') {
       return res.status(400).json({ error: 'Only response_type=code is supported' });
@@ -712,6 +742,7 @@ export function createMcpOauth({
       : crypto.randomBytes(16).toString('base64url');
     const consentId = addPending({
       kind: 'consent', mcpClientId: client_id, redirectUri: redirect_uri, codeChallenge: code_challenge, clientState: state, nonce,
+      startedAt: now(), signOutEpoch, signOutSequence,
       ...(external && { resource, scope: externalTokens.scope, browserDid }),
     });
     setFlowCookie(res, nonce);
@@ -803,6 +834,21 @@ export function createMcpOauth({
     }
   });
 
+  async function revokeReusedGrant(client, external) {
+    if (external) {
+      client.externalRefresh = { refreshTokenExpiresAt: client.externalRefresh.refreshTokenExpiresAt };
+    } else {
+      delete client.refreshTokenHash;
+      delete client.refreshDid;
+      delete client.usedRefreshTokens;
+      delete client.profileUpdateGrant;
+      delete client.textPublishing;
+      client.profileTokenEpoch = crypto.randomUUID();
+    }
+    clients.markDirty();
+    if (await store.saveNow() === false) throw new Error('Could not save refresh grant revocation');
+  }
+
   router.post('/mcp/token', express.urlencoded({ extended: false, limit: '16kb' }), async (req, res) => {
     res.set({ 'Cache-Control': 'no-store', Pragma: 'no-cache' });
     try {
@@ -812,19 +858,25 @@ export function createMcpOauth({
 
       if (grant_type === 'refresh_token') {
         const client = clients.get(client_id);
-        const grant = isExternalResource(resource) ? client?.externalRefresh : client;
+        const external = isExternalResource(resource);
+        const grant = external ? client?.externalRefresh : client;
         if (!client?.did || !grant || grant.refreshDid !== client.did || !isString(refresh_token) ||
           !grant.refreshTokenHash || !Number.isFinite(grant.refreshTokenExpiresAt) ||
-          grant.refreshTokenExpiresAt <= now() || issuing.has(client_id)) {
-          return res.status(400).json({ error: 'invalid_grant' });
-        }
-        const presented = Buffer.from(refreshHash(refresh_token), 'hex');
-        const stored = Buffer.from(grant.refreshTokenHash, 'hex');
-        if (presented.length !== stored.length || !crypto.timingSafeEqual(presented, stored)) {
+          grant.refreshTokenExpiresAt <= now()) {
           return res.status(400).json({ error: 'invalid_grant' });
         }
         if (!grantMatches(grant, resource)) return res.status(400).json({ error: 'invalid_target' });
-        return res.json(await issueTokens(client, { did: grant.refreshDid, resource: grant.resource }));
+        const hash = refreshHash(refresh_token);
+        if (grant.usedRefreshTokens?.[hash] > now()) {
+          await revokeReusedGrant(client, external);
+          return res.status(400).json({ error: 'invalid_grant' });
+        }
+        const presented = Buffer.from(hash, 'hex');
+        const stored = Buffer.from(grant.refreshTokenHash, 'hex');
+        if (issuing.has(client_id) || presented.length !== stored.length || !crypto.timingSafeEqual(presented, stored)) {
+          return res.status(400).json({ error: 'invalid_grant' });
+        }
+        return res.json(await issueTokens(client, { did: grant.refreshDid, resource: grant.resource, rotating: true }));
       }
 
       if (grant_type !== 'authorization_code') {
@@ -881,7 +933,7 @@ export function createMcpOauth({
       logger.error(`MCP token error: ${err.name || 'error'}`);
       res.status(500).json({ error: 'server_error' });
     }
-  });
+  }, oauthRequestError);
 
   // Connected apps that can publish in chat for this account, and a way to stop them all.
   const chatApprovalApps = (did) => clients.list()
