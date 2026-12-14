@@ -24,6 +24,7 @@
     "express": "^4.21.2",
     "express-rate-limit": "8.7.1",
     "mermaid": "12.4.1",
+    "undici": "6.29.2",
     "ws": "8.23.1"
   }
 }

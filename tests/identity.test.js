@@ -63,7 +63,10 @@ test('readProfile returns the validated record with handle and cid', async () =>
   assert.equal(found.cid, CID);
   assert.equal(found.record.summary, 'Fictional repair work.');
   assert.equal(found.source, SOURCE);
-  assert.deepEqual(calls[1], [SOURCE, { cache: 'no-store', credentials: 'omit', redirect: 'error' }]);
+  const [url, { dispatcher, ...options }] = calls[1];
+  assert.equal(url, SOURCE);
+  assert.equal(typeof dispatcher?.dispatch, 'function');
+  assert.deepEqual(options, { cache: 'no-store', credentials: 'omit', redirect: 'error' });
 });
 
 for (const status of [400, 404]) {
@@ -159,6 +162,40 @@ test('guard: a redirect makes the read fail', async () => {
   await assert.rejects(() => readProfile(ALICE), /redirect/);
 });
 
+test('guard: the connection resolves only to checked addresses and keeps the HTTPS hostname', async () => {
+  const checked = [{ address: '93.184.216.34', family: 4 }, { address: '2606:2800::1', family: 6 }];
+  const host = 'checked.example.test';
+  let lookups = 0;
+  let closed = false;
+  let connectionLookup;
+  const agent = { async close() { closed = true; } };
+  const got = guardFetcher(async (input, init) => {
+    assert.equal(new URL(input).hostname, host);
+    assert.equal(init.dispatcher, agent);
+    connectionLookup(host, { all: true }, (err, answers) => {
+      assert.ifError(err);
+      assert.deepEqual(answers, checked);
+    });
+    connectionLookup(host, { family: 6 }, (err, address, family) => {
+      assert.ifError(err);
+      assert.equal(address, checked[1].address);
+      assert.equal(family, 6);
+    });
+    connectionLookup('another.example.test', { all: true }, (err) => assert.ok(err));
+    return json(200, {});
+  }, async (hostname) => {
+    assert.equal(hostname, host);
+    lookups++;
+    return checked;
+  }, ({ connect }) => {
+    connectionLookup = connect.lookup;
+    return agent;
+  });
+  await got(`https://${host}/record`);
+  assert.equal(lookups, 1);
+  assert.equal(closed, true);
+});
+
 test('guard: a did:web document on a private host is refused end to end', async () => {
   const calls = [];
   const { readProfile } = createIdentity({
@@ -169,11 +206,18 @@ test('guard: a did:web document on a private host is refused end to end', async 
   assert.equal(calls.length, 0);
 });
 
-test('isBlockedAddress covers every private range', () => {
-  for (const a of ['0.0.0.1', '10.1.2.3', '127.0.0.1', '100.64.0.1', '100.127.255.255', '169.254.169.254', '172.16.0.1', '172.31.9.9', '192.168.0.1', '::', '::1', 'fe80::1', 'fc00::1', 'fd12::1', '::ffff:127.0.0.1', '::ffff:7f00:1']) {
+test('isBlockedAddress rejects private and special address ranges', () => {
+  for (const a of [
+    '0.0.0.1', '10.1.2.3', '127.0.0.1', '100.64.0.1', '100.127.255.255', '169.254.169.254',
+    '172.16.0.1', '172.31.9.9', '192.168.0.1', '198.18.0.0', '198.19.255.255',
+    '::', '::1', 'fe80::1', 'fc00::1', 'fd12::1', '::ffff:127.0.0.1', '0:0:0:0:0:ffff:7f00:1',
+    '::192.0.2.1', '0:0:0:0:0:0:c000:201', '0064:ff9b:0:0:0:0:c000:201', '64:ff9b::', '2002:c000:0201::1',
+    '64:ff9b:1::', '0064:FF9B:0001:0000:0000:0000:c000:201',
+    '::ffff:0:192.0.2.1', '0:0:0:0:ffff:0:0:0',
+  ]) {
     assert.equal(isBlockedAddress(a), true, a);
   }
-  for (const a of ['93.184.216.34', '100.63.0.1', '172.32.0.1', '2606:2800:220:1:248:1893:25c8:1946']) {
+  for (const a of ['93.184.216.34', '100.63.0.1', '172.32.0.1', '198.20.0.1', '::ffff:93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']) {
     assert.equal(isBlockedAddress(a), false, a);
   }
 });
