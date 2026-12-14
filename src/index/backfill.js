@@ -1,12 +1,47 @@
 import { COLLECTION } from '../rules/config.js';
-import { boundedFetch } from '../rules/transport.js';
+import { hasLongArray } from '../rules/transport.js';
 import { suppressedDids } from '../rules/moderation.js';
 import { InvalidProfileError } from '../atproto/identity.js';
 
 const PAGE_LIMIT = 1000;
+const MAX_RELAY_ARRAY_ITEMS = 2 * PAGE_LIMIT;
+const MAX_RELAY_BYTES = 512 * 1024;
+const RELAY_TIMEOUT_MS = 15_000;
 const MAX_PAGES = 100;
 const CONCURRENCY = 5;
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+
+async function readRelayPage(response) {
+  const tooLarge = () => new Error('the relay response exceeded 512 KiB');
+  if (!response.ok || Number(response.headers.get('content-length')) > MAX_RELAY_BYTES) {
+    void response.body?.cancel().catch(() => {});
+    if (!response.ok) throw new Error(`the relay answered ${response.status}`);
+    throw tooLarge();
+  }
+  if (!response.body) throw new Error('the relay returned no response body');
+
+  const reader = response.body.getReader();
+  const bytes = Buffer.allocUnsafe(MAX_RELAY_BYTES);
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > bytes.length - size) throw tooLarge();
+      bytes.set(value, size);
+      size += value.byteLength;
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+
+  const page = JSON.parse(new TextDecoder().decode(bytes.subarray(0, size)));
+  if (hasLongArray(page, MAX_RELAY_ARRAY_ITEMS)) throw new Error('the relay response has an unexpectedly long list');
+  return page;
+}
 
 // Lists accounts from the relay and re-reads both listed and missing profiles.
 // The project index uses it too: pass it as `profileIndex`, its account reader
@@ -19,7 +54,7 @@ export function createBackfill({
   relayUrl,
   collection = COLLECTION,
   label = 'profile',
-  fetcher = boundedFetch,
+  fetcher = globalThis.fetch,
   suppressed = suppressedDids,
   intervalMs = SIX_HOURS_MS,
   logger = console,
@@ -39,9 +74,10 @@ export function createBackfill({
       const response = await fetcher(`${relayUrl}/xrpc/com.atproto.sync.listReposByCollection?${query}`, {
         cache: 'no-store',
         credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
       });
-      if (!response.ok) throw new Error(`the relay answered ${response.status}`);
-      const data = await response.json();
+      const data = await readRelayPage(response);
       for (const repo of data.repos || []) if (typeof repo?.did === 'string') dids.push(repo.did);
       const repos = data.repos || [];
       if (!repos.length && data.cursor) throw new Error('the relay returned an empty page that still has a cursor');

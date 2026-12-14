@@ -1647,6 +1647,40 @@ const readSide = {
   profileIndex: { search: () => ({ profiles: [] }), get: () => null },
 };
 
+test('a valid bearer token can call a public read-only tool', async () => {
+  const fake = fakeAtprotoClient();
+  const profile = {
+    did: USER, handle: 'fictional.example.test', cid: 'fixture-cid',
+    record: { $type: 'org.itfti.profile', summary: 'Fictional repair work.' },
+  };
+  const t = await setup({
+    atprotoClient: fake,
+    appDeps: {
+      ...readSide, publicBaseUrl: BASE,
+      identity: { ...readSide.identity, readProfile: async () => profile },
+    },
+  });
+  try {
+    const { body: client } = await register(t.url);
+    const { access_token: token } = await (await signIn(t, fake, client, USER, 'public-tool')).res.json();
+    assert.ok(t.auth.verifyMcpToken(token));
+    const response = await fetch(`${t.url}/mcp`, {
+      method: 'POST',
+      headers: { ...MCP_HEADERS, 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'profile_get', arguments: { actor: profile.handle } },
+      }),
+    });
+    assert.equal(response.status, 200);
+    const { result } = await response.json();
+    assert.notEqual(result.isError, true);
+    assert.deepEqual(JSON.parse(result.content[0].text), profile);
+  } finally {
+    await t.cleanup();
+  }
+});
+
 test('an oversized body gets a short plain message with no stack, whatever NODE_ENV says', async () => {
   const previous = process.env.NODE_ENV;
   process.env.NODE_ENV = 'development'; // Express prints stack traces by default in development
