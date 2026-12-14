@@ -21,6 +21,8 @@ const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 60 * 60 * 1000;
 const BROWSER_STATE_PREFIX = 'b.';
 const LOGIN_COOKIE = 'itfti_login';
+const loginCookieName = (nonce) => `__Host-${LOGIN_COOKIE}_${nonce}`;
+const loginCookieOptions = { httpOnly: true, secure: true, sameSite: 'lax', path: '/' };
 const LOGIN_COOKIE_MAX_AGE_MS = 10 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const MIN_JWT_SECRET_LENGTH = 32;
@@ -50,7 +52,7 @@ function decodeBrowserState(state) {
   try {
     const { r, n } = JSON.parse(Buffer.from(state.slice(BROWSER_STATE_PREFIX.length), 'base64url').toString('utf8'));
     const returnPath = safeReturnPath(r);
-    return returnPath && typeof n === 'string' && n ? { returnPath, nonce: n } : null;
+    return returnPath && typeof n === 'string' && /^[A-Za-z0-9_-]{22}$/.test(n) ? { returnPath, nonce: n } : null;
   } catch {
     return null;
   }
@@ -327,9 +329,10 @@ export async function createAuth({
 
   // --- Browser sessions (cookie -> DID) ---
 
-  function createBrowserSession(did) {
+  function createBrowserSession(did, req) {
     const cutoff = now() - SESSION_MAX_AGE_MS;
     for (const [id, s] of browserSessions) if (s.createdAt < cutoff) browserSessions.delete(id);
+    browserSessions.delete(readCookie(req));
     const id = crypto.randomBytes(32).toString('hex');
     browserSessions.set(id, { did, createdAt: now() });
     store.markDirty('browser-sessions');
@@ -402,9 +405,7 @@ export async function createAuth({
       const ac = new AbortController();
       res.on('close', () => ac.abort());
       const url = await client.authorize(handle, { signal: ac.signal, scope: SCOPE, state: encodeBrowserState(returnPath, nonce) });
-      res.cookie(LOGIN_COOKIE, nonce, {
-        httpOnly: true, secure: true, sameSite: 'lax', maxAge: LOGIN_COOKIE_MAX_AGE_MS, path: '/auth',
-      });
+      res.cookie(loginCookieName(nonce), nonce, { ...loginCookieOptions, maxAge: LOGIN_COOKIE_MAX_AGE_MS });
       res.redirect(url.toString());
     } catch (err) {
       logger.warn(`Sign-in could not start (${err.name || 'error'})`);
@@ -456,19 +457,23 @@ export async function createAuth({
         }
 
         const browser = decodeBrowserState(result.state);
-        const cookieNonce = req.cookies?.[LOGIN_COOKIE];
-        if (browser) res.clearCookie(LOGIN_COOKIE, { httpOnly: true, secure: true, sameSite: 'lax', path: '/auth' });
-        if (!browser || typeof cookieNonce !== 'string' || cookieNonce !== browser.nonce) {
+        const cookieName = browser && loginCookieName(browser.nonce);
+        const matched = cookieName && req.cookies?.[cookieName] === browser.nonce;
+        // Keep callbacks started before the cookie change usable.
+        const legacy = browser && req.cookies?.[LOGIN_COOKIE] === browser.nonce;
+        if (!matched && !legacy) {
           await discardProfileGrant(callback);
           if (!browser) return sendSignInRestart(res);
           logger.warn('Sign-in callback refused: it was not started in this browser');
           return sendSignInRestart(res, 'This sign-in didn’t start in this browser.', 400, { returnPath: browser.returnPath });
         }
+        if (matched) res.clearCookie(cookieName, loginCookieOptions);
+        if (legacy) res.clearCookie(LOGIN_COOKIE, { ...loginCookieOptions, path: '/auth' });
         if (!await acceptProfileGrant(callback)) {
           await discardProfileGrant(callback);
           return sendSignInRestart(res, 'Couldn’t save your Bluesky sign-in.', 503, { returnPath: browser.returnPath });
         }
-        res.cookie(SESSION_COOKIE, createBrowserSession(did), {
+        res.cookie(SESSION_COOKIE, createBrowserSession(did, req), {
           httpOnly: true,
           secure: true,
           sameSite: 'lax',
