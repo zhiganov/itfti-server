@@ -6,7 +6,8 @@ import { createIdentity } from './atproto/identity.js';
 import { createProfileIndex } from './index/profileIndex.js';
 import { createProjectIndex } from './index/projectIndex.js';
 import { createFundingIndex } from './index/fundingIndex.js';
-import { createCursorStore, createJetstream, createProfileEventHandler, createProjectEventHandler } from './index/jetstream.js';
+import { createSupportsIndex } from './index/supportsIndex.js';
+import { createCursorStore, createGuildRoutes, createJetstream, createProfileEventHandler, createProjectEventHandler } from './index/jetstream.js';
 import { createBackfill } from './index/backfill.js';
 import { createIndexRoutes } from './index/routes.js';
 import { createAuth } from './auth/index.js';
@@ -19,6 +20,7 @@ import { createFunding } from './funding.js';
 import { createContributions } from './contributions.js';
 import { createHandover } from './handover.js';
 import { FUNDING, PROJECT } from './rules/projects.js';
+import { SUPPORTS } from './rules/guilds.js';
 import { COLLECTION, RECORD_KEY } from './rules/config.js';
 import { buildProjectTools } from './mcp/project-tools.js';
 import { createProjectConfirmRoutes } from './confirm/project-routes.js';
@@ -32,7 +34,7 @@ export function createApp(deps = {}) {
   });
   if (deps.auth) app.use(deps.auth.router);
   app.use(createProjectAssetRoutes());
-  if (deps.profileIndex) app.use(createIndexRoutes({ profileIndex: deps.profileIndex, projectIndex: deps.projectIndex, fundingIndex: deps.fundingIndex }));
+  if (deps.profileIndex) app.use(createIndexRoutes({ profileIndex: deps.profileIndex, projectIndex: deps.projectIndex, fundingIndex: deps.fundingIndex, supportsIndex: deps.supportsIndex }));
   if (deps.identity && deps.profileIndex) {
     const publicBaseUrl = deps.publicBaseUrl || PUBLIC_BASE_URL;
     const logger = deps.logger || console;
@@ -95,6 +97,7 @@ async function main() {
   const profileIndex = createProfileIndex({ store });
   const projectIndex = createProjectIndex({ store });
   const fundingIndex = createFundingIndex({ store, projectIndex });
+  const supportsIndex = createSupportsIndex({ store });
   const pending = createPending({ store });
   const auth = await createAuthFromEnv(store);
   const cursorStore = createCursorStore(store);
@@ -102,7 +105,7 @@ async function main() {
   store.start();
 
   const identity = createIdentity();
-  const { readProfile, readProjects, readFunding } = identity;
+  const { readProfile, readProjects, readFunding, readSupports } = identity;
   const jetstream = createJetstream({
     url: JETSTREAM_URL,
     cursorStore,
@@ -110,6 +113,7 @@ async function main() {
       { collection: COLLECTION, rkey: RECORD_KEY, onEvent: createProfileEventHandler({ profileIndex, readProfile }) },
       { collection: PROJECT, onEvent: createProjectEventHandler({ projectIndex, readProjects }) },
       { collection: FUNDING, onEvent: createProjectEventHandler({ projectIndex: fundingIndex, readProjects: readFunding, label: 'funding records' }) },
+      ...createGuildRoutes({ supportsIndex, readSupports }),
     ],
   });
   const backfill = createBackfill({ profileIndex, readProfile, relayUrl: RELAY_URL });
@@ -120,12 +124,18 @@ async function main() {
   const fundingBackfill = createBackfill({
     profileIndex: fundingIndex, readProfile: readFunding, relayUrl: RELAY_URL, collection: FUNDING, label: 'funding record',
   });
+  // Listing by supports alone is enough: an account is indexed only for its
+  // supports, and each read takes its guild record too.
+  const supportsBackfill = createBackfill({
+    profileIndex: supportsIndex, readProfile: readSupports, relayUrl: RELAY_URL, collection: SUPPORTS, label: 'guild supports record',
+  });
   jetstream.start();
   backfill.start();
   projectBackfill.start();
   fundingBackfill.start();
+  supportsBackfill.start();
 
-  createApp({ profileIndex, projectIndex, fundingIndex, auth, identity, pending, store }).listen(PORT, () => {
+  createApp({ profileIndex, projectIndex, fundingIndex, supportsIndex, auth, identity, pending, store }).listen(PORT, () => {
     console.log(`itfti-server listening on ${PORT}`);
   });
 }

@@ -2,10 +2,10 @@ import { Router } from 'express';
 import { validDid } from '../rules/profile.js';
 
 // Public, read-only profile and project API. CORS is open for these GETs and nothing else.
-export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex }) {
+export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex, supportsIndex }) {
   const router = Router();
 
-  router.use(['/api/profiles', '/api/projects', '/api/funders', '/api/areas'], (req, res, next) => {
+  router.use(['/api/profiles', '/api/projects', '/api/funders', '/api/supports', '/api/areas'], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     next();
   });
@@ -49,6 +49,18 @@ export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex }) 
         limit: typeof limit === 'string' ? limit : undefined,
         cursor: typeof cursor === 'string' ? cursor : undefined,
       }));
+    });
+  }
+
+  if (supportsIndex) {
+    // The guilds that say they support one project page (itfti-website#162).
+    router.get('/api/supports', (req, res) => {
+      const { project } = req.query;
+      const found = typeof project === 'string' && project.length <= 3000 ? supportsIndex.byProject(project) : null;
+      if (!found) {
+        return res.status(400).json({ error: 'Use a project page record URI, such as at://did:plc:example/org.itfti.project/<key>.' });
+      }
+      res.json(found);
     });
   }
 

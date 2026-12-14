@@ -2,6 +2,7 @@ import { Lexicons } from '@atproto/lexicon';
 import { createApi } from '../rules/api.js';
 import { COLLECTION, RECORD_KEY } from '../rules/config.js';
 import { recordUri, validateRecord } from '../rules/profile.js';
+import { InvalidGuildRecord } from '../rules/guilds.js';
 import { guardFetcher } from './safeFetch.js';
 
 export { guardFetcher, isBlockedAddress } from './safeFetch.js';
@@ -133,9 +134,33 @@ export function createIdentity({ fetcher, lookup } = {}) {
     return { did, handle, displayName, entries: entries.map(({ key, record, cid }) => ({ key, record, cid })) };
   }
 
+  // A guild's supports records (#162) with its org.itfti.group record, or null
+  // when it holds no valid supports. An invalid or missing guild record gives
+  // `group: null`; any other failure to read it throws, keeping the old entry.
+  async function readSupports(did) {
+    const entries = await api.listSupports(did);
+    if (!entries.length) return null;
+    let group = null;
+    try {
+      group = (await api.readGroup(did)).record;
+    } catch (err) {
+      if (!(err instanceof InvalidGuildRecord)) throw err;
+    }
+    let handle = did;
+    let displayName = '';
+    try {
+      const found = await api.readIdentity(did);
+      handle = found.handle;
+      displayName = cleanDisplayName(found.displayName);
+    } catch {
+      // A missing Bluesky profile must not hide the records.
+    }
+    return { did, handle, displayName, group, entries: entries.map(({ key, record, cid }) => ({ key, record, cid })) };
+  }
+
   // Like readProfile, but also answers for a person with no record yet: { record: null, cid: null, source }.
   // Its source names the account server that would receive a write.
   const readTarget = readRecord;
 
-  return { resolveActor, readProfile, readProjects, readFunding, readTarget, readIdentity: api.readIdentity };
+  return { resolveActor, readProfile, readProjects, readFunding, readSupports, readTarget, readIdentity: api.readIdentity };
 }
