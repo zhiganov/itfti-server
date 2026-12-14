@@ -59,13 +59,115 @@ test('encrypted file contains no plain DIDs or tokens and uses a fresh IV per sa
     assert.ok(!raw1.includes(DID));
     assert.ok(!raw1.includes(TOKEN));
     const env1 = JSON.parse(raw1);
-    assert.equal(env1.v, 1);
+    assert.equal(env1.v, 2);
     assert.equal(Buffer.from(env1.iv, 'base64').length, 12);
     store.markDirty('sessions');
     await store.saveNow();
     const env2 = JSON.parse(await fs.readFile(path.join(dir, 'sessions.enc'), 'utf8'));
     assert.notEqual(env1.iv, env2.iv);
     await assert.rejects(fs.stat(path.join(dir, 'sessions.enc.tmp')));
+  });
+});
+
+test('loads a legacy encrypted file and binds the next save to its store name', async () => {
+  await withDir(async (dir) => {
+    const key = makeKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(key, 'base64'), iv);
+    const entries = [[DID, { token: TOKEN }]];
+    const data = Buffer.concat([cipher.update(JSON.stringify(entries)), cipher.final()]);
+    const file = path.join(dir, 'sessions.enc');
+    await fs.writeFile(file, JSON.stringify({
+      v: 1, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64'),
+    }));
+    const logger = stubLogger();
+    const store = createStore({ dir, key, logger });
+    const sessions = new Map();
+    const other = new Map();
+    store.register('sessions', sessions, { encrypted: true });
+    store.register('other', other, { encrypted: true });
+    await store.load();
+    assert.deepEqual([...sessions], entries);
+    assert.deepEqual(logger.logs.warn, []);
+    store.markDirty('sessions');
+    await store.saveNow({ strict: true });
+    await fs.copyFile(file, path.join(dir, 'other.enc'));
+    await store.load();
+    assert.deepEqual([...sessions], entries);
+    assert.equal(other.size, 0);
+    assert.match(logger.logs.warn[0], /Stored "other" could not be read/);
+  });
+});
+
+test('strict saves reject write failures and leave failed stores queued for retry', async () => {
+  await withDir(async (dir) => {
+    const logger = stubLogger();
+    const store = createStore({ dir, logger });
+    store.register('first', new Map([['key', 1]]));
+    store.register('second', new Map([['key', 2]]));
+    store.markDirty('first');
+    store.markDirty('second');
+    const first = path.join(dir, 'first.json');
+    await fs.mkdir(first);
+    assert.equal(await store.saveNow(), false);
+    await assert.rejects(store.saveNow({ strict: true }));
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'second.json'), 'utf8')), [['key', 2]]);
+    await fs.rmdir(first);
+    assert.equal(await store.saveNow({ strict: true }), true);
+    assert.deepEqual(JSON.parse(await fs.readFile(first, 'utf8')), [['key', 1]]);
+  });
+});
+
+test('strict saves tolerate unsupported directory sync and still report real I/O failures', async (t) => {
+  await withDir(async (dir) => {
+    const store = createStore({ dir, logger: stubLogger() });
+    const entries = new Map([['key', 1]]);
+    store.register('entries', entries);
+    const fsError = (code) => Object.assign(new Error(code), { code });
+    let openError = 'EISDIR';
+    let syncError = 'EPERM';
+    let closes = 0;
+    t.mock.method(fs, 'open', async (target) => {
+      assert.equal(target, dir);
+      if (openError) throw fsError(openError);
+      return {
+        async sync() { if (syncError) throw fsError(syncError); },
+        async close() { closes++; },
+      };
+    });
+
+    store.markDirty('entries');
+    assert.equal(await store.saveNow({ strict: true }), true);
+    openError = undefined;
+    store.markDirty('entries');
+    assert.equal(await store.saveNow({ strict: true }), true);
+    assert.equal(closes, 1);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'entries.json'), 'utf8')), [...entries]);
+
+    syncError = 'EIO';
+    store.markDirty('entries');
+    await assert.rejects(store.saveNow({ strict: true }), { code: 'EIO' });
+    assert.equal(closes, 2);
+
+    t.mock.method(fs, 'writeFile', async () => { throw fsError('EPERM'); });
+    await assert.rejects(store.saveNow({ strict: true }), { code: 'EPERM' });
+    assert.equal(closes, 2);
+  });
+});
+
+test('sweeping an expired entry marks an otherwise clean store for saving', async () => {
+  await withDir(async (dir) => {
+    const store = createStore({ dir, logger: stubLogger() });
+    const entries = new Map([['older', 10], ['recent', 20]]);
+    let cutoff = 0;
+    store.register('entries', entries, { shouldPrune: (value) => value < cutoff });
+    store.markDirty('entries');
+    await store.saveNow();
+
+    cutoff = 15;
+    await store.saveNow();
+    assert.deepEqual([...entries], [['recent', 20]]);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'entries.json'), 'utf8')), [...entries]);
   });
 });
 

@@ -265,7 +265,12 @@ export function createMcpOauth({
   // did -> stamp of the person's last sign-out (ms, always rising per DID). An access token carries
   // the stamp that was current when it was minted (claim "so") and is void once the stamp moves on.
   const signedOutAt = new Map();
-  store.register('mcp-signed-out', signedOutAt, { encrypted: true });
+  // Token expiry is checked in whole seconds and accepts the expiry second.
+  const signOutExpired = (stamp) => stamp < now() - (ACCESS_TTL_S + 1) * 1000;
+  store.register('mcp-signed-out', signedOutAt, {
+    encrypted: true,
+    shouldPrune: signOutExpired,
+  });
   // did -> number of sign-outs since this process started; lets a grant in flight notice one.
   const signOutCount = new Map();
   let signOutSequence = 0;
@@ -335,7 +340,7 @@ export function createMcpOauth({
     const signedOut = () => (signOutCount.get(did) ?? 0) !== signOutsBefore;
     issuing.add(client.client_id);
     try {
-      await store.saveNow();
+      await store.saveNow({ strict: true });
     } catch (error) {
       if (signedOut()) throw new GrantRevoked();
       if (currentHash() === newHash) {
@@ -385,7 +390,13 @@ export function createMcpOauth({
     };
     try {
       const claims = verifyToken(jwtSecret, token, { issuer: publicBaseUrl, audience: publicBaseUrl });
-      if ((claims.so ?? 0) !== (signedOutAt.get(claims.sub) ?? 0)) {
+      const signOutStamp = signedOutAt.get(claims.sub);
+      const tokenStamp = claims.so ?? 0;
+      // A swept stamp can still appear on a token minted after that sign-out.
+      const wrongStamp = signOutStamp === undefined
+        ? tokenStamp !== 0 && !signOutExpired(tokenStamp)
+        : tokenStamp !== signOutStamp;
+      if (wrongStamp) {
         warn('MCP auth: token rejected: issued before the person signed out');
         return null;
       }
@@ -473,7 +484,7 @@ export function createMcpOauth({
     store.markDirty('mcp-auth-codes');
     store.markDirty('mcp-pending-auths');
     clients.markDirty();
-    await store.saveNow();
+    await store.saveNow({ strict: true });
   }
 
   function addPending(record, createdAt = now()) {
