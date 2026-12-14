@@ -30,9 +30,7 @@
     {
       "upstream": "app/src/transport.js",
       "local": "src/rules/transport.js",
-      "sha256": "511a679ebf88ccd4567940bb972b09c43aaa524d0076da25b5b02fca036b1d2c",
-      "upstreamSha256": "0f763f1b1754495c626ba549fc8ca9627ee3d4273f8057c2add99c967f996a7c",
-      "localChanges": "Let the relay backfill accept a larger bounded page without raising limits for identity and OAuth fetches."
+      "sha256": "0f763f1b1754495c626ba549fc8ca9627ee3d4273f8057c2add99c967f996a7c"
     },
     {
       "upstream": "app/lexicons/org.itfti.profile.json",
