@@ -1,11 +1,15 @@
 import { ScopeRequiredError, ToolError, textApprovalId } from './tools.js';
 import { TOOL_SCOPES } from '../auth/scope.js';
 import { createPending } from '../confirm/pending.js';
-import { hasContributionScope, hasFundingScope, hasProjectScope } from '../rules/api.js';
+import { hasContributionScope, hasFundingScope, hasGuildScope, hasProjectScope } from '../rules/api.js';
 import { FUNDING_ACTIONS, fundingText } from '../funding.js';
 import { HANDOVER_ACTIONS } from '../handover.js';
 import { accountName } from '../accountNames.js';
 import { CONTRIBUTION_ACTIONS, KINDS, STATUSES, partText } from '../contributions.js';
+import { GUILD_ACTIONS, GUILD_REMOVALS, supportText } from '../guilds.js';
+import { guildName } from '../rules/guilds.js';
+import { guildUrl } from '../pageUrls.js';
+import { ENDED_LINE, SUPPORTS_HINT, SUPPORTS_STAY } from '../confirm/guild-page.js';
 
 const pendingId = { type: 'string', minLength: 43, maxLength: 43, description: 'The pendingId returned by a project or theory confirmation tool.' };
 const expectedCid = { type: 'string', minLength: 1, maxLength: 200, description: 'The current record CID.' };
@@ -23,13 +27,46 @@ const TOOL_WRITES = {
   project_offer: TOOL_SCOPES.project,
   project_move: TOOL_SCOPES.projectAndFunding,
   project_confirm: TOOL_SCOPES.confirm,
+  guild_publish: TOOL_SCOPES.guild,
+  guild_unpublish: TOOL_SCOPES.guild,
+  support_publish: TOOL_SCOPES.guild,
+  support_end: TOOL_SCOPES.guild,
+  support_unpublish: TOOL_SCOPES.guild,
 };
-const tool = (name, description, properties, required, handler, readOnlyHint = false) => ({
-  name, description, inputSchema: { type: 'object', properties, required },
-  annotations: { readOnlyHint }, scopes: TOOL_WRITES[name] ?? TOOL_SCOPES.read, handler,
-});
+// Each tool's title and hints for clients: [title, readOnlyHint, destructiveHint].
+// Removals, a move that can't be undone, and project_confirm (which applies
+// removals too) are destructive.
+const TOOL_HINTS = {
+  project_list: ['List your projects', true, false],
+  project_publish: ['Publish a project', false, false],
+  project_unpublish: ['Remove a project', false, true],
+  theory_unpublish: ['Remove a theory of change', false, true],
+  funding_list: ['List funding', true, false],
+  funding_publish: ['Publish funding', false, false],
+  funding_unpublish: ['Remove funding', false, true],
+  contribution_list: ['List your parts', true, false],
+  contribution_publish: ['Publish your part', false, false],
+  contribution_unpublish: ['Remove your part', false, true],
+  project_offer: ['Offer a project page', false, false],
+  project_move: ['Mark a project page moved', false, true],
+  project_confirm: ['Confirm a change', false, true],
+  project_publish_wait: ['Wait for browser approval', true, false],
+  guild_get: ['Read a guild', true, false],
+  guild_publish: ['Publish a guild', false, false],
+  guild_unpublish: ['Remove a guild', false, true],
+  support_publish: ['Publish a support', false, false],
+  support_end: ['End a support', false, false],
+  support_unpublish: ['Remove a support', false, true],
+};
+const tool = (name, description, properties, required, handler) => {
+  const [title, readOnlyHint, destructiveHint] = TOOL_HINTS[name];
+  return {
+    name, description, inputSchema: { type: 'object', properties, required },
+    annotations: { title, readOnlyHint, destructiveHint }, scopes: TOOL_WRITES[name] ?? TOOL_SCOPES.read, handler,
+  };
+};
 
-export function buildProjectTools({ auth, projects, funding, handover, contributions, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
+export function buildProjectTools({ auth, projects, funding, handover, contributions, guilds, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
   const reviewed = createPending();
   const canPublishText = (ctx) => auth.canPublishText?.(ctx);
   const prepare = async (ctx, action, prepared) => {
@@ -176,6 +213,45 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
     const { id, expiresAt } = pending.create({ did: ctx.did, action, ...prepared, binding: { clientId: ctx.clientId } });
     return { ...preview, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt };
   };
+  // A guild record and its supports are text only, so they can be approved in
+  // chat with the publishing grant, like the other text changes, removals
+  // included (as project removals are), or in the browser. The preview uses
+  // the app's words.
+  const prepareGuild = async (ctx, action, prepared) => {
+    if (!ctx.clientId) throw new Error('Sign in through this connection again.');
+    const account = await projects.account(ctx.did);
+    const { candidate } = prepared;
+    const removal = GUILD_REMOVALS.has(action);
+    let preview;
+    if (candidate.kind === 'guild') {
+      preview = {
+        account, url: guildUrl(ctx.did, account.handle),
+        guild: candidate.group, before: candidate.current, diff: candidate.diff,
+        deletions: removal ? [{ uri: `at://${ctx.did}/org.itfti.group/self`, cid: prepared.expectedCid, title: guildName(candidate.current) || account.handle }] : [],
+        ...(removal && { notice: SUPPORTS_STAY }),
+      };
+    } else {
+      const shown = candidate.support ?? candidate.current;
+      preview = {
+        account, url: guildUrl(ctx.did, account.handle),
+        project: { uri: candidate.projectUri, name: shown.project.name },
+        support: candidate.support, before: candidate.current, diff: candidate.diff,
+        publicText: supportText(shown),
+        deletions: removal ? [{ uri: `at://${ctx.did}/org.itfti.supports/${candidate.supportKey}`, cid: prepared.expectedCid, title: shown.project.name }] : [],
+        notice: action === 'support_end' ? `${ENDED_LINE} ${SUPPORTS_HINT}` : SUPPORTS_HINT,
+      };
+    }
+    if (canPublishText(ctx)) {
+      if (!removal && !preview.diff.length) return { ...preview, unchanged: true };
+      const { id, expiresAt } = reviewed.create({
+        did: ctx.did, action: 'reviewed-project', candidate: structuredClone({ action, ...prepared }),
+        binding: { clientId: ctx.clientId, grant: ctx.profileUpdateGrant },
+      });
+      return { ...preview, approvalId: id, expiresAt };
+    }
+    const { id, expiresAt } = pending.create({ did: ctx.did, action, ...prepared, binding: { clientId: ctx.clientId } });
+    return { ...preview, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt };
+  };
   const part = {
     type: 'object',
     description: `Your part, as in the org.itfti.contribution record: role (what you did, one line up to 120 characters, such as "one editing pass on the meeting guide"), kind (${KINDS.join(', ')}), status (${Object.entries(STATUSES).map(([value, label]) => `${value}: ${label}`).join('; ')}), and optional summary (more detail, up to 500 characters), periodStart and periodEnd (months such as 2025-03). Describe the work, not its impact. A change replaces these fields and keeps the rest of the record.`,
@@ -193,9 +269,43 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       throw new ToolError(error instanceof Error ? error.message : 'The request could not be prepared.');
     }
   };
+  const guildFields = {
+    type: 'object',
+    description: 'Fields of the org.itfti.group record: name (up to 120 characters), summary (up to 300), areas (areas of impact, up to 8 strings), links ([{label, url}] with https links, up to 8), supportProfile (an https link to its public itf-manifest.json), reports (up to 10, as on a project). An edit changes only the fields given; the rest stay, and an empty value ("" or []) clears an optional field.',
+  };
+  const supportFields = {
+    type: 'object',
+    description: 'The support, as in the org.itfti.supports record: project (the project page it supports, by its at:// URI or its app.itfti.org link, handle or DID form; stored by DID with the page’s name), covers (what the support covers, up to 300 characters, such as "maintenance help and peer review"), since and until (months such as 2026-03; leave until out while it continues). An edit changes only the fields given, and "" clears one.',
+  };
+  const supportKey = { ...key, description: 'The support’s record key, from guild_get.' };
+  const supportCid = { ...expectedCid, description: 'The support’s current CID, from guild_get.' };
+  const guildTools = guilds ? [
+    tool('guild_get', 'Read a guild: its org.itfti.group record and the projects it says it supports (its org.itfti.supports records), as its guild page shows them. Reads the signed-in account’s guild, or any account’s by handle or DID. Returns keys and current CIDs. Supports are one-sided: the guild says it supports a project; the project hasn’t confirmed it.', {
+      actor: { type: 'string', minLength: 1, maxLength: 253, description: 'Optional handle (with or without @) or DID. Leave out for your own guild.' },
+    }, [], safe(async ({ actor }, ctx) => {
+      const did = actor === undefined ? ctx.did : await guilds.resolve(actor);
+      const [account, found] = await Promise.all([projects.account(did), guilds.read(did)]);
+      return { account, url: guildUrl(did, account.handle), ...found };
+    })),
+    tool('guild_publish', `Prepare your guild page: create or edit the org.itfti.group record in your account. ${approvalRule}`, {
+      guild: guildFields,
+    }, ['guild'], safe(async (args, ctx) => prepareGuild(ctx, 'guild_publish', await guilds.preparePublish(ctx.did, args)))),
+    tool('guild_unpublish', `Prepare removal of your guild page (the org.itfti.group record). Its supports stay until you remove them with support_unpublish. ${approvalRule}`, {
+      expectedCid: { ...expectedCid, description: 'The guild record’s current CID, from guild_get.' },
+    }, ['expectedCid'], safe(async ({ expectedCid: cid }, ctx) => prepareGuild(ctx, 'guild_unpublish', await guilds.prepareRemoval(ctx.did, cid)))),
+    tool('support_publish', `Prepare a statement that your guild supports a project page: an org.itfti.supports record in your account. It is one-sided: the guild says it supports the project, and the project hasn’t confirmed it. Pass key and expectedCid to edit a support. ${approvalRule}`, {
+      support: supportFields, key: { ...supportKey, description: 'To edit: the support’s record key, from guild_get.' }, expectedCid: { ...supportCid, description: 'To edit: the support’s current CID, from guild_get.' },
+    }, ['support'], safe(async (args, ctx) => prepareGuild(ctx, 'support_publish', await guilds.prepareSupport(ctx.did, args)))),
+    tool('support_end', `Prepare to end a support: its status becomes ended, until the first day of this month unless it ended earlier. The guild page shows it as ended. ${approvalRule}`, {
+      key: supportKey, expectedCid: supportCid,
+    }, ['key', 'expectedCid'], safe(async ({ key: entryKey, expectedCid: cid }, ctx) => prepareGuild(ctx, 'support_end', await guilds.prepareEnd(ctx.did, entryKey, cid)))),
+    tool('support_unpublish', `Prepare removal of a support from your account. ${approvalRule}`, {
+      key: supportKey, expectedCid: supportCid,
+    }, ['key', 'expectedCid'], safe(async ({ key: entryKey, expectedCid: cid }, ctx) => prepareGuild(ctx, 'support_unpublish', await guilds.prepareSupportRemoval(ctx.did, entryKey, cid)))),
+  ] : [];
   return [
     tool('project_list', 'List projects held in your account and every theory version that belongs to each, with shown: false for one its page doesn’t show (a reconstruction on a page the account runs). Returns keys and current CIDs.', {}, [],
-      safe((args, ctx) => projects.list(ctx.did)), true),
+      safe((args, ctx) => projects.list(ctx.did))),
     tool('project_publish', `Prepare a project draft. Drafts with a theory diagram use browser approval. ${approvalRule}`, {
       draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a theoryOfChange, or both. An inferred theory requires an unclaimed project held in this account. An optional projectUri must belong to this account; an edit changes only the project fields the draft names, the rest stay, and an empty value ("" or []) clears an optional field. To start a page from one offered to this account, set project.movedFrom to its at:// URI and leave out projectUri: its contributors and readings are copied unless the draft lists readings.' },
     }, ['draft'], safe(async ({ draft }, ctx) => prepare(ctx, 'project_publish', await projects.preparePublish(ctx.did, draft)))),
@@ -209,7 +319,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       prepare(ctx, 'theory_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, false, true)))),
     tool('funding_list', 'List funding entries held in your account, optionally for one project. Returns keys, current CIDs and records.', {
       projectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'Optional at:// URI of a project in your account.' },
-    }, [], safe(({ projectUri }, ctx) => funding.list(ctx.did, projectUri)), true),
+    }, [], safe(({ projectUri }, ctx) => funding.list(ctx.did, projectUri))),
     tool('funding_publish', `Prepare a funding entry for a project in your account: what funding it received or applied for. Pass key and expectedCid to edit an entry. The entry is a public statement by the project, not confirmed by the funder. ${approvalRule}`, {
       projectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the project in your account.' },
       entry: fundingEntry,
@@ -222,7 +332,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       prepareFunding(ctx, 'funding_unpublish', await funding.prepareRemoval(ctx.did, entryKey, cid)))),
     tool('contribution_list', 'List the parts you published in projects (your org.itfti.contribution records), optionally for one project page. Returns keys, current CIDs and records.', {
       projectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'Optional at:// URI of a project page.' },
-    }, [], safe(({ projectUri }, ctx) => contributions.list(ctx.did, projectUri)), true),
+    }, [], safe(({ projectUri }, ctx) => contributions.list(ctx.did, projectUri))),
     tool('contribution_publish', `Prepare your part in a project: what you did, saved as a public record in your own account and pointing at the project page. It shows as confirmed only when the project names you as a contributor; otherwise it shows under Other contributions on your profile. One part per project: pass key and expectedCid to change it. ${approvalRule}`, {
       projectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the project page, in any account.' },
       part,
@@ -242,7 +352,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       newProjectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the new page, in the account the page was offered to. Its movedFrom must be this page.' },
       removeLeftBehind: { type: 'boolean', description: 'Also remove this page’s theory versions and funding entries from your account. Reconstructions the new page keeps are never removed. Default false.' },
     }, ['key', 'expectedCid', 'newProjectUri'], safe(async (args, ctx) => prepareHandover(ctx, 'project_move', await handover.prepareMove(ctx.did, args)))),
-    tool('project_confirm', 'Apply the exact reviewed text-only project, funding or contribution publication, edit or removal. Call only after the person has seen the signed-in account and exact preview and explicitly approved the change in chat.', {
+    tool('project_confirm', 'Apply the exact reviewed text-only project, funding, contribution, guild or support publication, edit or removal. Call only after the person has seen the signed-in account and exact preview and explicitly approved the change in chat.', {
       approvalId: textApprovalId,
     }, ['approvalId'], safe(async ({ approvalId }, ctx) => {
       const canWrite = () => canPublishText(ctx);
@@ -254,6 +364,14 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       reviewed.take(approvalId);
       const session = await Promise.resolve().then(() => auth.restoreSession(ctx.did)).catch(() => null);
       const { action, candidate, expectedCid } = draft.candidate;
+      if (GUILD_ACTIONS.has(action)) {
+        // The app's words for a guild's separate approval (rules/api.js).
+        if (session?.sub !== ctx.did || !await hasGuildScope(session)) throw new ScopeRequiredError('Your guild needs a new approval. Sign in again, then prepare and review the change.');
+        if (!canWrite()) throw new Error('This text approval is no longer available.');
+        return GUILD_REMOVALS.has(action)
+          ? guilds.remove(session, action, candidate, expectedCid, { canWrite })
+          : guilds.publish(session, action, candidate, expectedCid, { canWrite });
+      }
       if (CONTRIBUTION_ACTIONS.has(action)) {
         if (session?.sub !== ctx.did || !await hasContributionScope(session)) {
           throw new ScopeRequiredError('Confirming your part needs a new approval. Sign in again, then prepare and review it.');
@@ -282,6 +400,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       pendingId,
     }, ['pendingId'], safe(({ pendingId }, ctx) => pending.wait(pendingId, {
       did: ctx.did, clientId: ctx.clientId, timeoutMs: waitTimeoutMs, signal: ctx.signal,
-    })), true),
+    }))),
+    ...guildTools,
   ];
 }

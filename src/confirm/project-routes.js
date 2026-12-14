@@ -1,26 +1,31 @@
 import express, { Router } from 'express';
-import { hasContributionScope, hasFundingScope, hasProjectScope } from '../rules/api.js';
+import { hasContributionScope, hasFundingScope, hasGuildScope, hasProjectScope, ProjectWriteError } from '../rules/api.js';
 import { FUNDING_ACTIONS } from '../funding.js';
 import { HANDOVER_ACTIONS } from '../handover.js';
 import { CONTRIBUTION_ACTIONS } from '../contributions.js';
+import { GUILD_ACTIONS, GUILD_REMOVALS } from '../guilds.js';
 import { isSameOrigin } from '../auth/sameOrigin.js';
 import { sendPage } from '../auth/mcpOauth.js';
 import { validPendingId } from './pending.js';
 import { differentAccountPage, GONE_MESSAGE } from './page.js';
 import { projectConfirmPage, projectMessagePage, PROJECT_CONFIRM_CSP } from './project-page.js';
+import { InvalidGuildRecord } from '../rules/guilds.js';
 
-const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS, ...HANDOVER_ACTIONS, ...CONTRIBUTION_ACTIONS]);
+const UNCONFIRMED = 'The account server did not confirm the change. Reload the record before trying again.';
+
+const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS, ...HANDOVER_ACTIONS, ...CONTRIBUTION_ACTIONS, ...GUILD_ACTIONS]);
 const needsFunding = (action) => FUNDING_ACTIONS.has(action.action) || action.candidate?.fundingEntries?.length > 0
   || action.candidate?.leftBehind?.funding?.length > 0;
 const page = (res, status, html) => sendPage(res.status(status), html, { csp: PROJECT_CONFIRM_CSP });
 const message = (res, status, title, text, extra = {}) => page(res, status, projectMessagePage({ title, message: text, ...extra }));
 
-export function createProjectConfirmRoutes({ auth, projects, funding, handover, contributions, pending, store, publicBaseUrl, logger = console }) {
+export function createProjectConfirmRoutes({ auth, projects, funding, handover, contributions, guilds, pending, store, publicBaseUrl, logger = console }) {
   const router = Router();
   const appName = (action) => auth.clientName?.(action?.binding?.clientId) || '';
   const restore = (did) => Promise.resolve().then(() => auth.restoreSession(did)).catch(() => null);
-  const signIn = (res, id, withFunding = false, contribution = false) => message(res, 401, 'Sign in again',
-    contribution ? 'Confirming your part needs a new approval. Sign in again, then review it.'
+  const signIn = (res, id, withFunding = false, contribution = false, guild = false) => message(res, 401, 'Sign in again',
+    guild ? 'Your guild needs a new approval. Sign in again, then review it.'
+    : contribution ? 'Confirming your part needs a new approval. Sign in again, then review it.'
     : withFunding
       ? 'This change needs permission to write project and funding records. Sign in again, then review it.'
       : 'Projects need permission to write project and theory-of-change records. Sign in again, then review this change.',
@@ -28,10 +33,11 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
   // A part needs only the contribution permission: a contributor may hold no projects.
   const permitted = async (session, action) => !!session && session.sub === action.did && (CONTRIBUTION_ACTIONS.has(action.action)
     ? await hasContributionScope(session)
+    : GUILD_ACTIONS.has(action.action) ? await hasGuildScope(session)
     : await hasProjectScope(session) && (!needsFunding(action) || await hasFundingScope(session)));
-  const askSignIn = (res, id, action) => signIn(res, id, needsFunding(action), CONTRIBUTION_ACTIONS.has(action.action));
+  const askSignIn = (res, id, action) => signIn(res, id, needsFunding(action), CONTRIBUTION_ACTIONS.has(action.action), GUILD_ACTIONS.has(action.action));
   const handler = (action) => FUNDING_ACTIONS.has(action) ? funding : HANDOVER_ACTIONS.has(action) ? handover
-    : CONTRIBUTION_ACTIONS.has(action) ? contributions : projects;
+    : CONTRIBUTION_ACTIONS.has(action) ? contributions : GUILD_ACTIONS.has(action) ? guilds : projects;
 
   router.get('/confirm/:id', async (req, res, next) => {
     const action = pending.peek(req.params.id);
@@ -96,7 +102,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
       if (store && await store.saveNow() !== true) throw new Error('Confirmation could not be saved.');
       const canWrite = () => pending.isClaimed(id);
       if (!canWrite()) throw new Error('This confirmation ended.');
-      const removing = ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish'].includes(action.action);
+      const removing = ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish'].includes(action.action) || GUILD_REMOVALS.has(action.action);
       const result = removing
         ? await handler(action.action).remove(session, action.action, action.candidate, action.expectedCid, { canWrite })
         : await handler(action.action).publish(session, action.action, action.candidate, action.expectedCid, { canWrite });
@@ -120,6 +126,13 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
         { publicUrl: action.action === 'project_unpublish' ? undefined : result.publicUrl, retryUrl, startUrl: result.startUrl, told: appName(action) });
     } catch (error) {
       const stale = error.code === 'InvalidSwap';
+      if (GUILD_ACTIONS.has(action.action) && !stale) {
+        const text = 'The change could not be confirmed. Check your guild before preparing another change.';
+        const reason = error instanceof ProjectWriteError || error instanceof InvalidGuildRecord ? error.message : UNCONFIRMED;
+        await finish({ status: 'cancelled', message: text });
+        logger.info(`Confirm ${action.action} for ${action.did}: not confirmed (${reason})`);
+        return message(res, 502, 'Check your guild', text, { told: appName(action) });
+      }
       const text = stale ? 'This record changed elsewhere. Ask your agent to prepare it again. Nothing was overwritten.'
         : CONTRIBUTION_ACTIONS.has(action.action) ? 'The change could not be confirmed. Check your part before preparing another change.'
         : 'The change could not be confirmed. Check your project before preparing another change.';

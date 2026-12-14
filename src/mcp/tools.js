@@ -60,7 +60,7 @@ function buildProjectReadTools({ identity, projectIndex, projects, suppressed })
       },
       required: ['uri'],
     },
-    annotations: { readOnlyHint: true },
+    annotations: { title: 'Read a project', readOnlyHint: true, destructiveHint: false },
     scopes: TOOL_SCOPES.read,
     async handler({ uri }) {
       const match = AT_PROJECT.exec(uri.trim());
@@ -103,7 +103,7 @@ function buildProjectReadTools({ identity, projectIndex, projects, suppressed })
         limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `Results to return, 1 to ${MAX_LIMIT} (default ${DEFAULT_LIMIT}).` },
       },
     },
-    annotations: { readOnlyHint: true },
+    annotations: { title: 'Search projects', readOnlyHint: true, destructiveHint: false },
     scopes: TOOL_SCOPES.read,
     async handler({ q, area, limit }) {
       const max = Math.min(MAX_LIMIT, Math.max(1, limit ?? DEFAULT_LIMIT));
@@ -141,7 +141,7 @@ export function buildReadTools({ identity, profileIndex, projectIndex, projects,
         },
         required: ['actor'],
       },
-      annotations: { readOnlyHint: true },
+      annotations: { title: 'Read a profile', readOnlyHint: true, destructiveHint: false },
       scopes: TOOL_SCOPES.read,
       async handler({ actor }) {
         const wanted = actor.trim().replace(/^@/, '');
@@ -171,7 +171,7 @@ export function buildReadTools({ identity, profileIndex, projectIndex, projects,
           limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `Results to return, 1 to ${MAX_LIMIT} (default ${DEFAULT_LIMIT}).` },
         },
       },
-      annotations: { readOnlyHint: true },
+      annotations: { title: 'Search profiles', readOnlyHint: true, destructiveHint: false },
       scopes: TOOL_SCOPES.read,
       async handler({ q, area, limit }) {
         const max = Math.min(MAX_LIMIT, Math.max(1, limit ?? DEFAULT_LIMIT));
@@ -283,7 +283,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         },
         required: ['changes'],
       },
-      annotations: { readOnlyHint: true },
+      annotations: { title: 'Prepare a profile update', readOnlyHint: true, destructiveHint: false },
       scopes: TOOL_SCOPES.profile,
       async handler({ changes }, ctx) {
         let current;
@@ -326,7 +326,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         },
         required: ['updateId'],
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { title: 'Publish a profile update', readOnlyHint: false, destructiveHint: true },
       scopes: TOOL_SCOPES.profile,
       handler: ({ updateId }, ctx) => applyReviewed(updateId, 'publish', ctx),
     },
@@ -341,7 +341,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         },
         required: ['candidate', 'expectedCid'],
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { title: 'Publish a profile', readOnlyHint: false, destructiveHint: true },
       scopes: TOOL_SCOPES.profile,
       async handler({ candidate, expectedCid }, ctx) {
         const cid = checkCid(expectedCid);
@@ -366,7 +366,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
         },
         required: ['expectedCid'],
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { title: 'Remove a profile', readOnlyHint: false, destructiveHint: true },
       scopes: TOOL_SCOPES.profile,
       async handler({ expectedCid }, ctx) {
         const cid = checkCid(expectedCid);
@@ -385,7 +385,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
       name: 'profile_confirm_removal',
       description: 'Remove the exact reviewed profile prepared by profile_unpublish. Call only after the person has seen the account and removal preview and explicitly approved it in chat.',
       inputSchema: { type: 'object', properties: { approvalId: textApprovalId }, required: ['approvalId'] },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { title: 'Confirm profile removal', readOnlyHint: false, destructiveHint: true },
       scopes: TOOL_SCOPES.profile,
       handler: ({ approvalId }, ctx) => applyReviewed(approvalId, 'unpublish', ctx),
     },
@@ -393,7 +393,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
       name: 'profile_revoke_publishing',
       description: 'Remove publishing permission for the signed-in connection and invalidate its drafts. Keep the connection signed in for reads, drafts and browser-confirmed updates.',
       inputSchema: { type: 'object', properties: {} },
-      annotations: { readOnlyHint: false },
+      annotations: { title: 'Revoke publishing permission', readOnlyHint: false, destructiveHint: false },
       scopes: TOOL_SCOPES.read,
       async handler(args, ctx) {
         if (!await auth.revokeProfileUpdates?.(ctx)) {
@@ -406,7 +406,7 @@ export function buildAccountTools({ identity, auth, profileIndex, pending, publi
       name: 'profile_sign_out',
       description: 'End the ItFtI sign-in for this account and report whether Bluesky acknowledged revocation.',
       inputSchema: { type: 'object', properties: {} },
-      annotations: { readOnlyHint: false },
+      annotations: { title: 'Sign out', readOnlyHint: false, destructiveHint: false },
       scopes: TOOL_SCOPES.read,
       async handler(args, ctx) {
         pending.removeAll(ctx.did);

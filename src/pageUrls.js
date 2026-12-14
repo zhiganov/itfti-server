@@ -7,6 +7,7 @@ import { APP_ORIGIN } from './rules/config.js';
 import { knownHandle, normaliseHandle } from './rules/addresses.js';
 import { permanentProfilePath, profilePath } from './rules/profile.js';
 import { permanentProjectPath, projectPath } from './rules/projects.js';
+import { guildPath } from './rules/guilds.js';
 
 // A handle the vendored API verified in this process (readIdentity, resolveDid)
 // comes first; else a handle the caller already holds, such as an index entry;
@@ -15,6 +16,7 @@ const addressOf = (did, handle) => knownHandle(did) ? did : normaliseHandle(hand
 
 export const projectUrl = (did, key, handle) => `${APP_ORIGIN}${projectPath(addressOf(did, handle), key)}`;
 export const profileUrl = (did, handle) => `${APP_ORIGIN}${profilePath(addressOf(did, handle))}`;
+export const guildUrl = (did, handle) => `${APP_ORIGIN}${guildPath(addressOf(did, handle))}`;
 export const permanentProjectUrl = (did, key) => `${APP_ORIGIN}${permanentProjectPath(did, key)}`;
 export const permanentProfileUrl = (did) => `${APP_ORIGIN}${permanentProfilePath(did)}`;
 
@@ -25,3 +27,5 @@ const PROJECT_URL = new RegExp(`^${APP_ORIGIN.replace(/[.]/g, '\\.')}/project/${
 const PROFILE_URL = new RegExp(`^${APP_ORIGIN.replace(/[.]/g, '\\.')}/profile/${SEGMENT}$`);
 export const isProjectUrl = (url) => typeof url === 'string' && PROJECT_URL.test(url);
 export const isProfileUrl = (url) => typeof url === 'string' && PROFILE_URL.test(url);
+const GUILD_URL = new RegExp(`^${APP_ORIGIN.replace(/[.]/g, '\\.')}/guild/${SEGMENT}$`);
+export const isGuildUrl = (url) => typeof url === 'string' && GUILD_URL.test(url);

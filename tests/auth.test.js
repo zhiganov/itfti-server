@@ -219,7 +219,7 @@ test('well-known documents point at this origin and the profile and project scop
     const server = await (await fetch(`${t.url}/.well-known/oauth-authorization-server`)).json();
     assert.equal(server.issuer, BASE);
     assert.equal(server.registration_endpoint, `${BASE}/mcp/register`);
-    assert.deepEqual(server.scopes_supported, ['atproto', 'repo:org.itfti.profile', 'repo:org.itfti.project', 'repo:org.itfti.theoryOfChange', 'repo:org.itfti.funding', 'repo:org.itfti.contribution']);
+    assert.deepEqual(server.scopes_supported, ['atproto', 'repo:org.itfti.profile', 'repo:org.itfti.project', 'repo:org.itfti.theoryOfChange', 'repo:org.itfti.funding', 'repo:org.itfti.contribution', 'repo:org.itfti.group', 'repo:org.itfti.supports']);
     assert.deepEqual(server.code_challenge_methods_supported, ['S256']);
   } finally {
     await t.cleanup();
@@ -1092,7 +1092,7 @@ test('the consent page shows an unchecked publishing choice, Continue, and Cance
     assert.match(html, /<input type="radio" name="approval" value="browser" checked[^>]*>\s*<span>In this browser/);
     assert.match(html, /<input type="radio" name="approval" value="chat"[^>]*>\s*<span>In /);
     assert.match(html, /ItFtI can’t check that it does\. New theory-of-change diagrams and moving a page to another account always come to this browser\./);
-    assert.match(html, /Bluesky sign-in asks for access to your profile, projects, theories of change, funding entries and your parts in projects\./);
+    assert.match(html, /Bluesky sign-in asks for access to your profile, projects, theories of change, funding entries, your parts in projects, your guild and the projects your guild supports\./);
     assert.match(html, /open mcp\.itfti\.org\/auth\/chat-approval in this browser/);
     const buttons = [...html.matchAll(/<button\b[^>]* name="decision" value="([^"]+)"[^>]*>([^<]+)<\/button>/g)];
     assert.deepEqual(buttons.map(([, value, label]) => [value, label]), [['allow', 'Continue'], ['deny', 'Cancel']]);
@@ -1816,7 +1816,7 @@ test('the consent, handle and login pages link to the source code, and the conse
     const loginHtml = await (await fetch(`${t.url}/auth/login`)).text();
     assert.ok(loginHtml.includes(SOURCE_LINK));
     assert.ok(!loginHtml.includes('<style>'));
-    assert.match(loginHtml, /projects, theories of change, funding entries and your parts in projects/);
+    assert.match(loginHtml, /projects, theories of change, funding entries, your parts in projects, your guild and the projects your guild supports/);
   } finally {
     await t.cleanup();
   }
@@ -1881,7 +1881,7 @@ test('browser login shares the MCP handle form, autocomplete and redirect-compat
     assert.equal(page.headers.get('referrer-policy'), 'same-origin');
     assert.match(html, /<main>\s*<h1>Sign in to ItFtI<\/h1>/);
     assert.match(html, /Enter your Bluesky handle to continue/);
-    assert.match(html, /projects, theories of change, funding entries and your parts in projects/);
+    assert.match(html, /projects, theories of change, funding entries, your parts in projects, your guild and the projects your guild supports/);
     assert.match(html, /<form method="GET" action="\/auth\/login">/);
     assert.ok(html.includes(`name="return" value="${escapeHtml(returnPath)}"`));
     assert.ok(!html.includes('<script>alert(1)</script>'));
@@ -1944,14 +1944,14 @@ test('a leading @ and surrounding spaces are stripped from the handle at /auth/l
   }
 });
 
-test('the MCP asks for every ItFtI collection, funding included, and leaves out what it has no tools for', async () => {
+test('the MCP asks for every ItFtI collection, funding and guilds included, and leaves out what it has no tools for', async () => {
   const { SCOPE: APP_SCOPE } = await import('../src/rules/config.js');
   assert.match(SCOPE, /repo:org\.itfti\.funding/);
-  assert.equal(SCOPE, 'atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution');
-  // Every ItFtI collection the app writes, except guilds: the MCP has no guild tools.
-  const unused = new Set(['repo:org.itfti.group', 'repo:org.itfti.supports']);
-  for (const scope of APP_SCOPE.split(' ').filter((s) => s.startsWith('repo:org.itfti.') && !unused.has(s))) assert.ok(SCOPE.split(' ').includes(scope), scope);
-  for (const scope of unused) assert.ok(!SCOPE.split(' ').includes(scope), scope);
+  assert.equal(SCOPE, 'atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution repo:org.itfti.group repo:org.itfti.supports');
+  // Every ItFtI collection the app writes, guilds included since the guild tools (#84).
+  for (const scope of APP_SCOPE.split(' ').filter((s) => s.startsWith('repo:org.itfti.'))) assert.ok(SCOPE.split(' ').includes(scope), scope);
+  // Not groups' shared work or Certified: the MCP has no tools for those.
+  for (const scope of APP_SCOPE.split(' ').filter((s) => s.startsWith('space:') || s.startsWith('repo:app.certified.'))) assert.ok(!SCOPE.split(' ').includes(scope), scope);
 });
 
 test('the consent page has its own title, and clientName gives a registered app its name', async () => {
@@ -1976,7 +1976,7 @@ test('sign in at connect: every MCP request needs a token, discovery and the ind
   const fake = fakeAtprotoClient();
   const t = await setup({ atprotoClient: fake, appDeps: { ...readSide, publicBaseUrl: BASE, logger: stubLogger() } });
   const challenge = `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource", ` +
-    'scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution"';
+    'scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution repo:org.itfti.group repo:org.itfti.supports"';
   const rpc = (body, headers = {}) => fetch(`${t.url}/mcp`, {
     method: 'POST', headers: { 'content-type': 'application/json', accept: MCP_HEADERS.accept, ...headers }, body: JSON.stringify(body),
   });

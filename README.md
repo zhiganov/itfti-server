@@ -36,12 +36,12 @@ Native clients can omit `Origin`. A supplied Origin must match the configured pu
 Every MCP request needs a valid access token, including `initialize`, `tools/list`, notifications and the read tools ([#85](https://github.com/zhiganov/itfti-server/issues/85)). This makes Claude.ai, ChatGPT and other clients start OAuth sign-in when the connector is added, instead of connecting anonymously and failing at the first write. A request without a token, or with an invalid or expired one, receives 401 before anything else is checked:
 
 ```http
-WWW-Authenticate: Bearer resource_metadata="https://mcp.itfti.org/.well-known/oauth-protected-resource", scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution"
+WWW-Authenticate: Bearer resource_metadata="https://mcp.itfti.org/.well-known/oauth-protected-resource", scope="atproto repo:org.itfti.profile repo:org.itfti.project repo:org.itfti.theoryOfChange repo:org.itfti.funding repo:org.itfti.contribution repo:org.itfti.group repo:org.itfti.supports"
 ```
 
 An invalid or expired token gets the same challenge with `, error="invalid_token"` added. The OAuth endpoints (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/mcp/register`, `/mcp/authorize`, `/mcp/token`, the JWKS), the consent, sign-in and confirmation pages, `/api/*` and `/health` stay public. So does `OPTIONS` on every route. Public data stays readable without sign-in in the app and through the index API (`/api/*`).
 
-Each tool in `tools/list` carries `securitySchemes: [{ "type": "oauth2", "scopes": [...] }]`, top level and in `_meta`, for ChatGPT (OpenAI Apps SDK): the read and list tools name `atproto`, and the tools that prepare or apply writes add the collections they write. When a signed-in connection's Bluesky grant lacks a permission a write needs (a sign-in from before that permission was added), the tool result keeps its "sign in again" message, is marked `isError`, and adds `_meta["mcp/www_authenticate"]`: a `Bearer error="insufficient_scope"` challenge with the full `scope`, the `resource_metadata` address and the message as `error_description`. It is a tool result rather than HTTP 403, because the gap is found while the tool runs and every client should still show the message.
+Each tool in `tools/list` has a short `title` (top level and in `annotations`) and `annotations.readOnlyHint` and `annotations.destructiveHint`: reads are read-only, and removals, `project_move` and `project_confirm` (which applies removals too) are destructive. Each tool also carries `securitySchemes: [{ "type": "oauth2", "scopes": [...] }]`, top level and in `_meta`, for ChatGPT (OpenAI Apps SDK): the read and list tools name `atproto`, and the tools that prepare or apply writes add the collections they write. When a signed-in connection's Bluesky grant lacks a permission a write needs (a sign-in from before that permission was added), the tool result keeps its "sign in again" message, is marked `isError`, and adds `_meta["mcp/www_authenticate"]`: a `Bearer error="insufficient_scope"` challenge with the full `scope`, the `resource_metadata` address and the message as `error_description`. It is a tool result rather than HTTP 403, because the gap is found while the tool runs and every client should still show the message.
 
 The [dated live verification record](docs/verification-2026-12-02.md) separates the earlier `2025-03-26` checks from the migrated deployment. The [migration assessment](docs/mcp-protocol-assessment-2026-12-02.md) explains the chosen revision. [Issue #7](https://github.com/zhiganov/itfti-server/issues/7) is resolved.
 
@@ -64,13 +64,19 @@ Every tool needs sign-in. The second column says what more it needs.
 | `project_publish` | Sign-in | Validates a local project draft and returns its account, fields or diff and theory text. Returns an `approvalId` for eligible text changes or a browser `pendingId` and `confirmUrl`. Does not write. |
 | `project_unpublish` | Sign-in | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove the listed theories too. Does not write. |
 | `theory_unpublish` | Sign-in | Prepares removal of a listed theory by `key` and `expectedCid`. Does not write. |
-| `project_confirm` | Sign-in, plus a text publishing grant | Applies a reviewed text-only project, funding or contribution publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
+| `project_confirm` | Sign-in, plus a text publishing grant | Applies a reviewed text-only project, funding, contribution, guild or support publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
 | `funding_list` | Sign-in | Lists funding entries in your account, optionally for one project, with keys and current CIDs. |
 | `funding_publish` | Sign-in | Prepares a funding entry for a project in your account, or an edit of one by `key` and `expectedCid`. Returns the account, the entry as the project page will show it, and an `approvalId` for a connection with text publishing or a browser `confirmUrl`. An unclaimed project needs an evidence link. Does not write. |
 | `funding_unpublish` | Sign-in | Prepares removal of a funding entry by `key` and `expectedCid`. Does not write. |
 | `contribution_list` | Sign-in | Lists the parts you published in projects (`org.itfti.contribution` records), optionally for one project page, with keys and current CIDs. |
 | `contribution_publish` | Sign-in | Prepares your part in a project page held by any account, or a change to it by `key` and `expectedCid`. One part per project page. Returns the part as your profile and the project page will show it: "Confirmed" only when the project names you. Returns an `approvalId` for a connection with text publishing or a browser `confirmUrl`. Does not write. |
 | `contribution_unpublish` | Sign-in | Prepares removal of your part by `key` and `expectedCid`. Does not write. |
+| `guild_get` | Sign-in | Reads a guild: the `org.itfti.group` record and its `org.itfti.supports` records, validated, ongoing first, each with its row in words as the guild page shows it. Reads the signed-in account's guild, or any account's by handle or DID (`actor`). Returns keys and current CIDs. |
+| `guild_publish` | Sign-in | Prepares the signed-in account's guild page: creates or edits `org.itfti.group/self` with the given `guild` fields (name, summary, areas, links, supportProfile, reports). An edit keeps the fields left out, and `""` or `[]` clears an optional one. Returns an `approvalId` for a connection with text publishing or a browser `confirmUrl`. Does not write. |
+| `guild_unpublish` | Sign-in | Prepares removal of the guild record by `expectedCid`. Its supports stay until they are removed. Does not write. |
+| `support_publish` | Sign-in | Prepares a statement that the guild supports a project page, given by its `at://` URI or app link (handle or DID form), with what it covers and `since` and `until` months; or an edit of a support by `key` and `expectedCid`. The project is stored by DID, with its page's name. Supports are one-sided: the project hasn't confirmed them. Does not write. |
+| `support_end` | Sign-in | Prepares ending a support by `key` and `expectedCid`: status `ended`, until the first day of this month (UTC) unless it already ended earlier, as in the app. Does not write. |
+| `support_unpublish` | Sign-in | Prepares removal of a support by `key` and `expectedCid`. Does not write. |
 | `project_offer` | Sign-in | Prepares an offer of a project page, by `key` and `expectedCid`, to another `account` (a handle or DID), or withdraws it with `null`. Returns the start link to send. Does not write. |
 | `project_move` | Sign-in | Prepares marking a page moved to `newProjectUri`, the page the offered account started from it. Optional `removeLeftBehind` also removes its theory versions and funding entries, except theories the new page keeps as a reading. Can't be undone. Does not write. |
 | `project_publish_wait` | Sign-in | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
@@ -91,10 +97,14 @@ Sign-in also asks for `repo:org.itfti.contribution`, for the contribution
 tools. A part needs only that permission, so a contributor who holds no project
 can confirm their part. A connection that signed in before must sign in again
 before its first contribution write.
+Sign-in also asks for `repo:org.itfti.group` and `repo:org.itfti.supports`,
+for the guild tools ([#84](https://github.com/zhiganov/itfti-server/issues/84)).
+A connection that signed in before must sign in again before its first guild
+or support write: the browser page asks it to, and `project_confirm` answers
+with the `insufficient_scope` challenge. Nothing is written until then.
 It doesn't ask for the app's permissions for groups' shared work
-(`space:org.itfti.work`), Certified's organisation profile
-(`repo:app.certified.*`) or guilds (`repo:org.itfti.group`,
-`repo:org.itfti.supports`): the MCP has no tools for those.
+(`space:org.itfti.work`) or Certified's organisation profile
+(`repo:app.certified.*`): the MCP has no tools for those.
 
 Call `project_publish` with a `draft` object in the
 `itf.project-draft/0.1-local` format. It can include project fields, a
@@ -161,6 +171,20 @@ A page moves to another account in three approved steps, as in the app
 3. The holder calls `project_move` with the new page's URI. It checks that
    the offer, the new page's `movedFrom` and the move all agree, writes
    `movedTo` and clears `offeredTo`.
+
+### Publish a guild from an agent
+
+The guild tools write the same records as the app's guild editor
+([itfti-website#162](https://github.com/zhiganov/itfti-website/issues/162)),
+with its rules (the vendored `src/rules/guilds.js` and `api.js`). Call
+`guild_get` to show the current guild and its supports before preparing a
+change. Each change is text only, so a connection that opted in to chat
+approval gets an `approvalId` for `project_confirm`, removals included, as for
+projects; otherwise the person approves at the `confirmUrl`. Writes swap on the
+CID read when the change was prepared and are read back before success is
+reported. The confirmation page draws the guild and each support row as the
+guild page does ("Since March 2026", "Covers: ...", an Ended badge), and says
+that supports are one-sided: the projects haven't confirmed them.
 
 ### Confirmation diagram assets
 
