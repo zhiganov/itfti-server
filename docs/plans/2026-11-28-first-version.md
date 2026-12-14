@@ -148,6 +148,8 @@ Port from `Citizen-Infra/avails` `server/src/routes/auth.js` and `server/src/mcp
 
 ### Task 8: Docs before announcing
 
-- [ ] itfti-website PR: the app README and privacy page say a server now exists, what it stores (index, encrypted sign-in sessions) and how to sign out or ask for removal; `app/OPERATIONS.md` covers `mcp.itfti.org`.
-- [ ] Update impact-to-funding #168 (the repo and operator are confirmed) and `docs/profile-mcp-assessment.md`.
-- [ ] impact-to-funding docs: how to add the hosted MCP in Claude Code, OpenCode and Codex.
+- [x] itfti-website PR: the app README and privacy page say a server now exists, what it stores (index, encrypted sign-in sessions) and how to sign out or ask for removal; `app/OPERATIONS.md` covers `mcp.itfti.org`.
+- [x] Update impact-to-funding #168 (the repo and operator are confirmed) and `docs/profile-mcp-assessment.md`.
+- [x] impact-to-funding docs: how to add the hosted MCP in Claude Code, OpenCode and Codex.
+
+Done on 2 December 2026: itfti-website #63 (README, privacy page, `OPERATIONS.md`) and impact-to-funding #172 (`docs/hosted-profile-mcp.md`, assessment marked as replaced). #168 records the hosted decision and delivery.
