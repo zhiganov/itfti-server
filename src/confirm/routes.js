@@ -91,12 +91,12 @@ export function createConfirmRoutes({ auth, identity, profileIndex, pending, pub
     try {
       current = await identity.readProfile(did);
     } catch {
-      pending.take(id);
+      if (!pending.take(id)) return note(res, 404, 'Link not found', GONE_MESSAGE);
       outcome(did, waiting.action, 'refused: current profile unreadable');
       return note(res, 502, 'Nothing was changed', 'Your current profile could not be read, so nothing was written. Ask your agent to prepare the update again.');
     }
     if ((current?.cid ?? null) !== waiting.expectedCid) {
-      pending.take(id);
+      if (!pending.take(id)) return note(res, 404, 'Link not found', GONE_MESSAGE);
       outcome(did, waiting.action, 'refused: profile changed');
       return note(res, 409, 'Profile changed', STALE_MESSAGE);
     }
