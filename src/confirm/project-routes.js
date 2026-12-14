@@ -9,7 +9,6 @@ import { sendPage } from '../auth/mcpOauth.js';
 import { validPendingId } from './pending.js';
 import { differentAccountPage, GONE_MESSAGE } from './page.js';
 import { projectConfirmPage, projectMessagePage, PROJECT_CONFIRM_CSP } from './project-page.js';
-import { guildTitle } from './guild-page.js';
 import { InvalidGuildRecord } from '../rules/guilds.js';
 
 const UNCONFIRMED = 'The account server did not confirm the change. Reload the record before trying again.';
@@ -25,8 +24,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
   const appName = (action) => auth.clientName?.(action?.binding?.clientId) || '';
   const restore = (did) => Promise.resolve().then(() => auth.restoreSession(did)).catch(() => null);
   const signIn = (res, id, withFunding = false, contribution = false, guild = false) => message(res, 401, 'Sign in again',
-    // A guild's records are a separate approval, in the app's words (rules/api.js).
-    guild ? 'This needs a new approval.'
+    guild ? 'Your guild needs a new approval. Sign in again, then review it.'
     : contribution ? 'Confirming your part needs a new approval. Sign in again, then review it.'
     : withFunding
       ? 'This change needs permission to write project and funding records. Sign in again, then review it.'
@@ -129,11 +127,11 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
     } catch (error) {
       const stale = error.code === 'InvalidSwap';
       if (GUILD_ACTIONS.has(action.action) && !stale) {
-        // The account server's own words for what went wrong (rules/api.js), under the page's title.
-        const text = error instanceof ProjectWriteError || error instanceof InvalidGuildRecord ? error.message : UNCONFIRMED;
+        const text = 'The change could not be confirmed. Check your guild before preparing another change.';
+        const reason = error instanceof ProjectWriteError || error instanceof InvalidGuildRecord ? error.message : UNCONFIRMED;
         await finish({ status: 'cancelled', message: text });
-        logger.info(`Confirm ${action.action} for ${action.did}: not confirmed`);
-        return message(res, 502, guildTitle(action.action, action.candidate)[0], text, { told: appName(action) });
+        logger.info(`Confirm ${action.action} for ${action.did}: not confirmed (${reason})`);
+        return message(res, 502, 'Check your guild', text, { told: appName(action) });
       }
       const text = stale ? 'This record changed elsewhere. Ask your agent to prepare it again. Nothing was overwritten.'
         : CONTRIBUTION_ACTIONS.has(action.action) ? 'The change could not be confirmed. Check your part before preparing another change.'

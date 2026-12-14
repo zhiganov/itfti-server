@@ -50,7 +50,7 @@ export function guildRecordPreview(group, handle, { removal = false } = {}) {
 ${group.summary ? `<p class="project-summary multiline">${escapeHtml(group.summary)}</p>` : ''}
 ${group.areas?.length ? `<h3>Areas of impact</h3><ul class="areas">${group.areas.map((area) => `<li>${escapeHtml(area)}</li>`).join('')}</ul>` : ''}
 ${group.links?.length ? `<h3>Guild links</h3><ul>${group.links.map((entry) => `<li>${userLink(entry.url, entry.label)}</li>`).join('')}</ul>` : ''}
-${group.reports?.length ? `<h3>Reports &amp; learning</h3><p>Report bases are declared by the author; see each report for its review.</p>${reportsPreview(group.reports)}` : ''}
+${group.reports?.length ? `<h3>Reports &amp; learning</h3><p>Basis set by the author.</p>${reportsPreview(group.reports)}` : ''}
 ${group.supportProfile ? `<h3>Support</h3><p>${userLink(group.supportProfile, 'Support this guild')}</p>` : ''}
 </section>`;
 }

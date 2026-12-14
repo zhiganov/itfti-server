@@ -366,7 +366,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       const { action, candidate, expectedCid } = draft.candidate;
       if (GUILD_ACTIONS.has(action)) {
         // The app's words for a guild's separate approval (rules/api.js).
-        if (session?.sub !== ctx.did || !await hasGuildScope(session)) throw new ScopeRequiredError('This needs a new approval.');
+        if (session?.sub !== ctx.did || !await hasGuildScope(session)) throw new ScopeRequiredError('Your guild needs a new approval. Sign in again, then prepare and review the change.');
         if (!canWrite()) throw new Error('This text approval is no longer available.');
         return GUILD_REMOVALS.has(action)
           ? guilds.remove(session, action, candidate, expectedCid, { canWrite })

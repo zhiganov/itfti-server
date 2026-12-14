@@ -1092,7 +1092,7 @@ test('the consent page shows an unchecked publishing choice, Continue, and Cance
     assert.match(html, /<input type="radio" name="approval" value="browser" checked[^>]*>\s*<span>In this browser/);
     assert.match(html, /<input type="radio" name="approval" value="chat"[^>]*>\s*<span>In /);
     assert.match(html, /ItFtI can’t check that it does\. New theory-of-change diagrams and moving a page to another account always come to this browser\./);
-    assert.match(html, /Bluesky sign-in asks for access to your profile, projects, theories of change, funding entries and your parts in projects\./);
+    assert.match(html, /Bluesky sign-in asks for access to your profile, projects, theories of change, funding entries, your parts in projects, your guild and the projects your guild supports\./);
     assert.match(html, /open mcp\.itfti\.org\/auth\/chat-approval in this browser/);
     const buttons = [...html.matchAll(/<button\b[^>]* name="decision" value="([^"]+)"[^>]*>([^<]+)<\/button>/g)];
     assert.deepEqual(buttons.map(([, value, label]) => [value, label]), [['allow', 'Continue'], ['deny', 'Cancel']]);
@@ -1816,7 +1816,7 @@ test('the consent, handle and login pages link to the source code, and the conse
     const loginHtml = await (await fetch(`${t.url}/auth/login`)).text();
     assert.ok(loginHtml.includes(SOURCE_LINK));
     assert.ok(!loginHtml.includes('<style>'));
-    assert.match(loginHtml, /projects, theories of change, funding entries and your parts in projects/);
+    assert.match(loginHtml, /projects, theories of change, funding entries, your parts in projects, your guild and the projects your guild supports/);
   } finally {
     await t.cleanup();
   }
@@ -1881,7 +1881,7 @@ test('browser login shares the MCP handle form, autocomplete and redirect-compat
     assert.equal(page.headers.get('referrer-policy'), 'same-origin');
     assert.match(html, /<main>\s*<h1>Sign in to ItFtI<\/h1>/);
     assert.match(html, /Enter your Bluesky handle to continue/);
-    assert.match(html, /projects, theories of change, funding entries and your parts in projects/);
+    assert.match(html, /projects, theories of change, funding entries, your parts in projects, your guild and the projects your guild supports/);
     assert.match(html, /<form method="GET" action="\/auth\/login">/);
     assert.ok(html.includes(`name="return" value="${escapeHtml(returnPath)}"`));
     assert.ok(!html.includes('<script>alert(1)</script>'));

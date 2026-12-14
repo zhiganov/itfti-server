@@ -130,6 +130,7 @@ const redirectTarget = (redirectUri) => {
 const SCOPE_WORDS = {
   'repo:org.itfti.profile': 'your profile', 'repo:org.itfti.project': 'projects', 'repo:org.itfti.theoryOfChange': 'theories of change',
   'repo:org.itfti.funding': 'funding entries', 'repo:org.itfti.contribution': 'your parts in projects',
+  'repo:org.itfti.group': 'your guild', 'repo:org.itfti.supports': 'the projects your guild supports',
 };
 const listWords = (words) => words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0] || '';
 export const accessLine = () => `Bluesky sign-in asks for access to ${listWords(SCOPE.split(' ').map((scope) => SCOPE_WORDS[scope]).filter(Boolean))}.`;

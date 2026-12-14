@@ -7,7 +7,7 @@ import { fundingText } from '../funding.js';
 import { partDetails, partText, STATUSES } from '../contributions.js';
 import { accountLabel, accountName } from '../accountNames.js';
 import { copyLink, expiryText, preparedBy, shell, toldLine, OFFER_UNDO, PUBLISH_UNDO, REMOVE_UNDO } from './shell.js';
-import { isProfileUrl, isProjectUrl } from '../pageUrls.js';
+import { isGuildUrl, isProfileUrl, isProjectUrl } from '../pageUrls.js';
 import { GUILD_ACTIONS, GUILD_REMOVALS } from '../guilds.js';
 import { guildPreview, guildTitle } from './guild-page.js';
 
@@ -329,7 +329,8 @@ export function projectMessagePage({ title, message, publicUrl, retryUrl, note, 
   const publicLink = isProjectUrl(publicUrl)
     ? `<p><a href="${escapeHtml(publicUrl)}">View the project page</a></p>`
     : isProfileUrl(publicUrl)
-      ? `<p><a href="${escapeHtml(publicUrl)}">See it on your profile</a></p>` : '';
+      ? `<p><a href="${escapeHtml(publicUrl)}">See it on your profile</a></p>`
+      : isGuildUrl(publicUrl) ? `<p><a href="${escapeHtml(publicUrl)}">View the guild page</a></p>` : '';
   const start = typeof startUrl === 'string' && startUrl.startsWith('https://app.itfti.org/projects/edit/new?from=')
     ? `<p>Send them this link to start their page:</p>\n${copyLink(startUrl)}` : '';
   const retryPath = localRetryPath(retryUrl);

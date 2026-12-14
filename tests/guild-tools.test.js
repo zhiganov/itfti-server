@@ -300,7 +300,7 @@ test('a sign-in from before the guild tools is asked to sign in again, and nothi
     assert.equal(response.status, 401);
     const html = await response.text();
     assert.match(html, /<title>Sign in again<\/title>/);
-    assert.match(html, /This needs a new approval\./);
+    assert.match(html, /Your guild needs a new approval\. Sign in again, then review it\./);
     assert.match(html, /href="\/auth\/login\?return=\/confirm\//);
     assert.equal((await post(base, prepared.pendingId)).status, 401);
 
@@ -309,7 +309,7 @@ test('a sign-in from before the guild tools is asked to sign in again, and nothi
       const text = payload(await call(base, name, args));
       const refused = await call(base, 'project_confirm', { approvalId: text.approvalId });
       assert.equal(refused.body.result.isError, true);
-      assert.equal(refused.body.result.content[0].text, 'This needs a new approval.');
+      assert.equal(refused.body.result.content[0].text, 'Your guild needs a new approval. Sign in again, then prepare and review the change.');
       assert.match(refused.body.result._meta['mcp/www_authenticate'][0],
         /^Bearer error="insufficient_scope", scope="atproto [^"]*repo:org\.itfti\.group repo:org\.itfti\.supports", resource_metadata="/);
     }
@@ -331,7 +331,7 @@ test('a chat approval is bound to its account, connection and grant', async () =
   });
 });
 
-test('a guild write the account server does not confirm is reported on the page, under its title', async () => {
+test('a guild write the account server does not confirm says so on the page: Check your guild', async () => {
   const w = projectWorld();
   w.state.beforeWrite = ({ body }) => {
     if (body.collection === GROUP) throw new Error('fictional outage');
@@ -341,8 +341,8 @@ test('a guild write the account server does not confirm is reported on the page,
     const response = await post(base, prepared.pendingId);
     assert.equal(response.status, 502);
     const html = await response.text();
-    assert.match(html, /<title>Publish your guild<\/title>/);
-    assert.match(html, /The account server did not confirm the change\. Reload the record before trying again\./);
+    assert.match(html, /<title>Check your guild/);
+    assert.match(html, /Check your guild<\/h1>[\s\S]*The change could not be confirmed\. Check your guild before preparing another change\./);
     assert.match(html, /Fictional Agent has been told\./);
     assert.equal(payload(await call(base, 'project_publish_wait', { pendingId: prepared.pendingId })).status, 'cancelled');
   });

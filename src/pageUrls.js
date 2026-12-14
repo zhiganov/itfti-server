@@ -27,3 +27,5 @@ const PROJECT_URL = new RegExp(`^${APP_ORIGIN.replace(/[.]/g, '\\.')}/project/${
 const PROFILE_URL = new RegExp(`^${APP_ORIGIN.replace(/[.]/g, '\\.')}/profile/${SEGMENT}$`);
 export const isProjectUrl = (url) => typeof url === 'string' && PROJECT_URL.test(url);
 export const isProfileUrl = (url) => typeof url === 'string' && PROFILE_URL.test(url);
+const GUILD_URL = new RegExp(`^${APP_ORIGIN.replace(/[.]/g, '\\.')}/guild/${SEGMENT}$`);
+export const isGuildUrl = (url) => typeof url === 'string' && GUILD_URL.test(url);
