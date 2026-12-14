@@ -270,6 +270,26 @@ Accounts without an ItFtI profile are included. These are statements by the
 project, not confirmed by the funder. The design is in itfti-website
 `docs/design/funder-pages-design.md`.
 
+## Guild supports
+
+`GET /api/supports?project=<at:// URI>` lists the guilds that say they support
+one project page (itfti-website#162). `project` must be an
+`org.itfti.project` record URI with a DID authority, such as
+`at://did:plc:.../org.itfti.project/<key>`; anything else is a 400. The
+answer is `{ supports }`, at most 50 entries, one per guild account: its
+ongoing and newest `org.itfti.supports` record for that page. Ongoing
+supports come first, then ended ones (`status: "ended"` or a `periodEnd`
+in the past), newest first within each. Each entry has `uri` (the supports
+record), `did`, `handle`, `displayName`, `guild` (`name`, which can be empty,
+and the first line of its `summary`) and `record`. No match is
+`{ supports: [] }`.
+
+Only supports whose `project.uri` names a project page by DID are found.
+Accounts whose `org.itfti.group/self` record is missing or invalid are
+indexed but left out, as are suppressed accounts and pages held by them.
+The project page is not checked against the project index. Supports are
+one-sided: the project hasn't confirmed them.
+
 ## Environment variables
 
 | Variable | Default | If it is missing |
@@ -323,7 +343,7 @@ DATA_DIR=./data PORT=3000 PUBLIC_BASE_URL=http://localhost:3000 node src/index.j
 
 Node 22.12 or newer is needed. The tests use fictional accounts and make no network calls.
 
-Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/projects`, `GET /api/areas` and the four read tools. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
+Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/projects`, `GET /api/funders/<host>`, `GET /api/supports`, `GET /api/areas` and the four read tools. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
 
 ## Deploying
 
@@ -345,7 +365,7 @@ Limits per client address: `POST /mcp` allows 60 requests a minute without a val
 
 ## Index updates
 
-The index follows profile, project and funding changes from Jetstream and re-checks each at start-up and every six hours. A project change re-reads all of that account's projects, so a create, edit or delete leaves the index matching the account. If `JETSTREAM_URL` is set without `wantedCollections=org.itfti.project`, the server adds it. The project re-check lists accounts by `org.itfti.project` and follows the same removal safeguards as profiles.
+The index follows profile, project, funding and guild supports changes from Jetstream and re-checks each at start-up and every six hours. A change to an account's `org.itfti.supports` records or its `org.itfti.group/self` record re-reads both (up to 300 supports); the supports re-check lists accounts by `org.itfti.supports`. A project change re-reads all of that account's projects, so a create, edit or delete leaves the index matching the account. If `JETSTREAM_URL` is set without `wantedCollections=org.itfti.project`, the server adds it. The project re-check lists accounts by `org.itfti.project` and follows the same removal safeguards as profiles.
 
 The re-check reads profiles from their own account servers, including profiles the relay no longer lists. A confirmed missing or invalid record is removed even if it is the last indexed profile. A transient read failure is not treated as an invalid record.
 
@@ -370,6 +390,7 @@ Everything is in `DATA_DIR`. Changes are written about every 30 seconds and when
 | `profiles.json` | The public index: handle, display name, record and CID for each published profile. | No |
 | `projects.json` | The public project index: handle, display name, and each project's key, record and CID, per account. | No |
 | `funding.json` | Awarded funding records, with handle and display name, per account. | No |
+| `supports.json` | Guild supports records with the guild's name and summary line, handle and display name, per account. | No |
 | `jetstream.json` | Where to resume the Jetstream stream. | No |
 | `atproto-sessions.enc` | The sign-in session for each person's Bluesky account, as the OAuth library keeps it. | Yes |
 | `atproto-states.enc` | Sign-ins that have started and not finished. | Yes |

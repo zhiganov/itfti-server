@@ -3,6 +3,7 @@ import WebSocket from 'ws';
 import { InvalidProfileError } from '../atproto/identity.js';
 import { COLLECTION, RECORD_KEY } from '../rules/config.js';
 import { suppressedDids } from '../rules/moderation.js';
+import { GROUP, GROUP_KEY, SUPPORTS } from '../rules/guilds.js';
 
 const MIN_DELAY_MS = 1000;
 const MAX_DELAY_MS = 60_000;
@@ -69,6 +70,16 @@ export function createProjectEventHandler({ projectIndex, readProjects, suppress
       logger.error(`Could not read the ${label} for ${did}: ${err.message}`);
     }
   };
+}
+
+// The two Jetstream routes for guild supports (#162). A supports event, or an
+// event on the account's guild record, re-reads both for that account.
+export function createGuildRoutes({ supportsIndex, readSupports, suppressed = suppressedDids, logger = console }) {
+  const onEvent = createProjectEventHandler({ projectIndex: supportsIndex, readProjects: readSupports, suppressed, logger, label: 'guild supports' });
+  return [
+    { collection: SUPPORTS, onEvent },
+    { collection: GROUP, rkey: GROUP_KEY, onEvent },
+  ];
 }
 
 // Follows Jetstream for ItFtI commits. Messages are handled one at a time, in
