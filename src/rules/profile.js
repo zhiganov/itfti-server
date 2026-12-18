@@ -116,7 +116,7 @@ export function validateRecord(record) {
   const checked = lexicons.validate(COLLECTION, record);
   if (!checked.success) throw new Error(`Check the profile fields: ${checked.error.message.replace('Record/supportProfile', 'The support link')}`);
   if (!record.summary.trim()) throw new Error('Describe your work before publishing.');
-  for (const [key, label] of [['supportProfile', 'The support link'], ['badge', 'Impact card']]) {
+  for (const [key, label] of [['supportProfile', 'The support link'], ['badge', 'ItF badge']]) {
     if (record[key] !== undefined) httpsUrl(record[key], label);
   }
   for (const report of record.reports || []) {
@@ -141,7 +141,7 @@ export function makeRecord(fields, previous = null, now = new Date().toISOString
   };
   for (const name of ['supportProfile', 'badge']) {
     const value = fields[name]?.trim();
-    if (value) record[name] = httpsUrl(value, name === 'badge' ? 'Impact card' : 'The support link');
+    if (value) record[name] = httpsUrl(value, name === 'badge' ? 'ItF badge' : 'The support link');
     else delete record[name];
   }
   const areaTags = fields.areas.split('\n').map(normaliseArea);

@@ -7,6 +7,7 @@ import {
 import { PROJECT, recordRef, validateProjectRecord } from './rules/projects.js';
 import { recordsEqual } from './rules/profile.js';
 import { suppressedDids } from './rules/moderation.js';
+import { projectNames } from './rules/project-ref.js';
 import { diffRecords } from './confirm/diff.js';
 import { guardedSession } from './auth/guarded-session.js';
 import { guildUrl } from './pageUrls.js';
@@ -74,11 +75,12 @@ const month = (value, name) => {
   return value;
 };
 
-// The support as its row on the guild page shows it, in words.
-export function supportText(record, now = Date.now()) {
+// The support as its row on the guild page shows it, in words. `name` is the
+// project's live name when its page was read (itfti-website#162).
+export function supportText(record, now = Date.now(), name = record.project.name) {
   const covers = record.covers?.trim();
   return {
-    project: record.project.name,
+    project: name,
     covers: covers ? `Covers: ${covers}` : null,
     period: supportPeriod(record) || null,
     ended: supportEnded(record, now),
@@ -128,10 +130,13 @@ export function createGuilds({ api = createApi(guardFetcher()), now = () => Date
     if (suppressed.has(did)) return { guild: null, supports: [] };
     const [group, entries] = await Promise.all([api.readGroup(did), api.listSupports(did)]);
     const at = time();
+    const nameOf = projectNames(api);
+    const sorted = sortSupports(entries, at);
+    const names = await Promise.all(sorted.map(({ record }) => nameOf(record.project)));
     return {
       guild: group.record ? { uri: guildRecordUri(did), cid: group.cid, record: group.record } : null,
-      supports: sortSupports(entries, at).map(({ key, cid, record }) => ({
-        key, uri: uriFor(did, SUPPORTS, key), cid, record, shown: supportText(record, at),
+      supports: sorted.map(({ key, cid, record }, index) => ({
+        key, uri: uriFor(did, SUPPORTS, key), cid, record, shown: supportText(record, at, names[index]),
       })),
     };
   }

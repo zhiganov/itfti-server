@@ -6,6 +6,7 @@
 import { escapeHtml } from '../html.js';
 import { firstLine, guildName, supportEnded, supportPeriod } from '../rules/guilds.js';
 import { projectUrl } from '../pageUrls.js';
+import { liveProjectName } from '../rules/project-ref.js';
 import { fieldLabel, plainValue, reportsPreview, userLink } from './project-page.js';
 
 const titles = {
@@ -84,11 +85,13 @@ export function guildPreview(action, candidate, { handle, now = Date.now() } = {
     return `${heading}\n${guildRecordPreview(candidate.group, handle)}\n${candidate.current ? changes(candidate.diff, 'What changes') : ''}`;
   }
   const shown = candidate.support ?? candidate.current;
-  const forProject = `<p>For the project <strong>${escapeHtml(shown.project.name)}</strong>.</p>`;
+  // The live page's name, not the copy saved in the support (itfti-website#162).
+  const projectName = liveProjectName(shown.project, candidate.page?.record);
+  const forProject = `<p>For the project <strong>${escapeHtml(projectName)}</strong>.</p>`;
   if (action === 'support_unpublish') {
-    return `${forProject}\n<h2>Support to remove</h2>\n<section class="preview removal" aria-label="${escapeHtml(shown.project.name)}">${supportRow(shown, candidate.page, now)}</section>`;
+    return `${forProject}\n<h2>Support to remove</h2>\n<section class="preview removal" aria-label="${escapeHtml(projectName)}">${supportRow(shown, candidate.page, now)}</section>`;
   }
-  const row = `<section class="preview" aria-label="${escapeHtml(shown.project.name)}">${supportRow(shown, candidate.page, now)}</section>`;
+  const row = `<section class="preview" aria-label="${escapeHtml(projectName)}">${supportRow(shown, candidate.page, now)}</section>`;
   return `${forProject}\n${heading}\n${row}\n${action === 'support_end' ? `<p>${escapeHtml(ENDED_LINE)}</p>\n` : ''}<p>${escapeHtml(SUPPORTS_HINT)}</p>
 ${candidate.current ? changes(candidate.diff, 'What changes') : ''}`;
 }

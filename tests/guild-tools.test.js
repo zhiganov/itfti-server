@@ -358,3 +358,32 @@ test('a support preview uses the stored name when the page can no longer be read
     assert.equal(cidOf(stored.value), stored.cid);
   });
 });
+
+test('after a rename, guild_get and support previews show the page\'s live name, not the copy saved in the support (itfti-website#162)', async () => {
+  const w = projectWorld({ textPublishing: true });
+  w.seed(PROJECT, KEY, publishedProject(), OTHER);
+  const stored = w.seed(SUPPORTS, SUPPORT_KEY, storedSupport({ project: { name: 'Old Name', did: OTHER, uri: projectUri } }));
+  await withProjectServer(w, async (base) => {
+    const [entry] = payload(await call(base, 'guild_get')).supports;
+    assert.equal(entry.shown.project, name);
+    assert.equal(entry.record.project.name, 'Old Name', 'the record itself is returned as stored');
+    const removal = payload(await call(base, 'support_unpublish', { key: SUPPORT_KEY, expectedCid: stored.cid }));
+    assert.equal(removal.project.name, name);
+    assert.equal(removal.deletions[0].title, name);
+    assert.doesNotMatch(JSON.stringify(removal.publicText ?? {}), /Old Name/);
+  });
+});
+
+test('a browser-approved support page names the project by its live name (itfti-website#162)', async () => {
+  const w = projectWorld({ scope: undefined });
+  w.seed(PROJECT, KEY, publishedProject(), OTHER);
+  const stored = w.seed(SUPPORTS, SUPPORT_KEY, storedSupport({ project: { name: 'Old Name', did: OTHER, uri: projectUri } }));
+  await withProjectServer(w, async (base) => {
+    const prepared = payload(await call(base, 'support_end', { key: SUPPORT_KEY, expectedCid: stored.cid }));
+    assert.ok(prepared.confirmUrl, 'without the text grant it is approved in the browser');
+    const html = await page(base, new URL(prepared.confirmUrl).pathname.split('/').pop());
+    assert.match(html, new RegExp(`For the project <strong>${name}</strong>`));
+    // The exact record still shows its saved copy; only the prose uses the live name.
+    assert.doesNotMatch(html, /<strong>Old Name<\/strong>|aria-label="Old Name"/);
+  });
+});
