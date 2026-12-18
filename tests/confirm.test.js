@@ -134,7 +134,7 @@ test('tools/list advertises the profile and project approval tools', async () =>
       'guild_get', 'guild_publish', 'guild_unpublish',
       'profile_confirm_removal', 'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
       'profile_revoke_publishing', 'profile_search', 'profile_sign_out', 'profile_unpublish',
-      'project_confirm', 'project_get', 'project_list', 'project_move', 'project_offer', 'project_publish', 'project_publish_wait', 'project_unpublish',
+      'project_confirm', 'project_contributors', 'project_get', 'project_list', 'project_move', 'project_offer', 'project_publish', 'project_publish_wait', 'project_readings', 'project_unpublish',
       'support_end', 'support_publish', 'support_unpublish', 'theory_unpublish',
     ]);
     assert.equal(tools.profile_prepare_update.annotations.readOnlyHint, true);
@@ -143,11 +143,14 @@ test('tools/list advertises the profile and project approval tools', async () =>
       assert.equal(tools[n].annotations.destructiveHint, true);
     }
     assert.equal(tools.profile_sign_out.annotations.readOnlyHint, false);
-    for (const n of ['project_publish', 'project_unpublish', 'theory_unpublish', 'project_offer', 'project_move']) {
+    for (const n of ['project_publish', 'project_unpublish', 'theory_unpublish', 'project_offer', 'project_move', 'project_contributors', 'project_readings']) {
       assert.equal(tools[n].annotations.readOnlyHint, false);
       assert.match(tools[n].description, /approve in their browser/);
     }
     assert.equal(tools.project_publish_wait.annotations.readOnlyHint, true);
+    // The approved titles for the people and reconstructions a page lists (#88).
+    assert.deepEqual(tools.project_contributors.annotations, { title: "Change a project's contributors", readOnlyHint: false, destructiveHint: false });
+    assert.deepEqual(tools.project_readings.annotations, { title: 'Choose reconstructions to show', readOnlyHint: false, destructiveHint: false });
     // The guild tools' approved titles and hints (#84).
     const guildHints = {
       guild_get: ['Read a guild', true, false], guild_publish: ['Publish a guild', false, false], guild_unpublish: ['Remove a guild', false, true],
@@ -172,6 +175,7 @@ test('tools/list advertises the profile and project approval tools', async () =>
       project_publish: scopes('project', 'theoryOfChange', 'funding'), project_unpublish: scopes('project', 'theoryOfChange'),
       theory_unpublish: scopes('project', 'theoryOfChange'), project_offer: scopes('project', 'theoryOfChange'),
       project_move: scopes('project', 'theoryOfChange', 'funding'),
+      project_contributors: scopes('project', 'theoryOfChange'), project_readings: scopes('project', 'theoryOfChange'),
       funding_publish: scopes('project', 'theoryOfChange', 'funding'), funding_unpublish: scopes('project', 'theoryOfChange', 'funding'),
       contribution_publish: scopes('contribution'), contribution_unpublish: scopes('contribution'),
       project_confirm: scopes('project', 'theoryOfChange', 'funding', 'contribution', 'group', 'supports'),

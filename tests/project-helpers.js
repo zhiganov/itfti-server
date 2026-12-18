@@ -7,6 +7,7 @@ import { PROJECT, THEORY } from '../src/rules/projects.js';
 import { createProjects } from '../src/projects.js';
 import { createFunding } from '../src/funding.js';
 import { createHandover } from '../src/handover.js';
+import { createProjectFields } from '../src/project-fields.js';
 import { createContributions } from '../src/contributions.js';
 import { createGuilds } from '../src/guilds.js';
 import { createPending } from '../src/confirm/pending.js';
@@ -63,6 +64,11 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
       return holder ? json({ did: holder }) : json({ error: 'InvalidRequest' }, 400);
     }
     if (url.pathname.endsWith('getProfile')) {
+      const actor = url.searchParams.get('actor');
+      // Tests may name accounts (state.profiles) or leave one unfindable (null).
+      if (state.profiles && Object.hasOwn(state.profiles, actor)) {
+        return state.profiles[actor] ? json({ did: actor, ...state.profiles[actor] }) : json({ error: 'InvalidRequest' }, 400);
+      }
       return json({ did: url.searchParams.get('actor'), handle: 'maple-desk.example.test', displayName: 'Fictional Neighbours Network' });
     }
     const actor = url.searchParams.get('repo');
@@ -83,6 +89,7 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
   const projects = createProjects({ api, now: () => '2026-12-04T12:00:00Z' });
   const funding = createFunding({ api, now: () => '2026-12-04T12:00:00Z' });
   const handover = createHandover({ api, now: () => '2026-12-04T12:00:00Z' });
+  const projectFields = createProjectFields({ api, now: () => '2026-12-04T12:00:00Z' });
   const contributions = createContributions({ api, now: () => '2026-12-04T12:00:00Z' });
   const guilds = createGuilds({ api, now: () => Date.parse('2026-12-04T12:00:00Z') });
   const connections = new Map([
@@ -122,7 +129,7 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
     signOut: async () => ({ remoteRevoked: true }),
   };
   const app = createApp({
-    auth, projects, funding, handover, contributions, guilds, pending, profileIndex: createProfileIndex({ suppressed: new Set() }),
+    auth, projects, funding, handover, projectFields, contributions, guilds, pending, profileIndex: createProfileIndex({ suppressed: new Set() }),
     identity: { readProfile: async () => null }, publicBaseUrl, logger: stubLogger(),
     projectWaitTimeoutMs: waitTimeoutMs,
   });

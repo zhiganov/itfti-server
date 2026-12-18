@@ -2,6 +2,7 @@ import express, { Router } from 'express';
 import { hasContributionScope, hasFundingScope, hasGuildScope, hasProjectScope, ProjectWriteError } from '../rules/api.js';
 import { FUNDING_ACTIONS } from '../funding.js';
 import { HANDOVER_ACTIONS } from '../handover.js';
+import { PROJECT_FIELD_ACTIONS } from '../project-fields.js';
 import { CONTRIBUTION_ACTIONS } from '../contributions.js';
 import { GUILD_ACTIONS, GUILD_REMOVALS } from '../guilds.js';
 import { isSameOrigin } from '../auth/sameOrigin.js';
@@ -13,13 +14,13 @@ import { InvalidGuildRecord } from '../rules/guilds.js';
 
 const UNCONFIRMED = 'The account server did not confirm the change. Reload the record before trying again.';
 
-const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS, ...HANDOVER_ACTIONS, ...CONTRIBUTION_ACTIONS, ...GUILD_ACTIONS]);
+const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS, ...HANDOVER_ACTIONS, ...PROJECT_FIELD_ACTIONS, ...CONTRIBUTION_ACTIONS, ...GUILD_ACTIONS]);
 const needsFunding = (action) => FUNDING_ACTIONS.has(action.action) || action.candidate?.fundingEntries?.length > 0
   || action.candidate?.leftBehind?.funding?.length > 0;
 const page = (res, status, html) => sendPage(res.status(status), html, { csp: PROJECT_CONFIRM_CSP });
 const message = (res, status, title, text, extra = {}) => page(res, status, projectMessagePage({ title, message: text, ...extra }));
 
-export function createProjectConfirmRoutes({ auth, projects, funding, handover, contributions, guilds, pending, store, publicBaseUrl, logger = console }) {
+export function createProjectConfirmRoutes({ auth, projects, funding, handover, projectFields, contributions, guilds, pending, store, publicBaseUrl, logger = console }) {
   const router = Router();
   const appName = (action) => auth.clientName?.(action?.binding?.clientId) || '';
   const restore = (did) => Promise.resolve().then(() => auth.restoreSession(did)).catch(() => null);
@@ -37,6 +38,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
     : await hasProjectScope(session) && (!needsFunding(action) || await hasFundingScope(session)));
   const askSignIn = (res, id, action) => signIn(res, id, needsFunding(action), CONTRIBUTION_ACTIONS.has(action.action), GUILD_ACTIONS.has(action.action));
   const handler = (action) => FUNDING_ACTIONS.has(action) ? funding : HANDOVER_ACTIONS.has(action) ? handover
+    : PROJECT_FIELD_ACTIONS.has(action) ? projectFields
     : CONTRIBUTION_ACTIONS.has(action) ? contributions : GUILD_ACTIONS.has(action) ? guilds : projects;
 
   router.get('/confirm/:id', async (req, res, next) => {

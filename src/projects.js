@@ -96,6 +96,11 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       source = { ...input, project };
     }
     const draft = parseProjectDraft(JSON.stringify(source));
+    // Readings change only with project_readings, which checks each one. A page
+    // started from an offered one may list its own, as in the app.
+    if (draft.project && Object.hasOwn(draft.project, 'readings') && !draft.project.movedFrom) {
+      throw new Error('project: field "readings" is not allowed in a draft. Use project_readings.');
+    }
     const ref = draft.projectUri && recordRef(draft.projectUri, PROJECT);
     if (ref && ref.actor !== did) throw new Error('projectUri must belong to the signed-in account.');
     if (!ref && !draft.project) throw new Error('A new project needs its project fields.');

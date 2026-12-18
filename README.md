@@ -79,6 +79,8 @@ Every tool needs sign-in. The second column says what more it needs.
 | `support_unpublish` | Sign-in | Prepares removal of a support by `key` and `expectedCid`. Does not write. |
 | `project_offer` | Sign-in | Prepares an offer of a project page, by `key` and `expectedCid`, to another `account` (a handle or DID), or withdraws it with `null`. Returns the start link to send. Does not write. |
 | `project_move` | Sign-in | Prepares marking a page moved to `newProjectUri`, the page the offered account started from it. Optional `removeLeftBehind` also removes its theory versions and funding entries, except theories the new page keeps as a reading. Can't be undone. Does not write. |
+| `project_contributors` | Sign-in | Prepares a change to the people a project page names, by `key` and `expectedCid`: `add` and `remove` take handles or DIDs, up to 50 in all. Each handle is resolved and checked both ways, a DID must be an account Bluesky can find, and each person is stored by DID. Returns the people added and removed and the list after the change, by name and handle, and an `approvalId` for a connection with text publishing or a browser `confirmUrl`. Approval changes only `contributors`. Does not write. |
+| `project_readings` | Sign-in | Prepares which reconstructions by others a project page shows, by `key` and `expectedCid`: `show` and `hide` take `at://` URIs of `org.itfti.theoryOfChange` records (handle or DID form). A reconstruction must be readable, inferred, by another account, and about this page or the page it started from; it is listed at its current version. Up to 10. Returns the titles and authors shown, no longer shown and after the change, and an `approvalId` or a browser `confirmUrl`. Approval changes only `readings`. Does not write. |
 | `project_publish_wait` | Sign-in | Waits up to 50 seconds for a browser decision on a `pendingId`, bound to the same account and connection. Does not write. |
 
 ### Publish a project from an agent
@@ -117,6 +119,8 @@ ask the person to approve in chat before calling `project_confirm`. If a
 `confirmUrl` is returned, the person approves in their browser. A draft with a
 new theory-of-change diagram uses this browser path. Edits preserve
 `contributors`, `readings`, `movedTo` and `createdAt`, which a draft cannot carry.
+Change the first two with `project_contributors` and `project_readings`; a
+draft lists `readings` only when it starts a page from an offered one.
 
 Use `project.unclaimed: true` for a project you don't run. The draft can then
 include a theory with `view: "inferred"`. A theory-only draft can point to an
