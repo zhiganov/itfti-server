@@ -4,8 +4,9 @@ import { isValidNsid, isValidTid } from '@atproto/syntax';
 import { APPVIEW, CERTIFIED_COLLECTIONS, COLLECTION, RECORD_KEY } from './config.js';
 import { httpsUrl, normaliseArea, recordsEqual, validDid, recordUri, validateRecord } from './profile.js';
 import { boundedFetch } from './transport.js';
-import { forgetHandle, normaliseHandle, rememberHandle } from './addresses.js';
-import { GROUP, GROUP_KEY, guildRecordUri, InvalidGuildRecord, SUPPORTS, validateGroupRecord, validateSupportsRecord } from './guilds.js';
+import { forgetHandle, normaliseHandle, rememberHandle, validHandle } from './addresses.js';
+import { GROUP, GROUP_KEY, guildRecordUri, InvalidGuildRecord, SUPPORTS, supportEnded, supportedPage, validateGroupRecord, validateSupportsRecord } from './guilds.js';
+import { suppressedDids } from './moderation.js';
 import { allowsNewTheory, CONTRIBUTION, INFERRED_ON_CLAIMED, STATED_ON_UNCLAIMED, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
@@ -208,6 +209,32 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
       if (url.protocol === 'https:' && url.origin === data.funder.website) website = url.origin;
     } catch { /* No usable website: the page falls back to the host. */ }
     return { name, website, entries: data.entries, cursor: data.cursor };
+  }
+
+  // Guilds that say they support a project page, for its "Supported by"
+  // line (#162, slice 3). The index lists one support per guild; each record
+  // is checked again here, and only ongoing supports of this page are kept.
+  // The index's handle isn't verified, so it names a guild but never goes
+  // into the handle cache that page addresses use.
+  async function supportsFor(projectUri, now = Date.now()) {
+    const page = recordRef(projectUri, PROJECT);
+    if (!page || !validDid(page.actor)) throw new Error('Use a project record address.');
+    const { response, data } = await read(`${PROFILE_INDEX}/api/supports?${new URLSearchParams({ project: projectUri })}`);
+    if (!response.ok || !Array.isArray(data?.supports)) throw new Error('The supports index is unavailable.');
+    const seen = new Set();
+    const guilds = [];
+    for (const entry of data.supports) {
+      const did = entry?.did;
+      if (!validDid(did) || seen.has(did) || suppressedDids.has(did)) continue;
+      if (recordRef(entry.uri, SUPPORTS)?.actor !== did) continue;
+      try { validateSupportsRecord(entry.record); } catch { continue; }
+      if (supportedPage(entry.record)?.uri !== projectUri || supportEnded(entry.record, now)) continue;
+      seen.add(did);
+      const handle = typeof entry.handle === 'string' ? entry.handle.toLowerCase() : '';
+      const name = typeof entry.guild?.name === 'string' ? entry.guild.name.trim().slice(0, 1200) : '';
+      guilds.push({ did, uri: entry.uri, handle: validHandle(handle) ? handle : '', name, record: entry.record });
+    }
+    return guilds;
   }
 
   async function resolveDid(input) {
@@ -582,7 +609,7 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
   return {
     resolveDid, readRecord, readIdentity, searchAccounts, publish, unpublish,
     readDidDocument: didDocument, pdsOf: pdsFor,
-    listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder,
+    listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder, supportsFor,
     // Any public record, such as one cited as evidence (#130).
     readRecordAt: readProjectRecord,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),

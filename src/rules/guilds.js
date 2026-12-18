@@ -5,7 +5,8 @@ import project from '../lexicons/org.itfti.project.json' with { type: 'json' };
 import definitions from '../lexicons/org.itfti.defs.json' with { type: 'json' };
 import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type: 'json' };
 import { evidenceUrl, httpsUrl, validDid } from './profile.js';
-import { addressActor, normaliseHandle } from './addresses.js';
+import { addressActor, normaliseHandle, validHandle } from './addresses.js';
+import { NO_HANDLE } from './account-names.js';
 import { parseProjectPath, PROJECT, recordRef, setPageFields, validateProjectRecord } from './projects.js';
 
 // A guild held by an ordinary account (itfti-website#162): its org.itfti.group
@@ -87,6 +88,33 @@ export function sortSupports(entries, now = Date.now()) {
   return [...entries].sort((a, b) => Number(supportEnded(a.record, now)) - Number(supportEnded(b.record, now)) ||
     created(b) - created(a) || String(b.key).localeCompare(String(a.key)));
 }
+
+// "Supported by" on a project page (#162, slice 3). Each entry is one guild
+// from the index, as api.supportsFor gives it: { did, handle, name }.
+
+// The guild's name, then its @handle, then "Unnamed account".
+export const supporterName = ({ name, handle }) => name || (validHandle(handle) ? `@${handle}` : NO_HANDLE);
+
+// The line's pieces: strings, and { did, name } for each guild link. Up to
+// three guilds are named; with more, two are named and the rest counted.
+// The note "The project hasn’t confirmed this." follows unless every guild is
+// the account holding a claimed page, which is the project speaking.
+export function supportedByLine(entries, { holder = '', claimed = false } = {}) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const named = (entries.length > 3 ? entries.slice(0, 2) : entries).map((entry) => ({ did: entry.did, name: supporterName(entry) }));
+  const rest = entries.length - named.length;
+  const parts = ['Supported by '];
+  named.forEach((guild, i) => {
+    if (i > 0) parts.push(i === named.length - 1 && !rest ? ' and ' : ', ');
+    parts.push(guild);
+  });
+  if (rest) parts.push(` and ${rest} other guilds`);
+  parts.push('.');
+  return { parts, note: !entries.every((entry) => claimed && entry.did === holder) };
+}
+
+// The line as plain text, for tests and screen-reader checks.
+export const supportedByText = (line) => line.parts.map((part) => (typeof part === 'string' ? part : part.name)).join('');
 
 const months = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const month = (value) => {

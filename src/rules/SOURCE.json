@@ -1,11 +1,11 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "7304064d3ea44a9ae8e6332421b39804f81735d9",
+  "commit": "ddaeee6526de78aebb18aa9aec0242586e29261f",
   "files": [
     {
       "upstream": "app/src/profile.js",
       "local": "src/rules/profile.js",
-      "sha256": "f37c93e385edd8938d54df66dfe1e5b421a5c9cc428aefc2b7270a3c35041657"
+      "sha256": "b1dd649adb4fd5d71bf0761a014069976878ac4bde088768764e0e38c079f44c"
     },
     {
       "upstream": "app/src/config.js",
@@ -15,7 +15,7 @@
     {
       "upstream": "app/src/draft.js",
       "local": "src/rules/draft.js",
-      "sha256": "15222f0754359b9e70d6b3922c8527d8c89b7de76b65472a061106728ae6b317"
+      "sha256": "bc2379a867f3d9b8405f2c23bf274a6f9c6094d92443c6ecfb3735433fba1239"
     },
     {
       "upstream": "app/src/moderation.js",
@@ -25,7 +25,7 @@
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "b7f2e49dab30fe03cea0ebfe4716f385eb45a93120263c22cddefa636e21e486"
+      "sha256": "1492b6767a38962475aa77f27b88fbfb7e09803e9327993e7e892c88e5faa95e"
     },
     {
       "upstream": "app/src/transport.js",
@@ -65,7 +65,12 @@
     {
       "upstream": "app/src/guilds.js",
       "local": "src/rules/guilds.js",
-      "sha256": "ca50fbc2aabb97fa3b2de46004119025ff9dd13e42856717f0afde9c5443a9d6"
+      "sha256": "69e029a0520fbbbf56b60510a8f772e744a692c936ecbbf049152ab9eba9e03f"
+    },
+    {
+      "upstream": "app/src/project-ref.js",
+      "local": "src/rules/project-ref.js",
+      "sha256": "b3d2326764ab920a819f382a577da9d63cf237068f59b87abec20bc8b74a20b6"
     },
     {
       "upstream": "app/lexicons/org.itfti.group.json",

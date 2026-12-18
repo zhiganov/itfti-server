@@ -20,6 +20,7 @@ const FILES = [
   ['app/src/dom.js', 'src/rules/dom.js'],
   ['app/src/projects.js', 'src/rules/projects.js'],
   ['app/src/guilds.js', 'src/rules/guilds.js'],
+  ['app/src/project-ref.js', 'src/rules/project-ref.js'],
   ['app/lexicons/org.itfti.group.json', 'src/lexicons/org.itfti.group.json'],
   ['app/lexicons/org.itfti.supports.json', 'src/lexicons/org.itfti.supports.json'],
   ['app/src/project-draft.js', 'src/rules/project-draft.js'],

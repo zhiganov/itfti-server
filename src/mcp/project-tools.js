@@ -7,6 +7,7 @@ import { HANDOVER_ACTIONS } from '../handover.js';
 import { accountName } from '../accountNames.js';
 import { CONTRIBUTION_ACTIONS, KINDS, STATUSES, partText } from '../contributions.js';
 import { GUILD_ACTIONS, GUILD_REMOVALS, supportText } from '../guilds.js';
+import { liveProjectName } from '../rules/project-ref.js';
 import { guildName } from '../rules/guilds.js';
 import { guildUrl } from '../pageUrls.js';
 import { ENDED_LINE, SUPPORTS_HINT, SUPPORTS_STAY } from '../confirm/guild-page.js';
@@ -232,12 +233,14 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       };
     } else {
       const shown = candidate.support ?? candidate.current;
+      // The live page's name, not the copy saved in the support (itfti-website#162).
+      const name = liveProjectName(shown.project, candidate.page?.record);
       preview = {
         account, url: guildUrl(ctx.did, account.handle),
-        project: { uri: candidate.projectUri, name: shown.project.name },
+        project: { uri: candidate.projectUri, name },
         support: candidate.support, before: candidate.current, diff: candidate.diff,
-        publicText: supportText(shown),
-        deletions: removal ? [{ uri: `at://${ctx.did}/org.itfti.supports/${candidate.supportKey}`, cid: prepared.expectedCid, title: shown.project.name }] : [],
+        publicText: supportText(shown, Date.now(), name),
+        deletions: removal ? [{ uri: `at://${ctx.did}/org.itfti.supports/${candidate.supportKey}`, cid: prepared.expectedCid, title: name }] : [],
         notice: action === 'support_end' ? `${ENDED_LINE} ${SUPPORTS_HINT}` : SUPPORTS_HINT,
       };
     }
