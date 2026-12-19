@@ -4,6 +4,7 @@ import { InvalidProfileError } from '../atproto/identity.js';
 import { COLLECTION, RECORD_KEY } from '../rules/config.js';
 import { suppressedDids } from '../rules/moderation.js';
 import { GROUP, GROUP_KEY, SUPPORTS } from '../rules/guilds.js';
+import { CONTRIBUTION } from '../rules/projects.js';
 
 const MIN_DELAY_MS = 1000;
 const MAX_DELAY_MS = 60_000;
@@ -83,6 +84,13 @@ export function createGuildRoutes({ supportsIndex, readSupports, suppressed = su
     { collection: SUPPORTS, onEvent },
     { collection: GROUP, rkey: GROUP_KEY, onEvent },
   ];
+}
+
+// The Jetstream route for contribution records (itfti-website#202). An event
+// re-reads all of the account's contribution records.
+export function createContributionRoutes({ contributionIndex, readContributions, suppressed = suppressedDids, logger = console }) {
+  const onEvent = createProjectEventHandler({ projectIndex: contributionIndex, readProjects: readContributions, suppressed, logger, label: 'contribution records' });
+  return [{ collection: CONTRIBUTION, onEvent }];
 }
 
 // Follows Jetstream for ItFtI commits. Messages are handled one at a time, in

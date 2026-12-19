@@ -134,6 +134,23 @@ export function createIdentity({ fetcher, lookup } = {}) {
     return { did, handle, displayName, entries: entries.map(({ key, record, cid }) => ({ key, record, cid })) };
   }
 
+  // All of an account's valid contribution records, or null when it holds none.
+  // The index keeps only those that name a project page.
+  async function readContributions(did) {
+    const entries = await api.listContributions(did);
+    if (!entries.length) return null;
+    let handle = did;
+    let displayName = '';
+    try {
+      const found = await api.readIdentity(did);
+      handle = found.handle;
+      displayName = cleanDisplayName(found.displayName);
+    } catch {
+      // A missing Bluesky profile must not hide the records.
+    }
+    return { did, handle, displayName, entries: entries.map(({ key, record, cid }) => ({ key, record, cid })) };
+  }
+
   // A guild's supports records (#162) with its org.itfti.group record, or null
   // when it holds no valid supports. An invalid or missing guild record gives
   // `group: null`; any other failure to read it throws, keeping the old entry.
@@ -162,5 +179,5 @@ export function createIdentity({ fetcher, lookup } = {}) {
   // Its source names the account server that would receive a write.
   const readTarget = readRecord;
 
-  return { resolveActor, readProfile, readProjects, readFunding, readSupports, readTarget, readIdentity: api.readIdentity };
+  return { resolveActor, readProfile, readProjects, readFunding, readSupports, readContributions, readTarget, readIdentity: api.readIdentity };
 }

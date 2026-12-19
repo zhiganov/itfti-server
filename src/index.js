@@ -7,7 +7,8 @@ import { createProfileIndex } from './index/profileIndex.js';
 import { createProjectIndex } from './index/projectIndex.js';
 import { createFundingIndex } from './index/fundingIndex.js';
 import { createSupportsIndex } from './index/supportsIndex.js';
-import { createCursorStore, createGuildRoutes, createJetstream, createProfileEventHandler, createProjectEventHandler } from './index/jetstream.js';
+import { createContributionIndex } from './index/contributionIndex.js';
+import { createContributionRoutes, createCursorStore, createGuildRoutes, createJetstream, createProfileEventHandler, createProjectEventHandler } from './index/jetstream.js';
 import { createBackfill } from './index/backfill.js';
 import { createIndexRoutes } from './index/routes.js';
 import { createAuth } from './auth/index.js';
@@ -21,7 +22,7 @@ import { createContributions } from './contributions.js';
 import { createHandover } from './handover.js';
 import { createProjectFields } from './project-fields.js';
 import { createGuilds } from './guilds.js';
-import { FUNDING, PROJECT } from './rules/projects.js';
+import { CONTRIBUTION, FUNDING, PROJECT } from './rules/projects.js';
 import { SUPPORTS } from './rules/guilds.js';
 import { COLLECTION, RECORD_KEY } from './rules/config.js';
 import { buildProjectTools } from './mcp/project-tools.js';
@@ -36,7 +37,7 @@ export function createApp(deps = {}) {
   });
   if (deps.auth) app.use(deps.auth.router);
   app.use(createProjectAssetRoutes());
-  if (deps.profileIndex) app.use(createIndexRoutes({ profileIndex: deps.profileIndex, projectIndex: deps.projectIndex, fundingIndex: deps.fundingIndex, supportsIndex: deps.supportsIndex }));
+  if (deps.profileIndex) app.use(createIndexRoutes({ profileIndex: deps.profileIndex, projectIndex: deps.projectIndex, fundingIndex: deps.fundingIndex, supportsIndex: deps.supportsIndex, contributionIndex: deps.contributionIndex }));
   if (deps.identity && deps.profileIndex) {
     const publicBaseUrl = deps.publicBaseUrl || PUBLIC_BASE_URL;
     const logger = deps.logger || console;
@@ -102,6 +103,7 @@ async function main() {
   const projectIndex = createProjectIndex({ store });
   const fundingIndex = createFundingIndex({ store, projectIndex });
   const supportsIndex = createSupportsIndex({ store });
+  const contributionIndex = createContributionIndex({ store, projectIndex });
   const pending = createPending({ store });
   const auth = await createAuthFromEnv(store);
   const cursorStore = createCursorStore(store);
@@ -109,7 +111,7 @@ async function main() {
   store.start();
 
   const identity = createIdentity();
-  const { readProfile, readProjects, readFunding, readSupports } = identity;
+  const { readProfile, readProjects, readFunding, readSupports, readContributions } = identity;
   const jetstream = createJetstream({
     url: JETSTREAM_URL,
     cursorStore,
@@ -118,6 +120,7 @@ async function main() {
       { collection: PROJECT, onEvent: createProjectEventHandler({ projectIndex, readProjects }) },
       { collection: FUNDING, onEvent: createProjectEventHandler({ projectIndex: fundingIndex, readProjects: readFunding, label: 'funding records' }) },
       ...createGuildRoutes({ supportsIndex, readSupports }),
+      ...createContributionRoutes({ contributionIndex, readContributions }),
     ],
   });
   const backfill = createBackfill({ profileIndex, readProfile, relayUrl: RELAY_URL });
@@ -133,13 +136,17 @@ async function main() {
   const supportsBackfill = createBackfill({
     profileIndex: supportsIndex, readProfile: readSupports, relayUrl: RELAY_URL, collection: SUPPORTS, label: 'guild supports record',
   });
+  const contributionBackfill = createBackfill({
+    profileIndex: contributionIndex, readProfile: readContributions, relayUrl: RELAY_URL, collection: CONTRIBUTION, label: 'contribution record',
+  });
   jetstream.start();
   backfill.start();
   projectBackfill.start();
   fundingBackfill.start();
   supportsBackfill.start();
+  contributionBackfill.start();
 
-  createApp({ profileIndex, projectIndex, fundingIndex, supportsIndex, auth, identity, pending, store }).listen(PORT, () => {
+  createApp({ profileIndex, projectIndex, fundingIndex, supportsIndex, contributionIndex, auth, identity, pending, store }).listen(PORT, () => {
     console.log(`itfti-server listening on ${PORT}`);
   });
 }
