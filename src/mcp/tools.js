@@ -127,9 +127,39 @@ function buildProjectReadTools({ identity, projectIndex, projects, suppressed })
   return tools;
 }
 
+// Who funds what (itfti-website#220): awarded funding across ItFtI, as projects
+// state it. Amounts only as stated; nothing is estimated or added up.
+function buildFundingReadTools({ fundingIndex }) {
+  if (!fundingIndex) return [];
+  return [{
+    name: 'funding_search',
+    description: 'List awarded funding across ItFtI, as projects state it in their own records: funder, project, programme, year, kind and amount when stated. Filter by funder website host, year or kind. Only funding someone has published on ItFtI; amounts are never estimated or added up.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        funder: { type: 'string', maxLength: 253, description: 'Optional funder website host, such as example.org.' },
+        year: { type: 'integer', minimum: 1900, maximum: 2200, description: 'Optional year of the decision.' },
+        kind: { type: 'string', maxLength: 32, description: 'Optional kind, such as grant, in-kind, prize or contract.' },
+        limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `Results to return, 1 to ${MAX_LIMIT} (default ${DEFAULT_LIMIT}).` },
+      },
+    },
+    annotations: { title: 'Who funds what', readOnlyHint: true, destructiveHint: false },
+    scopes: TOOL_SCOPES.read,
+    async handler({ funder, year, kind, limit }) {
+      const max = Math.min(MAX_LIMIT, Math.max(1, limit ?? DEFAULT_LIMIT));
+      const { entries, total } = fundingIndex.ledger({ funder, year: year === undefined ? undefined : String(year), kind, limit: String(max) });
+      return {
+        total,
+        entries: entries.map((e) => ({ ...e, projectUrl: projectUrl(e.did, e.project.key, e.handle) })),
+        note: 'Awarded funding as projects state it on ItFtI. Not written by funders.',
+      };
+    },
+  }];
+}
+
 // `suppressed` is the set of DIDs hidden by the operator; tests may pass their own.
 // The project tools are included when a project index or reader is given.
-export function buildReadTools({ identity, profileIndex, projectIndex, projects, suppressed = suppressedDids }) {
+export function buildReadTools({ identity, profileIndex, projectIndex, fundingIndex, projects, suppressed = suppressedDids }) {
   return [
     {
       name: 'profile_get',
@@ -189,6 +219,7 @@ export function buildReadTools({ identity, profileIndex, projectIndex, projects,
       },
     },
     ...buildProjectReadTools({ identity, projectIndex, projects, suppressed }),
+    ...buildFundingReadTools({ fundingIndex }),
   ];
 }
 

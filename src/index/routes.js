@@ -13,13 +13,32 @@ export function projectSearch(query) {
     readingsBy: text(readingsBy),
   };
 }
+// CSV for the funding download: a header row, then one row per entry. Cells
+// that could start a spreadsheet formula are prefixed with an apostrophe.
+const CSV_COLUMNS = [
+  ['funder', (row) => row.funder.name], ['funder_website', (row) => row.funder.website], ['funder_host', (row) => row.funder.host],
+  ['project', (row) => row.project.name], ['project_uri', (row) => row.project.uri], ['unclaimed', (row) => (row.project.unclaimed ? 'yes' : 'no')],
+  ['programme', (row) => row.programme], ['year', (row) => row.year], ['kind', (row) => row.kind],
+  ['amount', (row) => row.amount?.value], ['currency', (row) => row.amount?.currency],
+  ['stated_by', (row) => row.handle], ['stated_by_did', (row) => row.did], ['evidence', (row) => row.evidence], ['record_uri', (row) => row.uri],
+];
+function csvCell(value) {
+  if (value === null || value === undefined) return '';
+  let text = String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+export function fundingCsv(rows) {
+  return [CSV_COLUMNS.map(([name]) => name).join(','), ...rows.map((row) => CSV_COLUMNS.map(([, get]) => csvCell(get(row))).join(','))].join('\r\n') + '\r\n';
+}
+
 export const HOLDER_ERROR = 'Use the holder account DID, such as did:plc:example.';
 
 // Public, read-only profile and project API. CORS is open for these GETs and nothing else.
 export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex, supportsIndex, contributionIndex }) {
   const router = Router();
 
-  router.use(['/api/profiles', '/api/projects', '/api/funders', '/api/supports', '/api/contributions', '/api/areas'], (req, res, next) => {
+  router.use(['/api/profiles', '/api/projects', '/api/funders', '/api/funding', '/api/supports', '/api/contributions', '/api/areas'], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     next();
   });
@@ -54,6 +73,26 @@ export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex, su
         limit: typeof limit === 'string' ? limit : undefined,
         cursor: typeof cursor === 'string' ? cursor : undefined,
       }));
+    });
+  }
+
+  if (fundingIndex) {
+    // Who funds what (itfti-website#220): every awarded entry, a page at a time.
+    router.get('/api/funding', (req, res) => {
+      const text = (value) => (typeof value === 'string' ? value : undefined);
+      const { funder, year, kind, limit, cursor } = req.query;
+      res.json(fundingIndex.ledger({ funder: text(funder), year: text(year), kind: text(kind), limit: text(limit), cursor: text(cursor) }));
+    });
+    // The same rows in full, to download. Each carries its record address, so
+    // every number can be checked against its source.
+    router.get('/api/funding/download.json', (req, res) => {
+      res.set('Content-Disposition', 'attachment; filename="itfti-funding.json"');
+      res.json({ source: 'ItFtI: awarded funding as projects state it in their own org.itfti.funding records', generatedAt: new Date().toISOString(), entries: fundingIndex.rows() });
+    });
+    router.get('/api/funding/download.csv', (req, res) => {
+      res.set('Content-Type', 'text/csv; charset=utf-8');
+      res.set('Content-Disposition', 'attachment; filename="itfti-funding.csv"');
+      res.send(fundingCsv(fundingIndex.rows()));
     });
   }
 
