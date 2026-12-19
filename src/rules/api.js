@@ -7,7 +7,7 @@ import { boundedFetch } from './transport.js';
 import { forgetHandle, normaliseHandle, rememberHandle, validHandle } from './addresses.js';
 import { GROUP, GROUP_KEY, guildRecordUri, InvalidGuildRecord, SUPPORTS, supportEnded, supportedPage, validateGroupRecord, validateSupportsRecord } from './guilds.js';
 import { contributorHidden, suppressedDids } from './moderation.js';
-import { allowsNewTheory, CONTRIBUTION, INFERRED_ON_CLAIMED, STATED_ON_UNCLAIMED, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
+import { allowsNewTheory, CONTRIBUTION, guildSubject, INFERRED_ON_CLAIMED, INFERRED_ON_GUILD, STATED_ON_UNCLAIMED, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
   constructor(message, { mustReload = false } = {}) {
@@ -77,6 +77,11 @@ export function hasContributionScope(session) {
 // A guild's own record and its supports records are one more approval (#162).
 export function hasGuildScope(session) {
   return hasRepoScope(session, [GROUP, SUPPORTS]);
+}
+
+// A guild's theory of change (#178): the guild's approval and the theory's.
+export function hasGuildTheoryScope(session) {
+  return hasRepoScope(session, [GROUP, SUPPORTS, THEORY]);
 }
 
 async function hasRepoScope(session, wanted) {
@@ -504,7 +509,8 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     return { uri: data.uri, cid: data.cid };
   }
 
-  async function writeProject(session, action, collection, rkey, fields) {
+  // guild: a guild's theory of change, under the guild's approval (#178).
+  async function writeProject(session, action, collection, rkey, fields, { guild = false } = {}) {
     const repo = session?.sub;
     if (!validDid(repo)) throw new ProjectPermissionError();
     const creating = action === 'createRecord';
@@ -519,7 +525,17 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
       const { record } = fields;
       validateProjectRecord(collection, record);
       if (!creating && !record.updatedAt) throw new InvalidProjectRecord('An edit needs an updatedAt timestamp.');
-      if (collection === THEORY) {
+      const subject = collection === THEORY && guildSubject(record.project.uri);
+      if (guild !== Boolean(subject)) throw new InvalidProjectRecord(guild ? 'The guild address is invalid.' : 'A theory must point to a project in your account.');
+      if (subject) {
+        if (subject.actor !== repo) throw new InvalidProjectRecord('The guild address is invalid.');
+        if (record.view !== 'stated') throw new InvalidProjectRecord(INFERRED_ON_GUILD);
+        // The theory names one version of the guild record: it must still be the current one.
+        const current = await readGroup(repo);
+        if (!current?.record || current.cid !== record.project.cid) {
+          throw new ProjectWriteError('This record changed elsewhere. Reload it before making another change.', { code: 'InvalidSwap', mustReload: true });
+        }
+      } else if (collection === THEORY) {
         const ref = recordRef(record.project.uri, PROJECT);
         if (ref?.actor !== repo) {
           throw new InvalidProjectRecord('A theory must point to a project in your account.');
@@ -543,9 +559,9 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
         throw new InvalidProjectRecord('Funding must point to a project in your account.');
       }
     }
-    const permitted = collection === FUNDING ? hasFundingScope(session)
+    const permitted = guild ? hasGuildTheoryScope(session) : collection === FUNDING ? hasFundingScope(session)
       : collection === CONTRIBUTION ? hasContributionScope(session) : hasProjectScope(session);
-    const permissionError = () => (collection === FUNDING ? fundingPermission()
+    const permissionError = () => (guild ? guildPermission() : collection === FUNDING ? fundingPermission()
       : collection === CONTRIBUTION ? contributionPermission() : new ProjectPermissionError());
     if (!await permitted) throw permissionError();
     return sendWrite(session, action, { repo, collection, rkey, ...fields }, permissionError);
@@ -653,6 +669,8 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
     createTheory: (session, record, key) => writeProject(session, 'createRecord', THEORY, key, { record }),
     deleteProject: (session, key, cid) => writeProject(session, 'deleteRecord', PROJECT, key, { swapRecord: cid }),
     deleteTheory: (session, key, cid) => writeProject(session, 'deleteRecord', THEORY, key, { swapRecord: cid }),
+    createGuildTheory: (session, record, key) => writeProject(session, 'createRecord', THEORY, key, { record }, { guild: true }),
+    deleteGuildTheory: (session, key, cid) => writeProject(session, 'deleteRecord', THEORY, key, { swapRecord: cid }, { guild: true }),
     listFunding: (did) => listProjectRecords(did, FUNDING),
     readFunding: (did, key) => readProjectRecord(did, FUNDING, key),
     createFunding: (session, record, key) => writeProject(session, 'createRecord', FUNDING, key, { record }),

@@ -60,10 +60,10 @@ Every tool needs sign-in. The second column says what more it needs.
 | `profile_confirm_removal` | Sign-in, plus a text publishing grant | Removes the reviewed profile after the person explicitly approves its `approvalId` in chat. |
 | `profile_revoke_publishing` | Sign-in | Revokes publishing permission for this connection while leaving it signed in. |
 | `profile_sign_out` | Sign-in | Signs the account out of ItFtI and reports separately whether Bluesky acknowledged revocation. |
-| `project_list` | Sign-in | Lists projects held in your account and their theory versions, with current CIDs. Unclaimed projects include inferred theories. |
-| `project_publish` | Sign-in | Validates a local project draft and returns its account, fields or diff and theory text. Returns an `approvalId` for eligible text changes or a browser `pendingId` and `confirmUrl`. Does not write. |
+| `project_list` | Sign-in | Lists projects held in your account and their theory versions, with current CIDs. Unclaimed projects include inferred theories. A guild's theories belong to no project, so they are left out here: `guild_get` lists them. |
+| `project_publish` | Sign-in | Validates a local project draft and returns its account, fields or diff and theory text. A draft with `guildUri` (only `format`, `guildUri` and a stated `theoryOfChange`) prepares the signed-in account's guild's own theory of change or flywheel, pointing at the current `org.itfti.group` record; it is always approved in the browser. Returns an `approvalId` for eligible text changes or a browser `pendingId` and `confirmUrl`. Does not write. |
 | `project_unpublish` | Sign-in | Prepares removal by project `key` and `expectedCid`. Required `includeTheories` chooses whether to remove the listed theories too. Does not write. |
-| `theory_unpublish` | Sign-in | Prepares removal of a listed theory by `key` and `expectedCid`. Does not write. |
+| `theory_unpublish` | Sign-in | Prepares removal of a listed theory by `key` and `expectedCid`, a project's or the guild's. Does not write. |
 | `project_confirm` | Sign-in, plus a text publishing grant | Applies a reviewed text-only project, funding, contribution, guild or support publication, edit or removal after the person explicitly approves its `approvalId` in chat. |
 | `funding_list` | Sign-in | Lists funding entries in your account, optionally for one project, with keys and current CIDs. |
 | `funding_publish` | Sign-in | Prepares a funding entry for a project in your account, or an edit of one by `key` and `expectedCid`. Returns the account, the entry as the project page will show it, and an `approvalId` for a connection with text publishing or a browser `confirmUrl`. An unclaimed project needs an evidence link. Does not write. |
@@ -72,7 +72,7 @@ Every tool needs sign-in. The second column says what more it needs.
 | `contribution_publish` | Sign-in | Prepares your part in a project page held by any account, or a change to it by `key` and `expectedCid`. One part per project page. Returns the part as your profile and the project page will show it: "Confirmed" only when the project names you. Returns an `approvalId` for a connection with text publishing or a browser `confirmUrl`. Does not write. |
 | `contribution_unpublish` | Sign-in | Prepares removal of your part by `key` and `expectedCid`. Does not write. |
 | `notifications_list` | Sign-in | Lists what involves the signed-in account, as the app's Notifications page shows it, in its groups: Waiting for you, Waiting for someone else, People who say they worked on your projects, Projects that list your reconstruction, Projects that name you. Each event has its sentence, links, date and, for a step, the app page that does it. Rows dismissed in the app and seen marks stay on that device, so they aren't reflected. Reads the public index, which can take a few minutes to show a change. Does not write. |
-| `guild_get` | Sign-in | Reads a guild: the `org.itfti.group` record and its `org.itfti.supports` records, validated, ongoing first, each with its row in words as the guild page shows it. Reads the signed-in account's guild, or any account's by handle or DID (`actor`). Returns keys and current CIDs. |
+| `guild_get` | Sign-in | Reads a guild: the `org.itfti.group` record and its `org.itfti.supports` records, validated, ongoing first, each with its row in words as the guild page shows it. Reads the signed-in account's guild, or any account's by handle or DID (`actor`). Also returns the guild's current theory of change and flywheel and their earlier versions, as the guild page shows them. Returns keys and current CIDs. |
 | `guild_publish` | Sign-in | Prepares the signed-in account's guild page: creates or edits `org.itfti.group/self` with the given `guild` fields (name, summary, areas, links, supportProfile, reports). An edit keeps the fields left out, and `""` or `[]` clears an optional one. Returns an `approvalId` for a connection with text publishing or a browser `confirmUrl`. Does not write. |
 | `guild_unpublish` | Sign-in | Prepares removal of the guild record by `expectedCid`. Its supports stay until they are removed. Does not write. |
 | `support_publish` | Sign-in | Prepares a statement that the guild supports a project page, given by its `at://` URI or app link (handle or DID form), with what it covers and `since` and `until` months; or an edit of a support by `key` and `expectedCid`. The project is stored by DID, with its page's name. Supports are one-sided: the project hasn't confirmed them. Does not write. |
@@ -190,6 +190,16 @@ CID read when the change was prepared and are read back before success is
 reported. The confirmation page draws the guild and each support row as the
 guild page does ("Since March 2026", "Covers: ...", an Ended badge), and says
 that supports are one-sided: the projects haven't confirmed them.
+
+A guild's own theory of change and flywheel
+([itfti-website#178](https://github.com/zhiganov/itfti-website/issues/178))
+come through `project_publish` as a draft with `guildUri` (the signed-in
+account's `at://<did>/org.itfti.group/self`) and only a stated
+`theoryOfChange`. The theory's `project` is the strong reference of the guild
+record read when it was prepared; if the guild record changes before approval,
+nothing is written. It has a diagram, so the person always approves it at the
+`confirmUrl`, which needs the guild's approval and `repo:org.itfti.theoryOfChange`.
+`theory_unpublish` removes a version, and `guild_get` lists them for any account.
 
 ### Confirmation diagram assets
 

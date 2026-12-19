@@ -1,5 +1,6 @@
 import express, { Router } from 'express';
-import { hasContributionScope, hasFundingScope, hasGuildScope, hasProjectScope, ProjectWriteError } from '../rules/api.js';
+import { hasContributionScope, hasFundingScope, hasGuildScope, hasGuildTheoryScope, hasProjectScope, ProjectWriteError } from '../rules/api.js';
+import { GUILD_THEORY_ACTIONS } from '../projects.js';
 import { FUNDING_ACTIONS } from '../funding.js';
 import { HANDOVER_ACTIONS } from '../handover.js';
 import { PROJECT_FIELD_ACTIONS } from '../project-fields.js';
@@ -14,7 +15,9 @@ import { InvalidGuildRecord } from '../rules/guilds.js';
 
 const UNCONFIRMED = 'The account server did not confirm the change. Reload the record before trying again.';
 
-const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS, ...HANDOVER_ACTIONS, ...PROJECT_FIELD_ACTIONS, ...CONTRIBUTION_ACTIONS, ...GUILD_ACTIONS]);
+const actions = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', ...FUNDING_ACTIONS, ...HANDOVER_ACTIONS, ...PROJECT_FIELD_ACTIONS, ...CONTRIBUTION_ACTIONS, ...GUILD_ACTIONS, ...GUILD_THEORY_ACTIONS]);
+// A guild's record, its supports and its theories of change (itfti-website#178).
+const forGuild = (action) => GUILD_ACTIONS.has(action) || GUILD_THEORY_ACTIONS.has(action);
 const needsFunding = (action) => FUNDING_ACTIONS.has(action.action) || action.candidate?.fundingEntries?.length > 0
   || action.candidate?.leftBehind?.funding?.length > 0;
 const page = (res, status, html) => sendPage(res.status(status), html, { csp: PROJECT_CONFIRM_CSP });
@@ -35,11 +38,13 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
   const permitted = async (session, action) => !!session && session.sub === action.did && (CONTRIBUTION_ACTIONS.has(action.action)
     ? await hasContributionScope(session)
     : GUILD_ACTIONS.has(action.action) ? await hasGuildScope(session)
+    : GUILD_THEORY_ACTIONS.has(action.action) ? await hasGuildTheoryScope(session)
     : await hasProjectScope(session) && (!needsFunding(action) || await hasFundingScope(session)));
-  const askSignIn = (res, id, action) => signIn(res, id, needsFunding(action), CONTRIBUTION_ACTIONS.has(action.action), GUILD_ACTIONS.has(action.action));
+  const askSignIn = (res, id, action) => signIn(res, id, needsFunding(action), CONTRIBUTION_ACTIONS.has(action.action), forGuild(action.action));
   const handler = (action) => FUNDING_ACTIONS.has(action) ? funding : HANDOVER_ACTIONS.has(action) ? handover
     : PROJECT_FIELD_ACTIONS.has(action) ? projectFields
-    : CONTRIBUTION_ACTIONS.has(action) ? contributions : GUILD_ACTIONS.has(action) ? guilds : projects;
+    : CONTRIBUTION_ACTIONS.has(action) ? contributions : GUILD_ACTIONS.has(action) ? guilds
+    : GUILD_THEORY_ACTIONS.has(action) ? projects.guildTheory : projects;
 
   router.get('/confirm/:id', async (req, res, next) => {
     const action = pending.peek(req.params.id);
@@ -104,7 +109,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
       if (store && await store.saveNow() !== true) throw new Error('Confirmation could not be saved.');
       const canWrite = () => pending.isClaimed(id);
       if (!canWrite()) throw new Error('This confirmation ended.');
-      const removing = ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish'].includes(action.action) || GUILD_REMOVALS.has(action.action);
+      const removing = ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish', 'guild_theory_unpublish'].includes(action.action) || GUILD_REMOVALS.has(action.action);
       const result = removing
         ? await handler(action.action).remove(session, action.action, action.candidate, action.expectedCid, { canWrite })
         : await handler(action.action).publish(session, action.action, action.candidate, action.expectedCid, { canWrite });
@@ -128,7 +133,7 @@ export function createProjectConfirmRoutes({ auth, projects, funding, handover, 
         { publicUrl: action.action === 'project_unpublish' ? undefined : result.publicUrl, retryUrl, startUrl: result.startUrl, told: appName(action) });
     } catch (error) {
       const stale = error.code === 'InvalidSwap';
-      if (GUILD_ACTIONS.has(action.action) && !stale) {
+      if (forGuild(action.action) && !stale) {
         const text = 'The change could not be confirmed. Check your guild before preparing another change.';
         const reason = error instanceof ProjectWriteError || error instanceof InvalidGuildRecord ? error.message : UNCONFIRMED;
         await finish({ status: 'cancelled', message: text });

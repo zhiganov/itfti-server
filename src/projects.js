@@ -1,13 +1,20 @@
 import { createApi, newProjectKey, ProjectWriteError } from './rules/api.js';
 import { guardFetcher } from './atproto/safeFetch.js';
 import { parseProjectDraft } from './rules/project-draft.js';
-import { allowsNewTheory, allowsTheoryView, INFERRED_ON_CLAIMED, PROJECT, STATED_ON_UNCLAIMED, THEORY, recordRef, theoriesForPage, validRkey, validateProjectRecord } from './rules/projects.js';
+import { allowsNewTheory, allowsTheoryView, guildSubject, INFERRED_ON_CLAIMED, PROJECT, STATED_ON_UNCLAIMED, THEORY, recordRef, theoriesForPage, validRkey, validateProjectRecord } from './rules/projects.js';
+import { guildName, guildRecordUri } from './rules/guilds.js';
 import { recordsEqual } from './rules/profile.js';
 import { diffRecords } from './confirm/diff.js';
 import { tocToText } from './rules/toc-mermaid.mjs';
 import { guardedSession } from './auth/guarded-session.js';
 import { createFunding, fundingRecord } from './funding.js';
-import { projectUrl } from './pageUrls.js';
+import { guildUrl, projectUrl } from './pageUrls.js';
+
+// A guild's own theory of change (itfti-website#178): an org.itfti.theoryOfChange
+// record whose project is the guild's org.itfti.group record at key "self".
+// project_publish takes it as a draft with guildUri; theory_unpublish removes
+// one. Diagrams are always approved in the browser.
+export const GUILD_THEORY_ACTIONS = new Set(['guild_theory_publish', 'guild_theory_unpublish']);
 
 // Fields a draft can't change on an existing project: the editor names contributors,
 // and the handover fields are written by their own approved actions.
@@ -17,6 +24,10 @@ const changed = () => new ProjectWriteError('This record changed elsewhere. Ask 
 // Every theory version that belongs to a page, shown on it or not, so the
 // holder can always list, remove or leave them behind (itfti-website#145).
 const pageTheories = (theories, uri) => theoriesForPage(theories, uri);
+// Newest first, as a page lists its versions.
+const newestFirst = (a, b) => Date.parse(b.record.createdAt) - Date.parse(a.record.createdAt) || b.key.localeCompare(a.key);
+const theoryKind = (record) => record.focus === 'flywheel' ? 'flywheel' : 'impact';
+const NO_GUILD = 'Your account has no guild yet. Publish it with guild_publish first.';
 // Reads and writes use the app's pinned API, with the server's destination guard.
 // The API is injectable so tests never need a real account.
 export function createProjects({ api = createApi(guardFetcher()), now = () => new Date().toISOString(), newKey = newProjectKey } = {}) {
@@ -96,6 +107,7 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       source = { ...input, project };
     }
     const draft = parseProjectDraft(JSON.stringify(source));
+    if (Object.hasOwn(draft, 'guildUri')) return prepareGuildTheory(did, draft);
     // Readings change only with project_readings, which checks each one. A page
     // started from an offered one may list its own, as in the app.
     if (draft.project && Object.hasOwn(draft.project, 'readings') && !draft.project.movedFrom) {
@@ -158,12 +170,113 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     return { candidate, expectedCid: current?.cid ?? null };
   }
 
+  // The guild record in the signed-in account, with the name its page shows.
+  async function readGuild(did) {
+    const group = await api.readGroup(did);
+    if (!group.record) return null;
+    const name = guildName(group.record) || (await account(did)).handle;
+    return { uri: guildRecordUri(did), cid: group.cid, record: group.record, name };
+  }
+
+  // A draft with guildUri holds only the guild's own (stated) theory: the
+  // vendored parser refuses anything else. It must name this account's guild.
+  async function prepareGuildTheory(did, draft) {
+    const ref = guildSubject(draft.guildUri);
+    let owner = null;
+    try { owner = ref && await api.resolveDid(ref.actor); } catch { /* Refused below. */ }
+    if (owner !== did) throw new Error('The draft must point to the guild in your signed-in account.');
+    const guild = await readGuild(did);
+    if (!guild) throw new Error(NO_GUILD);
+    const theory = structuredClone(draft.theoryOfChange);
+    validateProjectRecord(THEORY, { ...theory, $type: THEORY, project: { uri: guild.uri, cid: guild.cid }, createdAt: now() });
+    return {
+      expectedCid: guild.cid,
+      candidate: {
+        kind: 'guild-theory', guildUri: guild.uri, guildName: guild.name,
+        theory, theoryKey: newKey(), theories: [], diff: [],
+      },
+    };
+  }
+
+  async function prepareGuildTheoryRemoval(did, key, current) {
+    if (current.record.project.uri !== guildRecordUri(did)) throw new Error('Only theories for your guild or for projects in your account can be removed here.');
+    const guild = await readGuild(did).catch(() => null);
+    return {
+      expectedCid: current.cid,
+      candidate: {
+        kind: 'guild-theory', guildUri: guildRecordUri(did), guildName: guild?.name ?? (await account(did)).handle,
+        theory: null, theoryKey: key, theories: [{ key, uri: uriFor(did, THEORY, key), cid: current.cid, record: current.record }], diff: [],
+      },
+    };
+  }
+
+  // The guild's theories as its guild page shows them (itfti-website#178): the
+  // current theory of change and flywheel, each with its earlier versions.
+  async function guildTheories(did, group) {
+    const uri = guildRecordUri(did);
+    const theories = (await api.listTheories(did))
+      .filter(({ record }) => record.project.uri === uri && allowsTheoryView(record.view, group))
+      .sort(newestFirst)
+      .map(({ key, cid, record }) => ({ key, uri: uriFor(did, THEORY, key), cid, title: record.title, focus: theoryKind(record), createdAt: record.createdAt, record }));
+    const [theoryOfChange = null, ...earlier] = theories.filter(({ focus }) => focus === 'impact');
+    const [flywheel = null, ...earlierFlywheels] = theories.filter(({ focus }) => focus === 'flywheel');
+    const brief = ({ record, ...rest }) => rest;
+    return { theoryOfChange, earlierVersions: earlier.map(brief), flywheel, earlierFlywheels: earlierFlywheels.map(brief) };
+  }
+
+  const guildTheory = {
+    async assertCurrent(did, action, candidate, expectedCid) {
+      if (action === 'guild_theory_unpublish') {
+        const found = await read(did, THEORY, candidate.theoryKey);
+        if (found?.cid !== expectedCid) throw changed();
+        return;
+      }
+      // The theory names one version of the guild record: it must still be current.
+      const group = await api.readGroup(did);
+      if (!group.record || group.cid !== expectedCid) throw changed();
+    },
+
+    async publish(session, action, candidate, expectedCid, { canWrite = () => true } = {}) {
+      const did = session.sub;
+      if (action !== 'guild_theory_publish' || candidate.guildUri !== guildRecordUri(did)) throw new Error('This guild belongs to a different account.');
+      const writer = guardedSession(session, canWrite);
+      await guildTheory.assertCurrent(did, action, candidate, expectedCid);
+      const theory = {
+        ...candidate.theory, $type: THEORY,
+        project: { uri: candidate.guildUri, cid: expectedCid },
+        createdAt: candidate.theory.createdAt ?? now(),
+      };
+      // Resolve an uncertain earlier create before sending it again.
+      const existing = await read(did, THEORY, candidate.theoryKey);
+      if (existing) {
+        if (existing.record.project.uri !== candidate.guildUri || existing.record.title !== theory.title) throw changed();
+      } else {
+        if (!canWrite()) throw new Error('This confirmation ended before the write.');
+        const written = await api.createGuildTheory(writer, theory, candidate.theoryKey);
+        await verify(did, THEORY, candidate.theoryKey, theory, written);
+      }
+      return { status: 'approved', uris: [uriFor(did, THEORY, candidate.theoryKey)], publicUrl: guildUrl(did) };
+    },
+
+    async remove(session, action, candidate, expectedCid, { canWrite = () => true } = {}) {
+      const did = session.sub;
+      if (action !== 'guild_theory_unpublish' || candidate.guildUri !== guildRecordUri(did)) throw new Error('This guild belongs to a different account.');
+      const writer = guardedSession(session, canWrite);
+      await guildTheory.assertCurrent(did, action, candidate, expectedCid);
+      if (!canWrite()) throw new Error('This confirmation ended before the write.');
+      await api.deleteGuildTheory(writer, candidate.theoryKey, expectedCid);
+      if (await read(did, THEORY, candidate.theoryKey)) throw new Error('The theory is still present.');
+      return { status: 'approved', uris: [uriFor(did, THEORY, candidate.theoryKey)], publicUrl: guildUrl(did) };
+    },
+  };
+
   async function prepareRemoval(did, key, expectedCid, includeTheories = false, theory = false) {
     if (typeof expectedCid !== 'string' || !expectedCid || expectedCid.length > 200) throw new Error('Use the current expectedCid from your account.');
     if (typeof includeTheories !== 'boolean') throw new Error('includeTheories must be a boolean.');
     const collection = theory ? THEORY : PROJECT;
     const current = await read(did, collection, key);
     if (!current || current.cid !== expectedCid) throw changed();
+    if (theory && guildSubject(current.record.project.uri)) return prepareGuildTheoryRemoval(did, key, current);
     const projectUri = theory ? current.record.project.uri : uriFor(did, PROJECT, key);
     const projectRef = recordRef(projectUri, PROJECT);
     let theoryProject = null;
@@ -315,5 +428,5 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     return { uri, cid: found.cid, record: found.record, theories };
   }
 
-  return { account, list, readPublic, preparePublish, prepareRemoval, assertCurrent, publish, remove, theoryText: tocToText };
+  return { account, list, readPublic, preparePublish, prepareRemoval, assertCurrent, publish, remove, guildTheory, guildTheories, theoryText: tocToText };
 }

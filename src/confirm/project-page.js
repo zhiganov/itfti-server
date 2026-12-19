@@ -33,6 +33,9 @@ const actions = {
   project_readings: ['Choose reconstructions on your project page', 'Save'],
   contribution_publish: ['Your part', 'Publish your part'],
   contribution_unpublish: ['Your part', 'Remove your part'],
+  // A guild's own theory of change (itfti-website#178), in the project theory's words.
+  guild_theory_publish: ['Publish your theory of change', 'Publish theory of change'],
+  guild_theory_unpublish: ['Remove your theory of change', 'Remove theory of change'],
 };
 
 const who = (account) => account ? accountLabel(account) : 'another account';
@@ -274,6 +277,16 @@ function removalPreview(action, candidate, holder) {
   return `${project}\n${theoryRecords}\n<p>Readings in other people’s accounts will stay untouched.</p>`;
 }
 
+// A guild's theory of change, headed as the guild page heads it. A guild's
+// theory is always its own, so it never names a reconstructing account.
+function guildTheoryPreview(action, candidate) {
+  const forGuild = `<p>For the guild <strong>${escapeHtml(candidate.guildName)}</strong>.</p>`;
+  if (action === 'guild_theory_unpublish') {
+    return `${forGuild}\n<h2>Theories of change to remove</h2><ul>${candidate.theories.map(theoryRemoval).join('\n')}</ul>`;
+  }
+  return `${forGuild}\n<h2>This is how it will read on the guild page</h2>\n${theoryPreview(candidate.theory, null)}`;
+}
+
 function exactRecord({ action, currentCid, candidate, expiresAt }) {
   return `<details class="exact-record"><summary>Exact record</summary>
 ${details([
@@ -292,12 +305,13 @@ ${record({ action, currentCid, expiresAt, candidate })}
 function undoLine(action, candidate) {
   if (action === 'project_offer') return candidate.offeredTo ? OFFER_UNDO : '';
   if (action === 'project_move' || action === 'project_contributors' || action === 'project_readings') return '';
-  return ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish'].includes(action) || GUILD_REMOVALS.has(action) ? REMOVE_UNDO : PUBLISH_UNDO;
+  return ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish', 'guild_theory_unpublish'].includes(action) || GUILD_REMOVALS.has(action) ? REMOVE_UNDO : PUBLISH_UNDO;
 }
 
 export function projectConfirmPage({ id, action, handle, displayName, pds, currentCid, candidate, expiresAt, clientName = '', now = Date.now() }) {
   const guild = GUILD_ACTIONS.has(action);
-  const project = guild ? null : candidate.project ?? candidate.current;
+  const guildTheory = candidate.kind === 'guild-theory';
+  const project = guild || guildTheory ? null : candidate.project ?? candidate.current;
   const holder = project?.unclaimed === true ? { name: accountName({ handle, displayName }) } : null;
   let [title, approve] = guild ? guildTitle(action, candidate) : actions[action];
   if (action === 'funding_publish' && candidate.current) [title, approve] = ['Publish changes to a funding entry', 'Publish changes'];
@@ -317,6 +331,7 @@ export function projectConfirmPage({ id, action, handle, displayName, pds, curre
 <p class="expiry">${escapeHtml(expiryText(expiresAt, now))}</p>
 ${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
   const preview = guild ? guildPreview(action, candidate, { handle, now })
+    : guildTheory ? guildTheoryPreview(action, candidate)
     : action === 'project_offer' || action === 'project_move' ? handoverPreview(action, candidate)
     : action === 'project_contributors' || action === 'project_readings' ? fieldsPreview(action, candidate)
     : action === 'funding_publish' || action === 'funding_unpublish' ? fundingPreview(action, candidate, holder)

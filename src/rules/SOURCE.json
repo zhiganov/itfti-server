@@ -1,6 +1,6 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "5d656d81297a50a1917ac9cf468e3d1b3c35b7a9",
+  "commit": "153dc82de5b47f4334644c157030f22cb31ccdd2",
   "files": [
     {
       "upstream": "app/src/profile.js",
@@ -10,7 +10,7 @@
     {
       "upstream": "app/src/config.js",
       "local": "src/rules/config.js",
-      "sha256": "a4c5565425389a7d00804a85d14570ac5336f0bbf4fd9c47513c4baba755dcc0"
+      "sha256": "52c282833cd7734da12949c2db5745b15911c0d0f21f37fefb4b95773d6169e5"
     },
     {
       "upstream": "app/src/draft.js",
@@ -25,7 +25,7 @@
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "849a837bbd088c351d4813c4a5c41eb8d0a9aecb37b4207bda6acab2c8f0de47"
+      "sha256": "73315bb4bd2b940375c34aa8138e466ca001ca62b36ae8d72680c8a71768f8dc"
     },
     {
       "upstream": "app/src/transport.js",
@@ -45,7 +45,7 @@
     {
       "upstream": "app/src/account-search.js",
       "local": "src/rules/account-search.js",
-      "sha256": "803b2e56c5d64dc4c5372c06959670c899d17c66c115085e5d477cfc6c7aba2c"
+      "sha256": "de7b07030d19316be0b6c43cc2d0377fa6689c8f772f188febdf932fec12f013"
     },
     {
       "upstream": "app/src/addresses.js",
@@ -60,12 +60,12 @@
     {
       "upstream": "app/src/projects.js",
       "local": "src/rules/projects.js",
-      "sha256": "8bdcecd6765098f33db1332ad041ca7495e8ee091d267863815d8dd9a5abb3fa"
+      "sha256": "a1639c7bddc132d8683f511b22dcf519a1210776afe0956e28f42005f0d5cfc2"
     },
     {
       "upstream": "app/src/guilds.js",
       "local": "src/rules/guilds.js",
-      "sha256": "69e029a0520fbbbf56b60510a8f772e744a692c936ecbbf049152ab9eba9e03f"
+      "sha256": "8b82fddcd75b84443a1a1398de1dbacc7fc02f0b31d7983338c906e941ea3503"
     },
     {
       "upstream": "app/src/project-ref.js",
@@ -85,7 +85,7 @@
     {
       "upstream": "app/src/project-draft.js",
       "local": "src/rules/project-draft.js",
-      "sha256": "d952605b4aaab66e667f683df27b04183db344deeb51130ef46a48e2b1f1ee33"
+      "sha256": "0f8faebce0823ffa9b02aa058b2f42fc4843bcf661713252e23c2b27dca2290e"
     },
     {
       "upstream": "app/src/toc-mermaid.mjs",
@@ -100,7 +100,7 @@
     {
       "upstream": "app/lexicons/org.itfti.theoryOfChange.json",
       "local": "src/lexicons/org.itfti.theoryOfChange.json",
-      "sha256": "a4baeb5880eb15fb26961d2093ca4abfdcf438042152d1528e8e36dd96e8f03b"
+      "sha256": "58511eefce17e6859eefc67d5ae99248be33a6273520ae2f0393b34e971019f3"
     },
     {
       "upstream": "app/lexicons/org.itfti.defs.json",

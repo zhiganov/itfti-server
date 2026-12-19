@@ -11,6 +11,8 @@ export const APPVIEW = 'https://public.api.bsky.app';
 export const CONTACT_EMAIL = 'hello@citizeninfra.org';
 export const CONTACT_MAIL = `mailto:${CONTACT_EMAIL}`;
 export const ITF_INSTALL_URL = 'https://itfti.org/itf';
+// The hosted ItF MCP, added in Claude or ChatGPT as a custom connector (#172).
+export const MCP_URL = 'https://mcp.itfti.org/mcp';
 
 export function clientMetadata(origin) {
   const url = new URL(origin);

@@ -6,17 +6,19 @@ import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type:
 import funding from '../lexicons/org.itfti.funding.json' with { type: 'json' };
 import { DRAFT_MAX_BYTES } from './draft.js';
 import { normaliseArea } from './profile.js';
-import { FUNDING, validateProjectRecord } from './projects.js';
+import { FUNDING, INFERRED_ON_GUILD, validateProjectRecord } from './projects.js';
 import { tocToMermaid } from './toc-mermaid.mjs';
 
 const format = 'itf.project-draft/0.1-local';
-const wrapperFields = new Set(['format', 'project', 'theoryOfChange', 'funding', 'projectUri']);
+const wrapperFields = new Set(['format', 'project', 'theoryOfChange', 'funding', 'projectUri', 'guildUri']);
 const lexicons = new Lexicons([project, theory, definitions, strongRef]);
 export const MAX_DRAFT_FUNDING = 20;
 const fundingOmitted = ['project', 'createdAt', 'updatedAt'];
 const textEncoder = new TextEncoder();
 // A TID has 13 characters; the first has a smaller alphabet.
 const projectUriPattern = /^at:\/\/[^/]+\/org\.itfti\.project\/[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$/;
+// A guild has one org.itfti.group record, at key "self" (#178).
+const guildUriPattern = /^at:\/\/[^/]+\/org\.itfti\.group\/self$/;
 const theoryUriPattern = /^at:\/\/[^/]+\/org\.itfti\.theoryOfChange\/[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$/;
 
 // Supply the record-managed fields only to the validator.
@@ -40,6 +42,24 @@ function checkProjectUri(uri, problems) {
   }
   const checked = lexicons.validate(strongRef.id, { ...placeholderProject, uri });
   if (!checked.success) problems.push(`projectUri: ${checked.error.message}`);
+}
+
+// A draft for a guild holds only the guild's own theory of change (#178).
+function checkGuildUri(draft, problems) {
+  const uri = draft.guildUri;
+  if (typeof uri !== 'string' || !guildUriPattern.test(uri)) {
+    problems.push('guildUri must be an at:// URI for one org.itfti.group record with the key self.');
+  } else {
+    const checked = lexicons.validate(strongRef.id, { ...placeholderProject, uri });
+    if (!checked.success) problems.push(`guildUri: ${checked.error.message}`);
+  }
+  for (const name of ['project', 'funding', 'projectUri']) {
+    if (Object.hasOwn(draft, name)) problems.push(`guildUri is for a guild's theory of change, so leave out ${name}.`);
+  }
+  if (!Object.hasOwn(draft, 'theoryOfChange')) problems.push("guildUri is for a guild's theory of change, so include theoryOfChange.");
+  else if (isObject(draft.theoryOfChange) && Object.hasOwn(draft.theoryOfChange, 'view') && draft.theoryOfChange.view !== 'stated') {
+    problems.push(`theoryOfChange: ${INFERRED_ON_GUILD}`);
+  }
 }
 
 // Each funding entry becomes its own record once the project exists.
@@ -88,7 +108,8 @@ function checkHandover(draft, problems) {
   }
 }
 
-// The caller resolves projectUri ownership and checks it against the editor route.
+// The caller resolves projectUri or guildUri ownership and checks it against
+// the editor route.
 export function parseProjectDraft(text) {
   if (typeof text !== 'string') throw new Error('Choose a JSON project draft.');
   if (text.length > DRAFT_MAX_BYTES || textEncoder.encode(text).length > DRAFT_MAX_BYTES) {
@@ -108,6 +129,7 @@ export function parseProjectDraft(text) {
   }
   if (Object.hasOwn(draft, 'funding')) checkFunding(draft.funding, problems);
   if (Object.hasOwn(draft, 'projectUri')) checkProjectUri(draft.projectUri, problems);
+  if (Object.hasOwn(draft, 'guildUri')) checkGuildUri(draft, problems);
   if (isObject(draft.project)) checkHandover(draft, problems);
 
   for (const [name, { schema, omitted }] of Object.entries(parts)) {

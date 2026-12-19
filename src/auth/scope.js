@@ -21,5 +21,9 @@ export const TOOL_SCOPES = Object.freeze({
   contribution: [BASE_SCOPE, ...repo(CONTRIBUTION)],
   // A guild's record and its supports are one approval (hasGuildScope).
   guild: [BASE_SCOPE, ...repo(GROUP, SUPPORTS)],
+  // project_publish also takes a guild's theory of change, under the guild's
+  // approval (hasGuildTheoryScope); theory_unpublish removes one.
+  projectFundingAndGuild: [BASE_SCOPE, ...repo(PROJECT, THEORY, FUNDING, GROUP, SUPPORTS)],
+  projectAndGuild: [BASE_SCOPE, ...repo(PROJECT, THEORY, GROUP, SUPPORTS)],
   confirm: [BASE_SCOPE, ...repo(PROJECT, THEORY, FUNDING, CONTRIBUTION, GROUP, SUPPORTS)],
 });

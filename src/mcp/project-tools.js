@@ -1,7 +1,8 @@
 import { ScopeRequiredError, ToolError, textApprovalId } from './tools.js';
 import { TOOL_SCOPES } from '../auth/scope.js';
 import { createPending } from '../confirm/pending.js';
-import { hasContributionScope, hasFundingScope, hasGuildScope, hasProjectScope } from '../rules/api.js';
+import { hasContributionScope, hasFundingScope, hasGuildScope, hasGuildTheoryScope, hasProjectScope } from '../rules/api.js';
+import { GUILD_THEORY_ACTIONS } from '../projects.js';
 import { FUNDING_ACTIONS, fundingText } from '../funding.js';
 import { HANDOVER_ACTIONS } from '../handover.js';
 import { CONTRIBUTORS_NOTICE, MAX_CONTRIBUTORS, MAX_READINGS, PROJECT_FIELD_ACTIONS, readingsNotice } from '../project-fields.js';
@@ -19,9 +20,9 @@ const key = { type: 'string', minLength: 1, maxLength: 512, description: 'The re
 const approvalRule = 'This tool never writes. Show the account and exact preview. If it returns approvalId, get explicit approval in chat before calling project_confirm. If it returns confirmUrl, the person must approve in their browser.';
 // What each tool writes, or prepares to write. Lists and waiting only read.
 const TOOL_WRITES = {
-  project_publish: TOOL_SCOPES.projectAndFunding,
+  project_publish: TOOL_SCOPES.projectFundingAndGuild,
   project_unpublish: TOOL_SCOPES.project,
-  theory_unpublish: TOOL_SCOPES.project,
+  theory_unpublish: TOOL_SCOPES.projectAndGuild,
   funding_publish: TOOL_SCOPES.projectAndFunding,
   funding_unpublish: TOOL_SCOPES.projectAndFunding,
   contribution_publish: TOOL_SCOPES.contribution,
@@ -288,6 +289,40 @@ export function buildProjectTools({ auth, projects, funding, handover, projectFi
     const { id, expiresAt } = pending.create({ did: ctx.did, action, ...prepared, binding: { clientId: ctx.clientId } });
     return { ...preview, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt };
   };
+  // A guild's own theory of change (itfti-website#178). Publishing it has a
+  // diagram, so it is always approved in the browser; a removal can be
+  // approved in chat with the publishing grant, as a project theory's can.
+  const prepareGuildTheory = async (ctx, action, prepared) => {
+    if (!ctx.clientId) throw new Error('Sign in through this connection again.');
+    const account = await projects.account(ctx.did);
+    const { candidate } = prepared;
+    const preview = {
+      account, url: guildUrl(ctx.did, account.handle),
+      guild: { uri: candidate.guildUri, name: candidate.guildName, ...(action === 'guild_theory_publish' && { cid: prepared.expectedCid }) },
+      theoryText: candidate.theory ? projects.theoryText(candidate.theory) : null,
+      theory: candidate.theory,
+      ...(candidate.theory && { theoryKind: candidate.theory.focus === 'flywheel' ? 'flywheel' : 'impact' }),
+      uncertainty: candidate.theory?.uncertainty ?? null,
+      deletions: candidate.theories.map(({ uri, cid, record }) => ({ uri, cid, title: record.title })),
+      notice: 'Support labels are judgements with reasons, not measurements.',
+    };
+    if (action === 'guild_theory_unpublish' && canPublishText(ctx)) {
+      const { id, expiresAt } = reviewed.create({
+        did: ctx.did, action: 'reviewed-project', candidate: structuredClone({ action, ...prepared }),
+        binding: { clientId: ctx.clientId, grant: ctx.profileUpdateGrant },
+      });
+      return { ...preview, approvalId: id, expiresAt };
+    }
+    const { id, expiresAt } = pending.create({ did: ctx.did, action, ...prepared, binding: { clientId: ctx.clientId } });
+    return {
+      ...preview, deletions: preview.deletions.map(({ uri, cid }) => ({ uri, cid })),
+      pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt,
+    };
+  };
+  // project_publish and theory_unpublish take a guild's theory too.
+  const preparePage = (ctx, action, prepared) => prepared.candidate.kind === 'guild-theory'
+    ? prepareGuildTheory(ctx, action === 'project_publish' ? 'guild_theory_publish' : 'guild_theory_unpublish', prepared)
+    : prepare(ctx, action, prepared);
   const part = {
     type: 'object',
     description: `Your part, as in the org.itfti.contribution record: role (what you did, one line up to 120 characters, such as "one editing pass on the meeting guide"), kind (${KINDS.join(', ')}), status (${Object.entries(STATUSES).map(([value, label]) => `${value}: ${label}`).join('; ')}), and optional summary (more detail, up to 500 characters), periodStart and periodEnd (months such as 2025-03). Describe the work, not its impact. A change replaces these fields and keeps the rest of the record.`,
@@ -316,12 +351,16 @@ export function buildProjectTools({ auth, projects, funding, handover, projectFi
   const supportKey = { ...key, description: 'The support’s record key, from guild_get.' };
   const supportCid = { ...expectedCid, description: 'The support’s current CID, from guild_get.' };
   const guildTools = guilds ? [
-    tool('guild_get', 'Read a guild: its org.itfti.group record and the projects it says it supports (its org.itfti.supports records), as its guild page shows them. Reads the signed-in account’s guild, or any account’s by handle or DID. Returns keys and current CIDs. Supports are one-sided: the guild says it supports a project; the project hasn’t confirmed it.', {
+    tool('guild_get', 'Read a guild: its org.itfti.group record and the projects it says it supports (its org.itfti.supports records), as its guild page shows them. Reads the signed-in account’s guild, or any account’s by handle or DID. Returns keys and current CIDs. Supports are one-sided: the guild says it supports a project; the project hasn’t confirmed it. Also returns the guild’s own theories as its page shows them: theoryOfChange and flywheel (the newest of each, with key, uri, cid, title, focus, createdAt and the record), and earlierVersions and earlierFlywheels (the same without the record), newest first. Publish one with project_publish (a draft with guildUri) and remove a version with theory_unpublish.', {
       actor: { type: 'string', minLength: 1, maxLength: 253, description: 'Optional handle (with or without @) or DID. Leave out for your own guild.' },
     }, [], safe(async ({ actor }, ctx) => {
       const did = actor === undefined ? ctx.did : await guilds.resolve(actor);
       const [account, found] = await Promise.all([projects.account(did), guilds.read(did)]);
-      return { account, url: guildUrl(did, account.handle), ...found };
+      // Theories count only while the guild record exists, as on its page.
+      const theories = found.guild ? await projects.guildTheories(did, found.guild.record) : {
+        theoryOfChange: null, earlierVersions: [], flywheel: null, earlierFlywheels: [],
+      };
+      return { account, url: guildUrl(did, account.handle), ...found, ...theories };
     })),
     tool('guild_publish', `Prepare your guild page: create or edit the org.itfti.group record in your account. ${approvalRule}`, {
       guild: guildFields,
@@ -340,19 +379,19 @@ export function buildProjectTools({ auth, projects, funding, handover, projectFi
     }, ['key', 'expectedCid'], safe(async ({ key: entryKey, expectedCid: cid }, ctx) => prepareGuild(ctx, 'support_unpublish', await guilds.prepareSupportRemoval(ctx.did, entryKey, cid)))),
   ] : [];
   return [
-    tool('project_list', 'List projects held in your account and every theory version that belongs to each, with shown: false for one its page doesn’t show (a reconstruction on a page the account runs). Returns keys and current CIDs.', {}, [],
+    tool('project_list', 'List projects held in your account and every theory version that belongs to each, with shown: false for one its page doesn’t show (a reconstruction on a page the account runs). Returns keys and current CIDs. Your guild’s theories are listed by guild_get, not here.', {}, [],
       safe((args, ctx) => projects.list(ctx.did))),
     tool('project_publish', `Prepare a project draft. Drafts with a theory diagram use browser approval. ${approvalRule}`, {
-      draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a theoryOfChange, or both. An inferred theory requires an unclaimed project held in this account. A theoryOfChange may set focus: "flywheel" for how the project keeps itself going and its effort compounds (steps whose links loop back); without it, it is a theory of change about impact. An optional projectUri must belong to this account; an edit changes only the project fields the draft names, the rest stay, and an empty value ("" or []) clears an optional field. To start a page from one offered to this account, set project.movedFrom to its at:// URI and leave out projectUri: its contributors and readings are copied unless the draft lists readings.' },
-    }, ['draft'], safe(async ({ draft }, ctx) => prepare(ctx, 'project_publish', await projects.preparePublish(ctx.did, draft)))),
+      draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a theoryOfChange, or both. An inferred theory requires an unclaimed project held in this account. A theoryOfChange may set focus: "flywheel" for how the project keeps itself going and its effort compounds (steps whose links loop back); without it, it is a theory of change about impact. An optional projectUri must belong to this account; an edit changes only the project fields the draft names, the rest stay, and an empty value ("" or []) clears an optional field. To start a page from one offered to this account, set project.movedFrom to its at:// URI and leave out projectUri: its contributors and readings are copied unless the draft lists readings. For your guild’s own theory of change or flywheel, use a draft with only format, guildUri and theoryOfChange: guildUri is your guild record, at://<your DID>/org.itfti.group/self (guild_get shows it), and the theory must be stated (a guild page shows no reconstructions). It always needs browser approval, and it fails if the guild record changes before then.' },
+    }, ['draft'], safe(async ({ draft }, ctx) => preparePage(ctx, 'project_publish', await projects.preparePublish(ctx.did, draft)))),
     tool('project_unpublish', `Prepare removal of a project held in your account and optionally its theory versions. ${approvalRule}`, {
       key, expectedCid, includeTheories: { type: 'boolean', description: 'Also remove the listed theory versions in this account, including inferred versions for an unclaimed project. Other people’s readings stay untouched.' },
     }, ['key', 'expectedCid', 'includeTheories'], safe(async ({ key, expectedCid, includeTheories }, ctx) =>
       prepare(ctx, 'project_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, includeTheories)))),
-    tool('theory_unpublish', `Prepare removal of a theory version for a project in your account, shown on its page or not. Other people’s readings stay untouched. ${approvalRule}`, {
+    tool('theory_unpublish', `Prepare removal of a theory version for a project in your account, shown on its page or not, or of a version of your guild’s theory of change or flywheel (keys from guild_get). Other people’s readings stay untouched. ${approvalRule}`, {
       key, expectedCid,
     }, ['key', 'expectedCid'], safe(async ({ key, expectedCid }, ctx) =>
-      prepare(ctx, 'theory_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, false, true)))),
+      preparePage(ctx, 'theory_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, false, true)))),
     tool('funding_list', 'List funding entries held in your account, optionally for one project. Returns keys, current CIDs and records.', {
       projectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'Optional at:// URI of a project in your account.' },
     }, [], safe(({ projectUri }, ctx) => funding.list(ctx.did, projectUri))),
@@ -421,6 +460,12 @@ export function buildProjectTools({ auth, projects, funding, handover, projectFi
         return GUILD_REMOVALS.has(action)
           ? guilds.remove(session, action, candidate, expectedCid, { canWrite })
           : guilds.publish(session, action, candidate, expectedCid, { canWrite });
+      }
+      if (GUILD_THEORY_ACTIONS.has(action)) {
+        if (session?.sub !== ctx.did || !await hasGuildTheoryScope(session)) throw new ScopeRequiredError('Your guild needs a new approval. Sign in again, then prepare and review the change.');
+        // A new theory has a diagram, so it is only ever approved in the browser.
+        if (!canWrite() || action !== 'guild_theory_unpublish') throw new Error('This text approval is no longer available.');
+        return projects.guildTheory.remove(session, action, candidate, expectedCid, { canWrite });
       }
       if (CONTRIBUTION_ACTIONS.has(action)) {
         if (session?.sub !== ctx.did || !await hasContributionScope(session)) {
