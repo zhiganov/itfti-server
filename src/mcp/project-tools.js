@@ -91,6 +91,8 @@ export function buildProjectTools({ auth, projects, funding, handover, projectFi
       diff: prepared.candidate.diff,
       theoryText: prepared.candidate.theory ? projects.theoryText(prepared.candidate.theory) : null,
       theory: prepared.candidate.theory,
+      // Which question the theory answers: impact (the default) or flywheel.
+      ...(prepared.candidate.theory && { theoryKind: prepared.candidate.theory.focus === 'flywheel' ? 'flywheel' : 'impact' }),
       uncertainty: prepared.candidate.theory?.uncertainty ?? null,
       deletions: action === 'project_unpublish'
         ? [{ uri: prepared.candidate.projectUri, cid: prepared.expectedCid, title: prepared.candidate.project.name }, ...theories]
@@ -341,7 +343,7 @@ export function buildProjectTools({ auth, projects, funding, handover, projectFi
     tool('project_list', 'List projects held in your account and every theory version that belongs to each, with shown: false for one its page doesn’t show (a reconstruction on a page the account runs). Returns keys and current CIDs.', {}, [],
       safe((args, ctx) => projects.list(ctx.did))),
     tool('project_publish', `Prepare a project draft. Drafts with a theory diagram use browser approval. ${approvalRule}`, {
-      draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a theoryOfChange, or both. An inferred theory requires an unclaimed project held in this account. An optional projectUri must belong to this account; an edit changes only the project fields the draft names, the rest stay, and an empty value ("" or []) clears an optional field. To start a page from one offered to this account, set project.movedFrom to its at:// URI and leave out projectUri: its contributors and readings are copied unless the draft lists readings.' },
+      draft: { type: 'object', description: 'An itf.project-draft/0.1-local object with project fields, a theoryOfChange, or both. An inferred theory requires an unclaimed project held in this account. A theoryOfChange may set focus: "flywheel" for how the project keeps itself going and its effort compounds (steps whose links loop back); without it, it is a theory of change about impact. An optional projectUri must belong to this account; an edit changes only the project fields the draft names, the rest stay, and an empty value ("" or []) clears an optional field. To start a page from one offered to this account, set project.movedFrom to its at:// URI and leave out projectUri: its contributors and readings are copied unless the draft lists readings.' },
     }, ['draft'], safe(async ({ draft }, ctx) => prepare(ctx, 'project_publish', await projects.preparePublish(ctx.did, draft)))),
     tool('project_unpublish', `Prepare removal of a project held in your account and optionally its theory versions. ${approvalRule}`, {
       key, expectedCid, includeTheories: { type: 'boolean', description: 'Also remove the listed theory versions in this account, including inferred versions for an unclaimed project. Other people’s readings stay untouched.' },

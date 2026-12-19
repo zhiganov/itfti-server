@@ -610,3 +610,32 @@ test('form errors link back to the change and refuse a foreign page by name', as
     assert.equal(world.writes.length, 0);
   });
 });
+
+test('a flywheel draft says its kind, is headed as the app heads it, keeps its focus and is listed with it (#96)', async () => {
+  const world = projectWorld();
+  await withProjectServer(world, async (base) => {
+    const draft = { ...DRAFT, theoryOfChange: { ...DRAFT.theoryOfChange, focus: 'flywheel' } };
+    const preview = payload(await call(base, 'project_publish', { draft }));
+    assert.equal(preview.theoryKind, 'flywheel');
+    const html = await (await fetch(`${base}/confirm/${preview.pendingId}`, { headers: { 'x-browser-did': OWNER } })).text();
+    assert.match(html, /<h2>Flywheel: how each turn reinforces the next<\/h2>/);
+    assert.doesNotMatch(html, /<h2>Theory of change<\/h2>/);
+    assert.equal((await post(base, preview.pendingId)).status, 200);
+    assert.equal(world.writes.find((w) => w.body.collection === THEORY).body.record.focus, 'flywheel');
+    const [listed] = payload(await call(base, 'project_list')).projects;
+    assert.equal(listed.theories[0].focus, 'flywheel');
+  });
+});
+
+test('a theory without a focus is an impact theory in previews and lists (#96)', async () => {
+  const world = projectWorld();
+  await withProjectServer(world, async (base) => {
+    const preview = payload(await call(base, 'project_publish', { draft: DRAFT }));
+    assert.equal(preview.theoryKind, 'impact');
+    const html = await (await fetch(`${base}/confirm/${preview.pendingId}`, { headers: { 'x-browser-did': OWNER } })).text();
+    assert.match(html, /<h2>Theory of change<\/h2>/);
+    await post(base, preview.pendingId);
+    assert.equal(world.writes.find((w) => w.body.collection === THEORY).body.record.focus, undefined);
+    assert.equal(payload(await call(base, 'project_list')).projects[0].theories[0].focus, 'impact');
+  });
+});
