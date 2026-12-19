@@ -6,7 +6,7 @@ import { httpsUrl, normaliseArea, recordsEqual, validDid, recordUri, validateRec
 import { boundedFetch } from './transport.js';
 import { forgetHandle, normaliseHandle, rememberHandle, validHandle } from './addresses.js';
 import { GROUP, GROUP_KEY, guildRecordUri, InvalidGuildRecord, SUPPORTS, supportEnded, supportedPage, validateGroupRecord, validateSupportsRecord } from './guilds.js';
-import { suppressedDids } from './moderation.js';
+import { contributorHidden, suppressedDids } from './moderation.js';
 import { allowsNewTheory, CONTRIBUTION, INFERRED_ON_CLAIMED, STATED_ON_UNCLAIMED, FUNDING, InvalidProjectRecord, PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './projects.js';
 
 export class ProfileError extends Error {
@@ -235,6 +235,32 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
       guilds.push({ did, uri: entry.uri, handle: validHandle(handle) ? handle : '', name, record: entry.record });
     }
     return guilds;
+  }
+
+  // People who say they worked on a page this account holds (#202): their
+  // own contribution records, from the index, newest first. The index leaves
+  // out people a page already names; each entry is checked again here, and
+  // callers check the live page before showing one. As with supportsFor, the
+  // index's handle names a person but never goes into the handle cache.
+  async function contributionsFor(holderDid) {
+    if (!validDid(holderDid)) throw new Error('Use an account DID.');
+    const { response, data } = await read(`${PROFILE_INDEX}/api/contributions?${new URLSearchParams({ holder: holderDid })}`);
+    if (!response.ok || !Array.isArray(data?.contributions)) throw new Error('The contributions index is unavailable.');
+    const seen = new Set();
+    const found = [];
+    for (const entry of data.contributions) {
+      const did = entry?.did;
+      if (!validDid(did) || did === holderDid || suppressedDids.has(did)) continue;
+      if (recordRef(entry.uri, CONTRIBUTION)?.actor !== did || seen.has(entry.uri)) continue;
+      try { validateProjectRecord(CONTRIBUTION, entry.record); } catch { continue; }
+      const projectUri = entry.record.project?.uri;
+      if (recordRef(projectUri, PROJECT)?.actor !== holderDid || contributorHidden(projectUri, did)) continue;
+      seen.add(entry.uri);
+      const handle = typeof entry.handle === 'string' ? entry.handle.toLowerCase() : '';
+      const displayName = typeof entry.displayName === 'string' ? entry.displayName.trim().slice(0, 640) : '';
+      found.push({ did, uri: entry.uri, cid: validCid(entry.cid) ? entry.cid : '', projectUri, handle: validHandle(handle) ? handle : '', displayName, record: entry.record });
+    }
+    return found;
   }
 
   async function resolveDid(input) {
@@ -609,7 +635,7 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
   return {
     resolveDid, readRecord, readIdentity, searchAccounts, publish, unpublish,
     readDidDocument: didDocument, pdsOf: pdsFor,
-    listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder, supportsFor,
+    listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder, supportsFor, contributionsFor,
     // Any public record, such as one cited as evidence (#130).
     readRecordAt: readProjectRecord,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),

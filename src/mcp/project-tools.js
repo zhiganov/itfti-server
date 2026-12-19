@@ -49,6 +49,7 @@ const TOOL_HINTS = {
   funding_publish: ['Publish funding', false, false],
   funding_unpublish: ['Remove funding', false, true],
   contribution_list: ['List your parts', true, false],
+  notifications_list: ['Your notifications', true, false],
   contribution_publish: ['Publish your part', false, false],
   contribution_unpublish: ['Remove your part', false, true],
   project_offer: ['Offer a project page', false, false],
@@ -72,7 +73,7 @@ const tool = (name, description, properties, required, handler) => {
   };
 };
 
-export function buildProjectTools({ auth, projects, funding, handover, projectFields, contributions, guilds, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
+export function buildProjectTools({ auth, projects, funding, handover, projectFields, contributions, guilds, notifications, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
   const reviewed = createPending();
   const canPublishText = (ctx) => auth.canPublishText?.(ctx);
   const prepare = async (ctx, action, prepared) => {
@@ -366,6 +367,8 @@ export function buildProjectTools({ auth, projects, funding, handover, projectFi
     tool('contribution_list', 'List the parts you published in projects (your org.itfti.contribution records), optionally for one project page. Returns keys, current CIDs and records.', {
       projectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'Optional at:// URI of a project page.' },
     }, [], safe(({ projectUri }, ctx) => contributions.list(ctx.did, projectUri))),
+    ...(notifications ? [tool('notifications_list', 'List what involves your account, as the ItFtI app’s Notifications page shows it: offers and handovers waiting for you or someone else, people who say they worked on your projects, projects that list your reconstruction, and projects that name you. Each event has its sentence, links, date and, where there is one, the app page that takes the step. Read-only. Rows someone dismissed in the app and which events they have seen are kept on their device only, so they are not reflected here. The list comes from the public index and can take a few minutes to show a change.', {}, [],
+      safe((args, ctx) => notifications.list(ctx.did)))] : []),
     tool('contribution_publish', `Prepare your part in a project: what you did, saved as a public record in your own account and pointing at the project page. It shows as confirmed only when the project names you as a contributor; otherwise it shows under Other contributions on your profile. One part per project: pass key and expectedCid to change it. ${approvalRule}`, {
       projectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the project page, in any account.' },
       part,
