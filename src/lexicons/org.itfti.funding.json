@@ -39,7 +39,7 @@
           "kind": {
             "type": "string",
             "maxLength": 32,
-            "knownValues": ["grant", "in-kind", "prize", "contract"]
+            "knownValues": ["grant", "in-kind", "prize", "contract", "equity", "recoverable-grant", "donation", "incubation"]
           },
           "amount": {
             "type": "ref",
