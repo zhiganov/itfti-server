@@ -42,6 +42,7 @@ const contributionPermission = () => new ProjectPermissionError('Confirming your
 const repoActions = ['create', 'update', 'delete'];
 const validCid = (cid) => typeof cid === 'string' && validateCidString(cid);
 const PROFILE_INDEX = 'https://mcp.itfti.org';
+export const FUNDING_DOWNLOADS = { csv: `${PROFILE_INDEX}/api/funding/download.csv`, json: `${PROFILE_INDEX}/api/funding/download.json` };
 // A guild page lists at most this many supports: three pages of 100.
 export const MAX_SUPPORTS = 300;
 
@@ -197,6 +198,32 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
       && (!filters.contributor || (Array.isArray(record.contributors) && record.contributors.includes(filters.contributor)))
       && (!filters.readingsBy || (Array.isArray(record.readings)
         && record.readings.some((ref) => typeof ref?.uri === 'string' && ref.uri.startsWith(`at://${filters.readingsBy}/${THEORY}/`)))));
+  }
+
+  // Who funds what (#220): awarded funding across ItFtI, a page at a time.
+  async function fundingLedger({ funder = '', year = '', kind = '', cursor = null } = {}) {
+    const query = new URLSearchParams({ limit: '20' });
+    if (funder) query.set('funder', funder);
+    if (year) query.set('year', year);
+    if (kind) query.set('kind', kind);
+    if (cursor) query.set('cursor', cursor);
+    const { response, data } = await read(`${PROFILE_INDEX}/api/funding?${query}`);
+    if (!response.ok || !Array.isArray(data?.entries) ||
+      !(data.cursor === null || (typeof data.cursor === 'string' && data.cursor))) {
+      throw new Error('The funding index is unavailable.');
+    }
+    const filters = data.filters || {};
+    return {
+      entries: data.entries,
+      cursor: data.cursor,
+      filters: {
+        funders: (Array.isArray(filters.funders) ? filters.funders : [])
+          .filter((f) => typeof f?.host === 'string' && /^[a-z0-9.-]{1,253}$/.test(f.host) && typeof f.name === 'string')
+          .map((f) => ({ host: f.host, name: f.name.trim().slice(0, 300) || f.host })),
+        years: (Array.isArray(filters.years) ? filters.years : []).filter((y) => Number.isInteger(y) && y >= 1900 && y <= 2200),
+        kinds: (Array.isArray(filters.kinds) ? filters.kinds : []).filter((k) => typeof k === 'string' && /^[a-z-]{1,32}$/.test(k)),
+      },
+    };
   }
 
   async function fundingByFunder(host, cursor = null) {
@@ -651,7 +678,7 @@ export function createApi(fetcher = boundedFetch, { reuseDidDocuments = false } 
   return {
     resolveDid, readRecord, readIdentity, searchAccounts, publish, unpublish,
     readDidDocument: didDocument, pdsOf: pdsFor,
-    listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder, supportsFor, contributionsFor,
+    listAreas, profilesByArea, projectsByArea, projectsWhere, fundingByFunder, fundingLedger, supportsFor, contributionsFor,
     // Any public record, such as one cited as evidence (#130).
     readRecordAt: readProjectRecord,
     readProject: (did, key) => readProjectRecord(did, PROJECT, key),

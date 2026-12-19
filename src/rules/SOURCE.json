@@ -1,6 +1,6 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "153dc82de5b47f4334644c157030f22cb31ccdd2",
+  "commit": "2bc54c0185e61877be75069006e913454d22b3a5",
   "files": [
     {
       "upstream": "app/src/profile.js",
@@ -25,7 +25,7 @@
     {
       "upstream": "app/src/api.js",
       "local": "src/rules/api.js",
-      "sha256": "73315bb4bd2b940375c34aa8138e466ca001ca62b36ae8d72680c8a71768f8dc"
+      "sha256": "947c69f67b357df1e01460b7e4f25df5bb82df674dd639e773495162726b4e41"
     },
     {
       "upstream": "app/src/transport.js",
@@ -115,7 +115,7 @@
     {
       "upstream": "app/lexicons/org.itfti.funding.json",
       "local": "src/lexicons/org.itfti.funding.json",
-      "sha256": "4ca2d77a94706fb79ddff2a87b04d5b0dffd354e4c0ff41358290f6604bb7ad1"
+      "sha256": "0fdc9514b552f60033169128cba9cd116d9aa9ac5482477e51fa8b0b1a79e483"
     },
     {
       "upstream": "app/lexicons/org.itfti.contribution.json",
