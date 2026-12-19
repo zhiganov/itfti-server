@@ -139,7 +139,7 @@ function buildFundingReadTools({ fundingIndex }) {
       properties: {
         funder: { type: 'string', maxLength: 253, description: 'Optional funder website host, such as example.org.' },
         year: { type: 'integer', minimum: 1900, maximum: 2200, description: 'Optional year of the decision.' },
-        kind: { type: 'string', maxLength: 32, description: 'Optional kind, such as grant, in-kind, prize or contract.' },
+        kind: { type: 'string', maxLength: 32, description: 'Optional kind: grant, in-kind, prize, contract, equity, recoverable-grant, donation or incubation.' },
         limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `Results to return, 1 to ${MAX_LIMIT} (default ${DEFAULT_LIMIT}).` },
       },
     },
