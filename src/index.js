@@ -22,6 +22,7 @@ import { createContributions } from './contributions.js';
 import { createHandover } from './handover.js';
 import { createProjectFields } from './project-fields.js';
 import { createGuilds } from './guilds.js';
+import { createNotifications } from './notifications.js';
 import { CONTRIBUTION, FUNDING, PROJECT } from './rules/projects.js';
 import { SUPPORTS } from './rules/guilds.js';
 import { COLLECTION, RECORD_KEY } from './rules/config.js';
@@ -48,6 +49,7 @@ export function createApp(deps = {}) {
     const projectFields = deps.projectFields || createProjectFields();
     const contributions = deps.contributions || createContributions();
     const guilds = deps.guilds || createGuilds();
+    const notifications = deps.notifications || createNotifications();
     const readTools = { identity: deps.identity, profileIndex: deps.profileIndex, projectIndex: deps.projectIndex, projects, suppressed: deps.suppressed };
     // The account tools and the confirmation page exist only where sign-in does.
     if (deps.auth) {
@@ -57,7 +59,7 @@ export function createApp(deps = {}) {
       tools ||= [
         ...buildReadTools(readTools),
         ...buildAccountTools({ identity: deps.identity, auth: deps.auth, profileIndex: deps.profileIndex, pending, publicBaseUrl, logger }),
-        ...buildProjectTools({ auth: deps.auth, projects, funding, handover, projectFields, contributions, guilds, pending, publicBaseUrl, waitTimeoutMs: deps.projectWaitTimeoutMs }),
+        ...buildProjectTools({ auth: deps.auth, projects, funding, handover, projectFields, contributions, guilds, notifications, pending, publicBaseUrl, waitTimeoutMs: deps.projectWaitTimeoutMs }),
       ];
     }
     app.use(createMcpRouter({ ...readTools, auth: deps.auth, publicBaseUrl, logger, tools, rateLimits: deps.rateLimits }));

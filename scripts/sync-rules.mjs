@@ -31,6 +31,9 @@ const FILES = [
   ['app/lexicons/com.atproto.repo.strongRef.json', 'src/lexicons/com.atproto.repo.strongRef.json'],
   ['app/lexicons/org.itfti.funding.json', 'src/lexicons/org.itfti.funding.json'],
   ['app/lexicons/org.itfti.contribution.json', 'src/lexicons/org.itfti.contribution.json'],
+  ['app/src/handovers.js', 'src/rules/handovers.js'],
+  ['app/src/contributions.js', 'src/rules/contributions.js'],
+  ['app/src/notification-events.js', 'src/rules/notification-events.js'],
 ];
 
 const commit = process.argv[2];

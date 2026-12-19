@@ -132,6 +132,7 @@ test('tools/list advertises the profile and project approval tools', async () =>
       'contribution_list', 'contribution_publish', 'contribution_unpublish',
       'funding_list', 'funding_publish', 'funding_unpublish',
       'guild_get', 'guild_publish', 'guild_unpublish',
+      'notifications_list',
       'profile_confirm_removal', 'profile_get', 'profile_prepare_update', 'profile_publish', 'profile_publish_update',
       'profile_revoke_publishing', 'profile_search', 'profile_sign_out', 'profile_unpublish',
       'project_confirm', 'project_contributors', 'project_get', 'project_list', 'project_move', 'project_offer', 'project_publish', 'project_publish_wait', 'project_readings', 'project_unpublish',
@@ -151,6 +152,8 @@ test('tools/list advertises the profile and project approval tools', async () =>
     // The approved titles for the people and reconstructions a page lists (#88).
     assert.deepEqual(tools.project_contributors.annotations, { title: "Change a project's contributors", readOnlyHint: false, destructiveHint: false });
     assert.deepEqual(tools.project_readings.annotations, { title: 'Choose reconstructions to show', readOnlyHint: false, destructiveHint: false });
+    assert.deepEqual(tools.notifications_list.annotations, { title: 'Your notifications', readOnlyHint: true, destructiveHint: false });
+    assert.match(tools.notifications_list.description, /kept on their device only/);
     // The guild tools' approved titles and hints (#84).
     const guildHints = {
       guild_get: ['Read a guild', true, false], guild_publish: ['Publish a guild', false, false], guild_unpublish: ['Remove a guild', false, true],
@@ -171,7 +174,7 @@ test('tools/list advertises the profile and project approval tools', async () =>
       profile_prepare_update: scopes('profile'), profile_publish_update: scopes('profile'), profile_publish: scopes('profile'),
       profile_unpublish: scopes('profile'), profile_confirm_removal: scopes('profile'),
       profile_revoke_publishing: scopes(), profile_sign_out: scopes(),
-      project_list: scopes(), funding_list: scopes(), contribution_list: scopes(), project_publish_wait: scopes(),
+      project_list: scopes(), funding_list: scopes(), contribution_list: scopes(), notifications_list: scopes(), project_publish_wait: scopes(),
       project_publish: scopes('project', 'theoryOfChange', 'funding'), project_unpublish: scopes('project', 'theoryOfChange'),
       theory_unpublish: scopes('project', 'theoryOfChange'), project_offer: scopes('project', 'theoryOfChange'),
       project_move: scopes('project', 'theoryOfChange', 'funding'),

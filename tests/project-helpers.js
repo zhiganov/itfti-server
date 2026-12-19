@@ -10,6 +10,7 @@ import { createHandover } from '../src/handover.js';
 import { createProjectFields } from '../src/project-fields.js';
 import { createContributions } from '../src/contributions.js';
 import { createGuilds } from '../src/guilds.js';
+import { createNotifications } from '../src/notifications.js';
 import { createPending } from '../src/confirm/pending.js';
 import { createProfileIndex } from '../src/index/profileIndex.js';
 import { did, fakeStore, listen, MCP_HEADERS, stubLogger } from './helpers.js';
@@ -54,6 +55,18 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
     reads.push(url.href);
     await state.beforeRead?.(url);
     if (state.failReads) throw new Error('Mocked account outage');
+    // The public index, as the vendored API reads it: tests fill state.index.
+    if (url.hostname === 'mcp.itfti.org') {
+      const index = state.index ?? {};
+      if (url.pathname === '/api/projects') {
+        if (index.failProjects) return json({ error: 'Unavailable' }, 503);
+        return json({ projects: index.projects ?? [], cursor: null });
+      }
+      if (url.pathname === '/api/contributions') {
+        if (index.failContributions) return json({ error: 'Unavailable' }, 503);
+        return json({ contributions: index.contributions ?? [] });
+      }
+    }
     if (url.hostname === 'plc.directory') {
       const actor = decodeURIComponent(url.pathname.slice(1));
       const known = [...handles].filter(([, holder]) => holder === actor).map(([handle]) => `at://${handle}`);
@@ -92,6 +105,7 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
   const projectFields = createProjectFields({ api, now: () => '2026-12-04T12:00:00Z' });
   const contributions = createContributions({ api, now: () => '2026-12-04T12:00:00Z' });
   const guilds = createGuilds({ api, now: () => Date.parse('2026-12-04T12:00:00Z') });
+  const notifications = createNotifications({ api });
   const connections = new Map([
     ['owner', { did: OWNER, clientId: 'client-a', profileUpdateGrant: 'grant-a' }],
     ['other-client', { did: OWNER, clientId: 'client-b', profileUpdateGrant: 'grant-b' }],
@@ -129,7 +143,7 @@ export function projectWorld({ scope = SCOPE, now = 1000000, waitTimeoutMs = 20,
     signOut: async () => ({ remoteRevoked: true }),
   };
   const app = createApp({
-    auth, projects, funding, handover, projectFields, contributions, guilds, pending, profileIndex: createProfileIndex({ suppressed: new Set() }),
+    auth, projects, funding, handover, projectFields, contributions, guilds, notifications, pending, profileIndex: createProfileIndex({ suppressed: new Set() }),
     identity: { readProfile: async () => null }, publicBaseUrl, logger: stubLogger(),
     projectWaitTimeoutMs: waitTimeoutMs,
   });
