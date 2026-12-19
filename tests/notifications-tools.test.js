@@ -91,7 +91,7 @@ test('notifications_list returns each group with the app’s words, links, dates
     assert.equal(claims.events.length, 1);
     assert.equal(claims.events[0].text, 'Fictional Helper says they worked on Hill Garden: Built the raised beds.');
     assert.equal(claims.events[0].links[0].text, 'Hill Garden');
-    assert.match(claims.events[0].links[0].url, new RegExp(`^${APP}/project/[^/]+/${CLAIMED_KEY}$`));
+    assert.equal(claims.events[0].links[0].url, `${APP}/project/maple-desk.example.test/${CLAIMED_KEY}`, 'your own page by your handle (#95)');
     assert.deepEqual(claims.events[0].step, {
       label: 'Name them as a contributor', url: `${APP}/projects/edit/${CLAIMED_KEY}?contributor=${encodeURIComponent(HELPER)}#contributors`,
     });
