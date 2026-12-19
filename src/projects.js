@@ -72,7 +72,7 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
           ...(record.movedFrom && { movedFrom: record.movedFrom }),
           ...(record.movedTo && { movedTo: record.movedTo }),
           theories: pageTheories(theories, uri).map(({ key, cid, record: theory }) =>
-            ({ key, cid, title: theory.title, view: theory.view, createdAt: theory.createdAt, shown: allowsTheoryView(theory.view, record) })),
+            ({ key, cid, title: theory.title, view: theory.view, focus: theory.focus === 'flywheel' ? 'flywheel' : 'impact', createdAt: theory.createdAt, shown: allowsTheoryView(theory.view, record) })),
         };
       }),
     };

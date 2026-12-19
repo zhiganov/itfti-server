@@ -86,7 +86,9 @@ function theoryPreview(theory, holder) {
     ? `<ul>${lines.split('\n').map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
     : '<p>No links between steps were provided.</p>';
   const uncertainty = escapeHtml(theory.uncertainty || 'None stated.');
-  const title = holder ? `Theory of change, reconstructed by ${holder.name}` : 'Theory of change';
+  // A flywheel (focus "flywheel", itfti-website#210) is headed as the app heads it.
+  const base = theory.focus === 'flywheel' ? 'Flywheel: how each turn reinforces the next' : 'Theory of change';
+  const title = holder ? `${base}, reconstructed by ${holder.name}` : base;
   return `<h2>${escapeHtml(title)}</h2>
 <h3>${escapeHtml(theory.title)}</h3>
 ${linkList}

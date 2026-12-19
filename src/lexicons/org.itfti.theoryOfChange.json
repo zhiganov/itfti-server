@@ -19,6 +19,12 @@
             "maxLength": 32,
             "knownValues": ["stated", "inferred"]
           },
+          "focus": {
+            "type": "string",
+            "maxLength": 32,
+            "knownValues": ["impact", "flywheel"],
+            "description": "Which question the theory answers. impact: how the work leads to change for others; the default when absent. flywheel: how the project keeps itself going and gets stronger, as steps whose links loop back."
+          },
           "title": {
             "type": "string",
             "maxGraphemes": 120,
