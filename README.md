@@ -330,6 +330,26 @@ indexed but left out, as are suppressed accounts and pages held by them.
 The project page is not checked against the project index. Supports are
 one-sided: the project hasn't confirmed them.
 
+## People who say they worked on a project
+
+`GET /api/contributions?holder=<DID>` lists people who say they worked on a
+project page `holder` holds, but whom the page doesn't name yet
+(itfti-website#202). `holder` must be a DID; anything else is a 400. The
+answer is `{ contributions }`, at most 200 entries, newest first by the
+record's `updatedAt`, else its `createdAt`. Each entry has `did`, `handle`
+and `displayName` (the person who wrote it), `uri` (the
+`org.itfti.contribution` record), `cid` and `record`; `record.project.uri` is
+the page. No match is `{ contributions: [] }`.
+
+Only records that validate and whose `project.uri` names an
+`org.itfti.project` page by DID are indexed. A page counts only while the
+project index lists it, so deleted and moved pages are left out. Each person
+appears once per page, with their newest record. Left out too: the holder's
+own records, people the page already names in `contributors`, suppressed
+accounts and pages held by them, and contributors ItFtI hides from that page
+(`hiddenContributors` in `src/rules/moderation.js`). Contributions are
+one-sided: the page hasn't confirmed them.
+
 ## Environment variables
 
 | Variable | Default | If it is missing |
@@ -383,7 +403,7 @@ DATA_DIR=./data PORT=3000 PUBLIC_BASE_URL=http://localhost:3000 node src/index.j
 
 Node 22.12 or newer is needed. The tests use fictional accounts and make no network calls.
 
-Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/projects`, `GET /api/funders/<host>`, `GET /api/supports` and `GET /api/areas`. The MCP needs sign-in for every call, so without the secrets it answers 401. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
+Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/projects`, `GET /api/funders/<host>`, `GET /api/supports`, `GET /api/contributions` and `GET /api/areas`. The MCP needs sign-in for every call, so without the secrets it answers 401. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
 
 ## Deploying
 
@@ -405,7 +425,7 @@ Limits per client address: `POST /mcp` allows 60 requests a minute without a val
 
 ## Index updates
 
-The index follows profile, project, funding and guild supports changes from Jetstream and re-checks each at start-up and every six hours. A change to an account's `org.itfti.supports` records or its `org.itfti.group/self` record re-reads both (up to 300 supports); the supports re-check lists accounts by `org.itfti.supports`. A project change re-reads all of that account's projects, so a create, edit or delete leaves the index matching the account. If `JETSTREAM_URL` is set without `wantedCollections=org.itfti.project`, the server adds it. The project re-check lists accounts by `org.itfti.project` and follows the same removal safeguards as profiles.
+The index follows profile, project, funding, guild supports and contribution changes from Jetstream and re-checks each at start-up and every six hours. A change to an account's `org.itfti.supports` records or its `org.itfti.group/self` record re-reads both (up to 300 supports); the supports re-check lists accounts by `org.itfti.supports`. A change to any of an account's `org.itfti.contribution` records re-reads all of them (up to 1000), and that re-check lists accounts by `org.itfti.contribution`. A project change re-reads all of that account's projects, so a create, edit or delete leaves the index matching the account. If `JETSTREAM_URL` is set without `wantedCollections=org.itfti.project`, the server adds it. The project re-check lists accounts by `org.itfti.project` and follows the same removal safeguards as profiles.
 
 The re-check reads profiles from their own account servers, including profiles the relay no longer lists. A confirmed missing or invalid record is removed even if it is the last indexed profile. A transient read failure is not treated as an invalid record.
 

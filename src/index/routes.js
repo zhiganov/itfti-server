@@ -2,10 +2,10 @@ import { Router } from 'express';
 import { validDid } from '../rules/profile.js';
 
 // Public, read-only profile and project API. CORS is open for these GETs and nothing else.
-export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex, supportsIndex }) {
+export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex, supportsIndex, contributionIndex }) {
   const router = Router();
 
-  router.use(['/api/profiles', '/api/projects', '/api/funders', '/api/supports', '/api/areas'], (req, res, next) => {
+  router.use(['/api/profiles', '/api/projects', '/api/funders', '/api/supports', '/api/contributions', '/api/areas'], (req, res, next) => {
     res.set('Access-Control-Allow-Origin', '*');
     next();
   });
@@ -60,6 +60,17 @@ export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex, su
       if (!found) {
         return res.status(400).json({ error: 'Use a project page record URI, such as at://did:plc:example/org.itfti.project/<key>.' });
       }
+      res.json(found);
+    });
+  }
+
+  if (contributionIndex) {
+    // People who say they worked on a project page the holder holds, and
+    // whom the page doesn't name yet (itfti-website#202).
+    router.get('/api/contributions', (req, res) => {
+      const { holder } = req.query;
+      const found = typeof holder === 'string' ? contributionIndex.forHolder(holder) : null;
+      if (!found) return res.status(400).json({ error: 'Use the holder account DID, such as did:plc:example.' });
       res.json(found);
     });
   }
