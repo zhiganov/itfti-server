@@ -54,7 +54,7 @@ export function createApp(deps = {}) {
     // Notifications read the indexes in memory, not this server's public address (#95).
     const notifications = deps.notifications || createNotifications(deps.projectIndex
       ? { api: createApi(localIndexFetcher({ projectIndex: deps.projectIndex, contributionIndex: deps.contributionIndex })) } : {});
-    const readTools = { identity: deps.identity, profileIndex: deps.profileIndex, projectIndex: deps.projectIndex, projects, suppressed: deps.suppressed };
+    const readTools = { identity: deps.identity, profileIndex: deps.profileIndex, projectIndex: deps.projectIndex, fundingIndex: deps.fundingIndex, projects, suppressed: deps.suppressed };
     // The account tools and the confirmation page exist only where sign-in does.
     if (deps.auth) {
       const pending = deps.pending || createPending({ store: deps.store });

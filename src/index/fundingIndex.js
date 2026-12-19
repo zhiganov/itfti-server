@@ -143,9 +143,68 @@ export function createFundingIndex({ store, suppressed = suppressedDids, project
     };
   }
 
+  // Who funds what (itfti-website#220): every awarded entry across the field,
+  // filtered by funder host, year or kind. Rows carry the amount only as the
+  // project stated it; nothing is estimated or added up. Funder names follow
+  // the same consensus as funder pages, so one record can't rename a funder.
+  function rows() {
+    const matches = [...listed()].map(({ account, entry, project }) => ({ account, entry, project, record: entry.record }));
+    const byHost = new Map();
+    for (const match of matches) {
+      const host = funderHost(match.record.funder.website);
+      if (!byHost.has(host)) byHost.set(host, []);
+      byHost.get(host).push(match);
+    }
+    const names = new Map([...byHost].map(([host, group]) => [host, {
+      name: consensus(group, (record) => record.funder.name?.trim()) || host,
+      website: consensus(group, (record) => originOf(record.funder.website)),
+    }]));
+    return matches.sort((a, b) => newestFirst(a.entry, b.entry)).map(({ account, entry, project, record }) => {
+      const host = funderHost(record.funder.website);
+      const amount = record.amount && Number.isInteger(record.amount.value) && /^[A-Z]{3}$/.test(record.amount.currency ?? '')
+        ? { value: record.amount.value, currency: record.amount.currency } : null;
+      return {
+        uri: `at://${account.did}/org.itfti.funding/${entry.key}`,
+        did: account.did,
+        handle: account.handle,
+        funder: { host, ...names.get(host) },
+        project: { uri: project.uri, key: project.key, name: project.record.name, unclaimed: project.record.unclaimed === true },
+        programme: record.programme ?? null,
+        year: record.year ?? null,
+        kind: record.kind ?? null,
+        amount,
+        evidence: record.evidence ?? null,
+      };
+    });
+  }
+
+  function ledger({ funder, year, kind, limit, cursor } = {}) {
+    const host = typeof funder === 'string' ? funder.trim().toLowerCase().replace(/^www\./, '') : '';
+    const wantedYear = typeof year === 'string' && /^\d{4}$/.test(year) ? Number(year) : null;
+    const wantedKind = typeof kind === 'string' && /^[a-z-]{1,32}$/.test(kind) ? kind : '';
+    const all = rows();
+    const matches = all.filter((row) => (!host || row.funder.host === host)
+      && (wantedYear === null || row.year === wantedYear)
+      && (!wantedKind || row.kind === wantedKind));
+    const max = clampLimit(limit);
+    const offset = decodeCursor(cursor);
+    // What the filters can offer, across the whole field: funders A to Z, years
+    // newest first, kinds A to Z. No counts and no money, so nothing ranks.
+    const funders = [...new Map(all.map((row) => [row.funder.host, { host: row.funder.host, name: row.funder.name }])).values()]
+      .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.host.localeCompare(b.host));
+    const years = [...new Set(all.map((row) => row.year).filter((value) => value !== null))].sort((a, b) => b - a);
+    const kinds = [...new Set(all.map((row) => row.kind).filter(Boolean))].sort();
+    return {
+      entries: matches.slice(offset, offset + max),
+      total: matches.length,
+      cursor: offset + max < matches.length ? encodeCursor(offset + max) : null,
+      filters: { funders, years, kinds },
+    };
+  }
+
   const dids = () => [...accounts.keys()];
   const version = (did) => touched.get(did) || 0;
   const seq = () => stamp;
 
-  return { upsert, remove, byFunder, dids, version, seq };
+  return { upsert, remove, byFunder, ledger, rows, dids, version, seq };
 }

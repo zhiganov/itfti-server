@@ -33,8 +33,8 @@ const publicTool = ({ name, description, inputSchema, annotations, scopes = [BAS
 // An auth-param quoted-string (RFC 9110): backslash-escape quotes and backslashes.
 const quoted = (value) => `"${String(value).replace(/["\\]/g, '\\$&')}"`;
 
-export function createMcpRouter({ auth, identity, profileIndex, projectIndex, projects, publicBaseUrl, logger = console, tools, suppressed, rateLimits = {} } = {}) {
-  const registry = tools || buildReadTools({ identity, profileIndex, projectIndex, projects, suppressed });
+export function createMcpRouter({ auth, identity, profileIndex, projectIndex, fundingIndex, projects, publicBaseUrl, logger = console, tools, suppressed, rateLimits = {} } = {}) {
+  const registry = tools || buildReadTools({ identity, profileIndex, projectIndex, fundingIndex, projects, suppressed });
   const byName = new Map(registry.map((t) => [t.name, t]));
   const router = Router();
 

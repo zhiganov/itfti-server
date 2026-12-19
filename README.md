@@ -52,6 +52,7 @@ Every tool needs sign-in. The second column says what more it needs.
 | `profile_get` | Sign-in | Reads one published profile by Bluesky handle or DID, with the person's Bluesky display name. |
 | `profile_search` | Sign-in | Searches the public index by text, including display names, and areas of impact. |
 | `project_get` | Sign-in | Reads one project by `at://` URI from its account, with its newest theory of change (as text and record) and its earlier versions. A moved project returns only where it moved. |
+| `funding_search` | Sign-in | Who funds what: awarded funding across ItFtI as projects state it, filtered by funder host, year or kind, with amounts only as stated. Read-only. |
 | `project_search` | Sign-in | Searches the public project index by text and areas of impact, with each project's app link, status and whether it is unclaimed. Includes accounts without a profile. Leaves out moved projects. |
 | `profile_prepare_update` | Sign-in | Returns the account, candidate, exact diff and current `expectedCid`. A connection with text publishing can receive a one-use `updateId` for first publication or an edit. Legacy grants still cover edits. Does not write. |
 | `profile_publish_update` | Sign-in, plus a publishing grant | Publishes the exact reviewed `updateId`. Returns a public profile link after reading the write back. |
@@ -314,6 +315,20 @@ has `uri`, `did`, `handle`, `outcome` (always `awarded`), `project` (`uri`,
 `programme`, `year`, `kind` and `evidence`. There are no amounts and no
 totals.
 
+`GET /api/funding` is who funds what (itfti-website#220): every awarded entry
+across ItFtI, newest first, a page at a time (`limit` 1 to 100, default 20,
+and `cursor`), filtered by `funder` (a website host), `year` and `kind`. The
+answer is `{ entries, total, cursor, filters }`. Each entry has `uri`, `did`,
+`handle`, `funder` (`host`, and `name` and `website` by the same consensus as
+above), `project` (`uri`, `key`, `name`, `unclaimed`), `programme`, `year`,
+`kind`, `amount` (`{ value, currency }` as the project stated it, or null) and
+`evidence`. `filters` lists the funders (A to Z), years and kinds there are,
+with no counts. Amounts are never estimated or added up.
+`GET /api/funding/download.json` and `GET /api/funding/download.csv` return
+every row as a file, each with its record address, so every number can be
+checked against its source. The CSV prefixes a cell that could start a
+spreadsheet formula with an apostrophe.
+
 An entry shows only while its project is in the project index: in the same
 account as the funding record, not moved, and not suppressed. On an unclaimed
 project, only entries with an evidence link show, as on the project page.
@@ -414,7 +429,7 @@ DATA_DIR=./data PORT=3000 PUBLIC_BASE_URL=http://localhost:3000 node src/index.j
 
 Node 22.12 or newer is needed. The tests use fictional accounts and make no network calls.
 
-Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/projects`, `GET /api/funders/<host>`, `GET /api/supports`, `GET /api/contributions` and `GET /api/areas`. The MCP needs sign-in for every call, so without the secrets it answers 401. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
+Without the three secrets the server runs the index, `GET /api/profiles`, `GET /api/profiles/:did`, `GET /api/projects`, `GET /api/funders/<host>`, `GET /api/funding` (and its downloads), `GET /api/supports`, `GET /api/contributions` and `GET /api/areas`. The MCP needs sign-in for every call, so without the secrets it answers 401. It still connects to the public Jetstream and relay to fill the index, unless you point `JETSTREAM_URL` and `RELAY_URL` somewhere else. Sign-in needs a public https address, so it cannot be tried on plain `localhost`.
 
 ## Deploying
 

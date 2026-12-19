@@ -127,3 +127,86 @@ test('the funder name and website come from claimed projects first, then the mos
   assert.deepEqual(index.byFunder('riverside-trust.example').funder,
     { host: 'riverside-trust.example', name: 'Riverside Trust', website: 'https://riverside-trust.example' });
 });
+
+test('who funds what lists every awarded entry, with amounts only as stated, and filters by funder, year and kind', () => {
+  const { fundingIndex } = world();
+  const all = fundingIndex.ledger();
+  // Rejected, moved, missing and unclaimed-without-evidence entries stay out, as on funder pages.
+  assert.equal(all.total, 4);
+  assert.deepEqual(all.entries.map((e) => e.programme), ['Open Tools Fund', 'Small Grants', 'With evidence', null]);
+  assert.deepEqual(all.entries[0].funder, { host: 'riverside-trust.example', name: 'Riverside Trust', website: 'https://www.riverside-trust.example' });
+  assert.equal(all.entries[0].amount, null, 'no amount stated, none shown');
+  assert.deepEqual(all.filters, {
+    funders: [{ host: 'hillside.example', name: 'Hillside Fund' }, { host: 'riverside-trust.example', name: 'Riverside Trust' }],
+    years: [2025, 2024, 2023],
+    kinds: ['grant'],
+  });
+  assert.deepEqual(fundingIndex.ledger({ funder: 'hillside.example' }).entries.map((e) => e.funder.name), ['Hillside Fund']);
+  assert.deepEqual(fundingIndex.ledger({ year: '2024' }).entries.map((e) => e.programme), ['Small Grants']);
+  assert.deepEqual(fundingIndex.ledger({ kind: 'grant' }).entries.map((e) => e.programme), ['Open Tools Fund']);
+  assert.equal(fundingIndex.ledger({ year: 'soon' }).total, 4, 'a malformed filter is ignored');
+  const page = fundingIndex.ledger({ limit: '1' });
+  assert.equal(page.entries.length, 1);
+  assert.equal(fundingIndex.ledger({ limit: '1', cursor: page.cursor }).entries[0].programme, 'Small Grants');
+});
+
+test('a stated amount comes through whole; a malformed one doesn’t', () => {
+  const projectIndex = createProjectIndex({ store: fakeStore(), suppressed: new Set() });
+  projectIndex.upsert({ did: did('a'), handle: 'a.example.test', projects: [{ key: key(0), record: project('Tool Library') }] });
+  const index = createFundingIndex({ store: fakeStore(), suppressed: new Set(), projectIndex });
+  index.upsert({ did: did('a'), handle: 'a.example.test', entries: [
+    { key: key(4), record: funding('a', key(0), { year: 2025, amount: { value: 5000, currency: 'GBP' } }) },
+    { key: key(5), record: funding('a', key(0), { year: 2024, amount: { value: 1.5, currency: 'gbp' } }) },
+  ] });
+  assert.deepEqual(index.rows().map((row) => row.amount), [{ value: 5000, currency: 'GBP' }, null]);
+});
+
+test('GET /api/funding answers with CORS open; the downloads carry every row with its record address', async () => {
+  const { fundingIndex, projectIndex } = world();
+  const profileIndex = createProfileIndex({ store: fakeStore() });
+  const server = await listen(createApp({ profileIndex, projectIndex, fundingIndex }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const res = await fetch(`${base}/api/funding?kind=grant`);
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.deepEqual((await res.json()).entries.map((e) => e.programme), ['Open Tools Fund']);
+    const json = await fetch(`${base}/api/funding/download.json`);
+    assert.match(json.headers.get('content-disposition'), /attachment; filename="itfti-funding.json"/);
+    const body = await json.json();
+    assert.equal(body.entries.length, 4);
+    assert.ok(body.entries.every((e) => e.uri.startsWith('at://') && e.uri.includes('/org.itfti.funding/')));
+    const csv = await fetch(`${base}/api/funding/download.csv`);
+    assert.match(csv.headers.get('content-type'), /^text\/csv/);
+    const lines = (await csv.text()).trim().split('\r\n');
+    assert.equal(lines[0], 'funder,funder_website,funder_host,project,project_uri,unclaimed,programme,year,kind,amount,currency,stated_by,stated_by_did,evidence,record_uri');
+    assert.equal(lines.length, 5);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('the CSV quotes what needs quoting and defuses spreadsheet formulas', async () => {
+  const { fundingCsv } = await import('../src/index/routes.js');
+  const row = {
+    funder: { name: 'Fund, "Riverside"', website: 'https://r.example', host: 'r.example' },
+    project: { name: '=HYPERLINK("x")', uri: 'at://did:plc:a/org.itfti.project/k', unclaimed: false },
+    programme: 'Line one\nline two', year: 2025, kind: 'grant', amount: { value: 100, currency: 'EUR' },
+    handle: 'a.example.test', did: 'did:plc:a', evidence: null, uri: 'at://did:plc:a/org.itfti.funding/k',
+  };
+  const [, line] = fundingCsv([row]).split('\r\n');
+  assert.ok(line.startsWith('"Fund, ""Riverside""",https://r.example,r.example,"\'=HYPERLINK(""x"")"'));
+  assert.ok(line.includes('"Line one\nline two",2025,grant,100,EUR'));
+});
+
+test('funding_search lists awarded funding across ItFtI, read-only, with filters', async () => {
+  const { buildReadTools } = await import('../src/mcp/tools.js');
+  const { fundingIndex } = world();
+  const tool = buildReadTools({ identity: {}, profileIndex: createProfileIndex({ store: fakeStore() }), fundingIndex }).find((t) => t.name === 'funding_search');
+  assert.equal(tool.annotations.readOnlyHint, true);
+  const all = await tool.handler({});
+  assert.equal(all.total, 4);
+  assert.match(all.note, /Not written by funders/);
+  const grants = await tool.handler({ kind: 'grant', year: 2025 });
+  assert.deepEqual(grants.entries.map((e) => e.programme), ['Open Tools Fund']);
+  assert.match(grants.entries[0].projectUrl, /\/project\//);
+});
