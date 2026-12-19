@@ -5,6 +5,7 @@ import definitions from '../lexicons/org.itfti.defs.json' with { type: 'json' };
 import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type: 'json' };
 import funding from '../lexicons/org.itfti.funding.json' with { type: 'json' };
 import contribution from '../lexicons/org.itfti.contribution.json' with { type: 'json' };
+import group from '../lexicons/org.itfti.group.json' with { type: 'json' };
 import { evidenceUrl, httpsUrl, normaliseArea, validDid } from './profile.js';
 import { addressActor, normaliseHandle } from './addresses.js';
 import { tocToText } from './toc-mermaid.mjs';
@@ -30,6 +31,12 @@ export function allowsNewTheory(view, project) {
 }
 
 export const STATED_ON_UNCLAIMED = 'This page says you don’t run the project, so its theory of change must be your reconstruction. This draft says it’s the project’s own.';
+// A guild's theory of change points at its org.itfti.group record at key
+// "self" (#178). It is always the guild's own: no reconstructions for guilds.
+export const GUILD_SUBJECT = group.id;
+export const guildSubject = (uri) => recordRef(uri, GUILD_SUBJECT);
+export const INFERRED_ON_GUILD = 'A guild page shows only the guild’s own theory of change. This draft has a reconstructed theory of change.';
+
 export const INFERRED_ON_CLAIMED = 'Use a stated theory of change on your project page. This draft has a reconstructed theory of change.';
 
 // The theory versions that belong to a page, whatever it shows: what the
@@ -150,6 +157,9 @@ export function validateProjectRecord(collection, record) {
       for (const url of record.links || []) evidenceUrl(url, 'Link');
       if (record.periodStart && record.periodEnd && Date.parse(record.periodEnd) < Date.parse(record.periodStart)) throw new Error('Until must be after From.');
     } else {
+      const guild = guildSubject(record.project.uri);
+      if (guild && guild.key !== 'self') throw new Error('The guild address is invalid.');
+      if (guild && record.view !== 'stated') throw new Error(INFERRED_ON_GUILD);
       // Lexicon validation checks the fields; the generator checks the graph.
       tocToText(record);
     }

@@ -7,7 +7,7 @@ import strongRef from '../lexicons/com.atproto.repo.strongRef.json' with { type:
 import { evidenceUrl, httpsUrl, validDid } from './profile.js';
 import { addressActor, normaliseHandle, validHandle } from './addresses.js';
 import { NO_HANDLE } from './account-names.js';
-import { parseProjectPath, PROJECT, recordRef, setPageFields, validateProjectRecord } from './projects.js';
+import { parseProjectPath, PROJECT, recordRef, setPageFields, validateProjectRecord, validRkey } from './projects.js';
 
 // A guild held by an ordinary account (itfti-website#162): its org.itfti.group
 // record at key "self", and org.itfti.supports records naming the projects it
@@ -136,6 +136,8 @@ export function firstLine(text) {
 }
 
 export const GUILD_PREFIX = '/guild/';
+// Where the guild's holder publishes its theory of change (#178).
+export const GUILD_THEORY_EDIT_PATH = '/projects/guild/theory';
 
 // The handle form when the account's handle is known (#163), else the DID form.
 export function guildPath(actor) {
@@ -160,6 +162,22 @@ export function parseGuildPath(path) {
 }
 
 export const guildRecordUri = (did) => `at://${did}/${GROUP}/${GROUP_KEY}`;
+
+// One version of a guild's theory of change (#178): /guild/<actor>/toc/<key>,
+// as a project's versions are addressed. The handle form when it is known.
+export const guildTheoryPath = (actor, key) => `${guildPath(actor)}/toc/${encodeURIComponent(key)}`;
+
+// { did } or { handle }, with theoryKey, from a theory version's address, or
+// null for any other address.
+export function parseGuildTheoryPath(path) {
+  if (typeof path !== 'string' || !path.startsWith(GUILD_PREFIX)) return null;
+  const parts = path.slice(GUILD_PREFIX.length).split('/');
+  if (parts.length !== 3 || parts[1] !== 'toc') return null;
+  let theoryKey;
+  try { theoryKey = decodeURIComponent(parts[2]); } catch { return null; }
+  const address = parseGuildPath(`${GUILD_PREFIX}${parts[0]}`);
+  return address && validRkey(theoryKey) ? { ...address, theoryKey } : null;
+}
 
 // Writing a guild (#162, slice 2). These build records from the editors'
 // values; api.js validates each again before writing it.

@@ -12,7 +12,8 @@
         "properties": {
           "project": {
             "type": "ref",
-            "ref": "com.atproto.repo.strongRef"
+            "ref": "com.atproto.repo.strongRef",
+            "description": "The project or guild the theory is about: an org.itfti.project record, or a guild's org.itfti.group record at key self. A guild's theory is always its own (view stated)."
           },
           "view": {
             "type": "string",

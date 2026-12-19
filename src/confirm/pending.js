@@ -6,7 +6,7 @@ const MAX_WAIT_MS = 50_000;
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 // Funding entries, contributions and guilds follow the project flow: claim, then settle, with a waiter.
 const PROJECT_ACTIONS = new Set(['project_publish', 'project_unpublish', 'theory_unpublish', 'theory_retry', 'funding_publish', 'funding_unpublish', 'project_offer', 'project_move', 'project_contributors', 'project_readings', 'contribution_publish', 'contribution_unpublish',
-  'guild_publish', 'guild_unpublish', 'support_publish', 'support_end', 'support_unpublish']);
+  'guild_publish', 'guild_unpublish', 'support_publish', 'support_end', 'support_unpublish', 'guild_theory_publish', 'guild_theory_unpublish']);
 
 export const validPendingId = (id) => typeof id === 'string' && ID_PATTERN.test(id);
 

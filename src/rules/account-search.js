@@ -37,7 +37,7 @@ function suggestion(actor, id) {
 
 export function accountField({
   label, name, value = '', help = '', required = false, placeholder = 'name.bsky.social', autocomplete = 'off',
-  search, onChoose, limit = 6, minLength = 2,
+  search, onChoose, limit = 6, minLength = 2, action = null,
 }) {
   const id = name.replaceAll('.', '-');
   const listId = `${id}-suggestions-${++fieldCount}`;
@@ -79,6 +79,45 @@ export function accountField({
     list.hidden = true;
     list.classList.remove('is-stale');
     list.replaceChildren();
+  }
+
+  // Escape hides the suggestions but keeps them, so ArrowDown can bring them back.
+  function collapse() {
+    stop();
+    if (shownQuery !== lastQuery) {
+      close();
+      return;
+    }
+    highlight(-1);
+    input.setAttribute('aria-expanded', 'false');
+    list.hidden = true;
+    list.classList.remove('is-stale');
+  }
+
+  function sayFound() {
+    setStatus(actors.length === 1 ? '1 account found.' : `${actors.length} accounts found.`, 'Use the arrow keys to choose.');
+  }
+
+  function reopen({ first }) {
+    if (actors.length && shownQuery === lastQuery) {
+      list.hidden = false;
+      input.setAttribute('aria-expanded', 'true');
+      sayFound();
+      if (first) highlight(0);
+      keepInView();
+    } else if (lastQuery.length >= minLength && lastQuery.length <= 64 && !validDid(lastQuery) && !pending && !timer) {
+      run(lastQuery);
+    }
+  }
+
+  // A second Escape clears the field, as in the ARIA combobox pattern.
+  function clearField() {
+    input.value = '';
+    lastQuery = '';
+    close();
+    clearError();
+    setStatus('');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   function setStatus(visible, spoken = '') {
@@ -164,7 +203,7 @@ export function accountField({
       list.hidden = actors.length === 0;
       input.setAttribute('aria-expanded', String(actors.length > 0));
       if (actors.length) {
-        setStatus(actors.length === 1 ? '1 account found.' : `${actors.length} accounts found.`, 'Use the arrow keys to choose.');
+        sayFound();
         if (!wasOpen) keepInView();
       } else setStatus('No matching accounts. You can still type a full handle.');
     } catch {
@@ -202,7 +241,10 @@ export function accountField({
     if (event.key === 'Escape') {
       if (!list.hidden) {
         event.preventDefault();
-        close();
+        collapse();
+      } else if (input.value) {
+        event.preventDefault();
+        clearField();
       }
       return;
     }
@@ -210,9 +252,22 @@ export function accountField({
       close();
       return;
     }
-    if (list.hidden) return;
+    if (list.hidden) {
+      // ArrowDown brings back the last suggestions with the first highlighted;
+      // Alt+ArrowDown brings them back without highlighting.
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        reopen({ first: !event.altKey });
+      }
+      return;
+    }
     const last = list.children.length - 1;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      highlight(event.key === 'Home' ? 0 : last);
+    } else if (event.key === 'ArrowDown' && event.altKey) {
+      event.preventDefault();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       highlight(event.key === 'ArrowDown' ? (active >= last ? 0 : active + 1) : (active <= 0 ? last : active - 1));
     } else if (event.key === 'Enter') {
@@ -254,11 +309,17 @@ export function accountField({
   });
   input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) close(); }, 0));
 
+  // An action button (such as Add) sits beside the field; the list opens under the field alone.
+  const control = action
+    ? el('div', { className: 'account-row' }, el('div', { className: 'account-combo' }, input, list), action)
+    : [input, list];
   const element = el('div', { className: 'field account-field' },
-    el('label', { for: id }, label), input, list, errorLine,
+    el('label', { for: id }, label), control, errorLine,
     help && el('p', { id: helpId, className: 'hint' }, help), status);
   return {
     element, input, showError,
+    // One live region per field: the caller's own messages go here too.
+    announce: (message) => setStatus(message),
     clear: () => { input.value = ''; lastQuery = ''; close(); clearError(); setStatus(''); },
   };
 }
