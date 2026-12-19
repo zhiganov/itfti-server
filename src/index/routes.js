@@ -1,6 +1,20 @@
 import { Router } from 'express';
 import { validDid } from '../rules/profile.js';
 
+// The project search a query asks for. Shared with the local reader that
+// answers the server's own index reads (local-index.js).
+export function projectSearch(query) {
+  const text = (value) => (typeof value === 'string' ? value : undefined);
+  const { q, area, limit, cursor, offeredTo, movedFrom, contributor, readingsBy } = query;
+  return {
+    q: typeof q === 'string' ? q : '',
+    area: text(area), limit: text(limit), cursor: text(cursor),
+    offeredTo: text(offeredTo), movedFrom: text(movedFrom), contributor: text(contributor),
+    readingsBy: text(readingsBy),
+  };
+}
+export const HOLDER_ERROR = 'Use the holder account DID, such as did:plc:example.';
+
 // Public, read-only profile and project API. CORS is open for these GETs and nothing else.
 export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex, supportsIndex, contributionIndex }) {
   const router = Router();
@@ -24,16 +38,7 @@ export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex, su
 
   if (projectIndex) {
     router.get('/api/projects', (req, res) => {
-      const { q, area, limit, cursor, offeredTo, movedFrom, contributor, readingsBy } = req.query;
-      const text = (value) => (typeof value === 'string' ? value : undefined);
-      res.json(
-        projectIndex.search({
-          q: typeof q === 'string' ? q : '',
-          area: text(area), limit: text(limit), cursor: text(cursor),
-          offeredTo: text(offeredTo), movedFrom: text(movedFrom), contributor: text(contributor),
-          readingsBy: text(readingsBy),
-        }),
-      );
+      res.json(projectIndex.search(projectSearch(req.query)));
     });
   }
 
@@ -70,7 +75,7 @@ export function createIndexRoutes({ profileIndex, projectIndex, fundingIndex, su
     router.get('/api/contributions', (req, res) => {
       const { holder } = req.query;
       const found = typeof holder === 'string' ? contributionIndex.forHolder(holder) : null;
-      if (!found) return res.status(400).json({ error: 'Use the holder account DID, such as did:plc:example.' });
+      if (!found) return res.status(400).json({ error: HOLDER_ERROR });
       res.json(found);
     });
   }

@@ -36,7 +36,7 @@ function madeBy(entry) {
 
 // One event as the app words it: the sentence, the links in it, any badge,
 // and the step it offers as an app address. As eventRow and the handover rows.
-function eventRow(event) {
+function eventRow(event, own = {}) {
   switch (event.type) {
     case 'offer': {
       const entry = event.offer;
@@ -83,9 +83,10 @@ function eventRow(event) {
     }
     case 'claim': {
       const { person, project } = event;
+      const page = project.did === own.did && !project.handle && own.handle ? { ...project, handle: own.handle } : project;
       return {
         text: `${accountName(person)} says they worked on ${project.record.name}: ${event.contribution.record.role}.`,
-        links: [pageLink(project)],
+        links: [pageLink(page)],
         step: {
           label: 'Name them as a contributor',
           url: `${editorUrl(project.key)}?contributor=${encodeURIComponent(person.did)}#contributors`,
@@ -99,14 +100,19 @@ function eventRow(event) {
 export function createNotifications({ api = createApi(guardFetcher()) } = {}) {
   async function list(did) {
     let events;
+    let ownHandle = '';
     try {
-      events = await notificationEvents(api, did);
+      [events, ownHandle] = await Promise.all([
+        notificationEvents(api, did),
+        // Links to your own pages use your handle, as the app's addresses do (#95).
+        api.readIdentity(did).then(({ handle }) => (typeof handle === 'string' ? handle : ''), () => ''),
+      ]);
     } catch {
       throw new Error(UNAVAILABLE);
     }
     const rows = [];
     for (const event of events) {
-      const row = eventRow(event);
+      const row = eventRow(event, { did, handle: ownHandle });
       if (!row) continue;
       rows.push({
         group: event.group, type: event.type, ...row,

@@ -23,6 +23,8 @@ import { createHandover } from './handover.js';
 import { createProjectFields } from './project-fields.js';
 import { createGuilds } from './guilds.js';
 import { createNotifications } from './notifications.js';
+import { createApi } from './rules/api.js';
+import { localIndexFetcher } from './index/local-index.js';
 import { CONTRIBUTION, FUNDING, PROJECT } from './rules/projects.js';
 import { SUPPORTS } from './rules/guilds.js';
 import { COLLECTION, RECORD_KEY } from './rules/config.js';
@@ -49,7 +51,9 @@ export function createApp(deps = {}) {
     const projectFields = deps.projectFields || createProjectFields();
     const contributions = deps.contributions || createContributions();
     const guilds = deps.guilds || createGuilds();
-    const notifications = deps.notifications || createNotifications();
+    // Notifications read the indexes in memory, not this server's public address (#95).
+    const notifications = deps.notifications || createNotifications(deps.projectIndex
+      ? { api: createApi(localIndexFetcher({ projectIndex: deps.projectIndex, contributionIndex: deps.contributionIndex })) } : {});
     const readTools = { identity: deps.identity, profileIndex: deps.profileIndex, projectIndex: deps.projectIndex, projects, suppressed: deps.suppressed };
     // The account tools and the confirmation page exist only where sign-in does.
     if (deps.auth) {
