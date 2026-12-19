@@ -9,6 +9,7 @@ import { accountLabel, accountName } from '../accountNames.js';
 import { copyLink, expiryText, preparedBy, shell, toldLine, OFFER_UNDO, PUBLISH_UNDO, REMOVE_UNDO } from './shell.js';
 import { isGuildUrl, isProfileUrl, isProjectUrl } from '../pageUrls.js';
 import { GUILD_ACTIONS, GUILD_REMOVALS } from '../guilds.js';
+import { CONTRIBUTORS_NOTICE, readingsNotice } from '../project-fields.js';
 import { guildPreview, guildTitle } from './guild-page.js';
 
 export const PROJECT_CONFIRM_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
@@ -28,6 +29,8 @@ const actions = {
   funding_unpublish: ['Remove a funding entry', 'Remove funding entry'],
   project_offer: ['Offer your project page to another account', 'Offer this page'],
   project_move: ['Mark your project page moved', 'Mark this page moved'],
+  project_contributors: ['Change your project’s contributors', 'Save contributors'],
+  project_readings: ['Choose reconstructions on your project page', 'Save'],
   contribution_publish: ['Your part', 'Publish your part'],
   contribution_unpublish: ['Your part', 'Remove your part'],
 };
@@ -50,6 +53,28 @@ ${candidate.startedPage ? `<p><strong>They have already published a page from th
   return `<p><strong>You can’t undo this.</strong> ${name} will only link to <strong>${escapeHtml(candidate.newPage.name)}</strong>, the page ${escapeHtml(who(candidate.newOwner))} started from it, and you can’t edit it again. Its theory and funding stop showing anywhere.</p>
 ${removes.length ? `<h2>Also removed from your account</h2><ul>${removes.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul><p>Reconstructions the new page keeps are never removed.</p>`
     : '<p>Its theory versions and funding entries stay in your account.</p>'}`;
+}
+
+// The people a page names, and the reconstructions it shows: by name, never by DID.
+const listSection = (heading, lines) => lines.length
+  ? `<h2>${escapeHtml(heading)}</h2><ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : '';
+const readingLine = ({ uri, title, author }) => `${title || uri}, by ${accountName(author)}`;
+
+function fieldsPreview(action, candidate) {
+  const name = `<p><strong>${escapeHtml(candidate.current.name)}</strong></p>`;
+  if (action === 'project_contributors') {
+    const { added, removed, after } = candidate.contributors;
+    return `${name}
+<p>${escapeHtml(CONTRIBUTORS_NOTICE)}</p>
+${listSection('Added', added.map(accountLabel))}
+${listSection('Removed', removed.map(accountLabel))}
+<h2>${escapeHtml('Contributors after this change')}</h2>${plainValue(after.map(accountLabel))}`;
+  }
+  const { shown, noLongerShown } = candidate.readings;
+  return `${name}
+<p>${escapeHtml(readingsNotice(candidate.current.name))}</p>
+${listSection('Shown', shown.map(readingLine))}
+${listSection('No longer shown', noLongerShown.map(readingLine))}`;
 }
 
 const record = (value) => `<pre>${escapeHtml(JSON.stringify(value, null, 2) ?? 'Not set')}</pre>`;
@@ -264,7 +289,7 @@ ${record({ action, currentCid, expiresAt, candidate })}
 // The line above the decision buttons: what happens next, and whether it can be undone.
 function undoLine(action, candidate) {
   if (action === 'project_offer') return candidate.offeredTo ? OFFER_UNDO : '';
-  if (action === 'project_move') return '';
+  if (action === 'project_move' || action === 'project_contributors' || action === 'project_readings') return '';
   return ['project_unpublish', 'theory_unpublish', 'funding_unpublish', 'contribution_unpublish'].includes(action) || GUILD_REMOVALS.has(action) ? REMOVE_UNDO : PUBLISH_UNDO;
 }
 
@@ -291,6 +316,7 @@ export function projectConfirmPage({ id, action, handle, displayName, pds, curre
 ${pds ? `<p>Account server: ${escapeHtml(pds)}</p>` : ''}`;
   const preview = guild ? guildPreview(action, candidate, { handle, now })
     : action === 'project_offer' || action === 'project_move' ? handoverPreview(action, candidate)
+    : action === 'project_contributors' || action === 'project_readings' ? fieldsPreview(action, candidate)
     : action === 'funding_publish' || action === 'funding_unpublish' ? fundingPreview(action, candidate, holder)
     : action === 'contribution_publish' || action === 'contribution_unpublish' ? partPreview(action, candidate)
     : action === 'project_unpublish' || action === 'theory_unpublish'

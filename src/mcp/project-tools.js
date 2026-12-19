@@ -4,6 +4,7 @@ import { createPending } from '../confirm/pending.js';
 import { hasContributionScope, hasFundingScope, hasGuildScope, hasProjectScope } from '../rules/api.js';
 import { FUNDING_ACTIONS, fundingText } from '../funding.js';
 import { HANDOVER_ACTIONS } from '../handover.js';
+import { CONTRIBUTORS_NOTICE, MAX_CONTRIBUTORS, MAX_READINGS, PROJECT_FIELD_ACTIONS, readingsNotice } from '../project-fields.js';
 import { accountName } from '../accountNames.js';
 import { CONTRIBUTION_ACTIONS, KINDS, STATUSES, partText } from '../contributions.js';
 import { GUILD_ACTIONS, GUILD_REMOVALS, supportText } from '../guilds.js';
@@ -27,6 +28,8 @@ const TOOL_WRITES = {
   contribution_unpublish: TOOL_SCOPES.contribution,
   project_offer: TOOL_SCOPES.project,
   project_move: TOOL_SCOPES.projectAndFunding,
+  project_contributors: TOOL_SCOPES.project,
+  project_readings: TOOL_SCOPES.project,
   project_confirm: TOOL_SCOPES.confirm,
   guild_publish: TOOL_SCOPES.guild,
   guild_unpublish: TOOL_SCOPES.guild,
@@ -50,6 +53,8 @@ const TOOL_HINTS = {
   contribution_unpublish: ['Remove your part', false, true],
   project_offer: ['Offer a project page', false, false],
   project_move: ['Mark a project page moved', false, true],
+  project_contributors: ['Change a project\'s contributors', false, false],
+  project_readings: ['Choose reconstructions to show', false, false],
   project_confirm: ['Confirm a change', false, true],
   project_publish_wait: ['Wait for browser approval', true, false],
   guild_get: ['Read a guild', true, false],
@@ -67,7 +72,7 @@ const tool = (name, description, properties, required, handler) => {
   };
 };
 
-export function buildProjectTools({ auth, projects, funding, handover, contributions, guilds, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
+export function buildProjectTools({ auth, projects, funding, handover, projectFields, contributions, guilds, pending, publicBaseUrl, waitTimeoutMs = 50000 }) {
   const reviewed = createPending();
   const canPublishText = (ctx) => auth.canPublishText?.(ctx);
   const prepare = async (ctx, action, prepared) => {
@@ -183,6 +188,31 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       return { ...preview, approvalId: id, expiresAt };
     }
     const { id, expiresAt } = pending.create({ did: ctx.did, action, ...prepared, binding: { clientId: ctx.clientId } });
+    return { ...preview, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt };
+  };
+  // The people a page names and the reconstructions it shows change one
+  // project record, so they can be approved in chat with the publishing grant,
+  // or in the browser.
+  const prepareFields = async (ctx, action, prepared) => {
+    if (!ctx.clientId) throw new Error('Sign in through this connection again.');
+    const account = await projects.account(ctx.did);
+    const { candidate } = prepared;
+    const project = { uri: candidate.projectUri, name: candidate.current.name };
+    const preview = action === 'project_contributors'
+      ? { account, project, ...candidate.contributors, notice: CONTRIBUTORS_NOTICE }
+      : {
+        account, project, shown: candidate.readings.shown, noLongerShown: candidate.readings.noLongerShown,
+        after: candidate.readings.after, notice: readingsNotice(candidate.current.name),
+      };
+    if (prepared.unchanged) return { ...preview, unchanged: true };
+    if (canPublishText(ctx)) {
+      const { id, expiresAt } = reviewed.create({
+        did: ctx.did, action: 'reviewed-project', candidate: structuredClone({ action, ...prepared }),
+        binding: { clientId: ctx.clientId, grant: ctx.profileUpdateGrant },
+      });
+      return { ...preview, approvalId: id, expiresAt };
+    }
+    const { id, expiresAt } = pending.create({ did: ctx.did, action, candidate, expectedCid: prepared.expectedCid, binding: { clientId: ctx.clientId } });
     return { ...preview, pendingId: id, confirmUrl: `${publicBaseUrl}/confirm/${id}`, expiresAt };
   };
   // A part is text only, so it can be approved in chat with the publishing
@@ -355,6 +385,18 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       newProjectUri: { type: 'string', minLength: 1, maxLength: 600, description: 'The at:// URI of the new page, in the account the page was offered to. Its movedFrom must be this page.' },
       removeLeftBehind: { type: 'boolean', description: 'Also remove this page’s theory versions and funding entries from your account. Reconstructions the new page keeps are never removed. Default false.' },
     }, ['key', 'expectedCid', 'newProjectUri'], safe(async (args, ctx) => prepareHandover(ctx, 'project_move', await handover.prepareMove(ctx.did, args)))),
+    ...(projectFields ? [
+      tool('project_contributors', `Prepare a change to the people a project page in your account names as contributors (the contributors field of its org.itfti.project record). Name only people who agreed. Each is stored by DID; the preview shows names and handles. Only this field changes; project_publish drafts can't carry it. Nobody is notified. ${approvalRule}`, {
+        key, expectedCid,
+        add: { type: 'array', maxItems: MAX_CONTRIBUTORS, items: { type: 'string', minLength: 1, maxLength: 300 }, description: `Bluesky handles or DIDs to name. Up to ${MAX_CONTRIBUTORS} people in all, add and remove together.` },
+        remove: { type: 'array', maxItems: MAX_CONTRIBUTORS, items: { type: 'string', minLength: 1, maxLength: 300 }, description: 'Bluesky handles or DIDs the page names now, to stop naming.' },
+      }, ['key', 'expectedCid'], safe(async (args, ctx) => prepareFields(ctx, 'project_contributors', await projectFields.prepareContributors(ctx.did, args)))),
+      tool('project_readings', `Prepare which reconstructions by other accounts a project page in your account shows (the readings field of its org.itfti.project record). A reconstruction is an inferred org.itfti.theoryOfChange record by another account whose project is this page, or the page it started from. It is listed at its current version. Your own theory versions already belong to the page. Only this field changes; up to ${MAX_READINGS} are listed. Nobody is notified. ${approvalRule}`, {
+        key, expectedCid,
+        show: { type: 'array', maxItems: MAX_READINGS, items: { type: 'string', minLength: 1, maxLength: 300 }, description: 'at:// URIs of org.itfti.theoryOfChange records to show, with a handle or DID.' },
+        hide: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 300 }, description: 'at:// URIs of listed reconstructions to stop showing.' },
+      }, ['key', 'expectedCid'], safe(async (args, ctx) => prepareFields(ctx, 'project_readings', await projectFields.prepareReadings(ctx.did, args)))),
+    ] : []),
     tool('project_confirm', 'Apply the exact reviewed text-only project, funding, contribution, guild or support publication, edit or removal. Call only after the person has seen the signed-in account and exact preview and explicitly approved the change in chat.', {
       approvalId: textApprovalId,
     }, ['approvalId'], safe(async ({ approvalId }, ctx) => {
@@ -395,6 +437,7 @@ export function buildProjectTools({ auth, projects, funding, handover, contribut
       if (action === 'funding_unpublish') return funding.remove(session, action, candidate, expectedCid, { canWrite });
       if (action === 'project_move') throw new Error('Moving a page is approved in the browser. Prepare it again with project_move.');
       if (HANDOVER_ACTIONS.has(action)) return handover.publish(session, action, candidate, expectedCid, { canWrite });
+      if (PROJECT_FIELD_ACTIONS.has(action)) return projectFields.publish(session, action, candidate, expectedCid, { canWrite });
       return action === 'project_publish'
         ? projects.publish(session, action, candidate, expectedCid, { canWrite })
         : projects.remove(session, action, candidate, expectedCid, { canWrite });
