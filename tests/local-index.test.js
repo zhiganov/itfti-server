@@ -30,3 +30,14 @@ test('other reads go to the network as before', async () => {
   await withoutIndexes(`${INDEX_ORIGIN}/api/projects`);
   assert.equal(network.length, 3);
 });
+
+test('a repeated name is refused as the public routes refuse it, not answered with the last value', async () => {
+  const fetcher = localIndexFetcher({ projectIndex, contributionIndex }, async () => new Response('{}'));
+  const twice = await fetcher(`${INDEX_ORIGIN}/api/contributions?holder=did:plc:bbb&holder=did:plc:ccc`);
+  assert.equal(twice.status, 400);
+  const projects = await fetcher(`${INDEX_ORIGIN}/api/projects?contributor=did:plc:aaa&contributor=did:plc:bbb&q=a&q=b`);
+  assert.deepEqual((await projects.json()).projects[0].query, { q: '' });
+  // A name like __proto__ is only a name.
+  const odd = await fetcher(`${INDEX_ORIGIN}/api/projects?__proto__=x&limit=3`);
+  assert.deepEqual((await odd.json()).projects[0].query, { q: '', limit: '3' });
+});

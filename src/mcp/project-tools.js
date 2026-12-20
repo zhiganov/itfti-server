@@ -388,7 +388,7 @@ export function buildProjectTools({ auth, projects, funding, handover, projectFi
       key, expectedCid, includeTheories: { type: 'boolean', description: 'Also remove the listed theory versions in this account, including inferred versions for an unclaimed project. Other people’s readings stay untouched.' },
     }, ['key', 'expectedCid', 'includeTheories'], safe(async ({ key, expectedCid, includeTheories }, ctx) =>
       prepare(ctx, 'project_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, includeTheories)))),
-    tool('theory_unpublish', `Prepare removal of a theory version for a project in your account, shown on its page or not, or of a version of your guild’s theory of change or flywheel (keys from guild_get). Other people’s readings stay untouched. ${approvalRule}`, {
+    tool('theory_unpublish', `Prepare removal of a theory version for a project in your account, shown on its page or not, or of a version of your guild’s theory of change or flywheel (keys from guild_get). A theory record in your account that names another account’s guild can be removed too. Other people’s readings stay untouched. ${approvalRule}`, {
       key, expectedCid,
     }, ['key', 'expectedCid'], safe(async ({ key, expectedCid }, ctx) =>
       preparePage(ctx, 'theory_unpublish', await projects.prepareRemoval(ctx.did, key, expectedCid, false, true)))),

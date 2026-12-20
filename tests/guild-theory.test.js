@@ -209,6 +209,30 @@ test('theory_unpublish removes a guild theory version, in the browser or in chat
   });
 });
 
+test('a theory in this account that names another account’s guild can be removed', async () => {
+  // Neither the app nor the connector writes one; another client could.
+  const w = projectWorld();
+  const otherGuild = `at://${OTHER}/${GROUP}/self`;
+  // Any well-formed CID will do for the other guild's version.
+  const { cid } = w.seed(GROUP, 'self', storedGuild());
+  const stray = w.seed(THEORY, '3mwcj3b6uak2c', storedTheory(guildTheory({ title: 'About someone else’s guild' }), '2026-02-01T00:00:00Z', { uri: otherGuild, cid }));
+  await withProjectServer(w, async (base) => {
+    const prepared = payload(await call(base, 'theory_unpublish', { key: '3mwcj3b6uak2c', expectedCid: stray.cid }));
+    assert.equal(prepared.guild.uri, otherGuild);
+    assert.ok(prepared.guild.name);
+    assert.deepEqual(prepared.deletions, [{ uri: stray.uri, cid: stray.cid }]);
+    assert.equal(w.writes.length, 0);
+    const html = await page(base, prepared.pendingId);
+    assert.match(html, /About someone else’s guild/);
+    assert.equal((await post(base, prepared.pendingId)).status, 200);
+    assert.equal(w.writes.length, 1);
+    assert.equal(w.writes[0].path, '/xrpc/com.atproto.repo.deleteRecord');
+    assert.equal(w.writes[0].body.repo, OWNER);
+    assert.equal(w.writes[0].body.swapRecord, stray.cid);
+    assert.equal(w.records.has(stray.uri), false);
+  });
+});
+
 test('a guild theory removal in chat without the theory approval asks to sign in again', async () => {
   const w = projectWorld({ textPublishing: true, scope: 'atproto repo:org.itfti.project repo:org.itfti.group repo:org.itfti.supports' });
   const group = w.seed(GROUP, 'self', storedGuild());

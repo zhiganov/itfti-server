@@ -198,13 +198,19 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
     };
   }
 
+  // Usually a version of this account's own guild theory. A record written
+  // by another client can name another account's guild: it is still this
+  // account's record, so it can be removed here too.
   async function prepareGuildTheoryRemoval(did, key, current) {
-    if (current.record.project.uri !== guildRecordUri(did)) throw new Error('Only theories for your guild or for projects in your account can be removed here.');
-    const guild = await readGuild(did).catch(() => null);
+    const guildUri = current.record.project.uri;
+    let owner = guildSubject(guildUri).actor;
+    if (!owner.startsWith('did:')) owner = await api.resolveDid(owner).catch(() => null);
+    const guild = owner ? await readGuild(owner).catch(() => null) : null;
+    const name = guild?.name ?? (owner ? await account(owner).then(({ handle }) => handle, () => null) : null) ?? guildSubject(guildUri).actor;
     return {
       expectedCid: current.cid,
       candidate: {
-        kind: 'guild-theory', guildUri: guildRecordUri(did), guildName: guild?.name ?? (await account(did)).handle,
+        kind: 'guild-theory', guildUri, guildName: name, guildOwner: owner,
         theory: null, theoryKey: key, theories: [{ key, uri: uriFor(did, THEORY, key), cid: current.cid, record: current.record }], diff: [],
       },
     };
@@ -263,13 +269,16 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
 
     async remove(session, action, candidate, expectedCid, { canWrite = () => true } = {}) {
       const did = session.sub;
-      if (action !== 'guild_theory_unpublish' || candidate.guildUri !== guildRecordUri(did)) throw new Error('This guild belongs to a different account.');
+      // The theory is this account's record, whichever guild it names.
+      if (action !== 'guild_theory_unpublish' || candidate.theories[0]?.uri !== uriFor(did, THEORY, candidate.theoryKey)) {
+        throw new Error('This theory belongs to a different account.');
+      }
       const writer = guardedSession(session, canWrite);
       await guildTheory.assertCurrent(did, action, candidate, expectedCid);
       if (!canWrite()) throw new Error('This confirmation ended before the write.');
       await api.deleteGuildTheory(writer, candidate.theoryKey, expectedCid);
       if (await read(did, THEORY, candidate.theoryKey)) throw new Error('The theory is still present.');
-      return { status: 'approved', uris: [uriFor(did, THEORY, candidate.theoryKey)], publicUrl: guildUrl(did) };
+      return { status: 'approved', uris: [uriFor(did, THEORY, candidate.theoryKey)], publicUrl: guildUrl(candidate.guildOwner ?? did) };
     },
   };
 
