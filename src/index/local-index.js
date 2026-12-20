@@ -15,7 +15,10 @@ export function localIndexFetcher({ projectIndex, contributionIndex }, fallback 
     let parsed;
     try { parsed = new URL(url); } catch { return fallback(url, init); }
     if (parsed.origin === INDEX_ORIGIN) {
-      const query = Object.fromEntries(parsed.searchParams);
+      // A repeated name becomes a list, as Express parses it for the public
+      // routes, so it is refused the same way rather than the last one winning.
+      const query = Object.create(null);
+      for (const [name, value] of parsed.searchParams) query[name] = name in query ? [].concat(query[name], value) : value;
       if (parsed.pathname === '/api/projects' && projectIndex) return json(200, projectIndex.search(projectSearch(query)));
       if (parsed.pathname === '/api/contributions' && contributionIndex) {
         const found = typeof query.holder === 'string' ? contributionIndex.forHolder(query.holder) : null;
