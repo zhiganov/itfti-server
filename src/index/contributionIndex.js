@@ -9,13 +9,34 @@ export const MAX_CONTRIBUTIONS = 1000;
 // At most this many records are listed for one holder.
 export const MAX_HOLDER_CONTRIBUTIONS = 200;
 
-const sortKey = (record) => record?.updatedAt || record?.createdAt || '';
+// At most this many people are listed for one page, and the whole answer stays
+// under this many bytes: the app refuses a larger one, which would hide every
+// honest record behind a few padded ones (itfti-server#103).
+export const MAX_PAGE_CONTRIBUTIONS = 50;
+export const MAX_RESPONSE_BYTES = 300 * 1024;
+
+// A record's own date, but never later than when the index first saw this
+// version of it: a date in the future can't put a record first for good.
+const sortKey = ({ record, seenAt }) => {
+  const own = record?.updatedAt || record?.createdAt || '';
+  return seenAt && own > seenAt ? seenAt : own;
+};
 const newestFirst = (a, b) => {
-  const ka = sortKey(a.record);
-  const kb = sortKey(b.record);
+  const ka = sortKey(a);
+  const kb = sortKey(b);
   if (ka !== kb) return ka < kb ? 1 : -1;
   return a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0;
 };
+
+// The fields a holder's list needs, and nothing else. The lexicon lets a
+// record carry unknown fields of any size; they are neither kept nor served.
+const TEXT_FIELDS = ['role', 'summary', 'kind', 'status', 'periodStart', 'periodEnd', 'createdAt', 'updatedAt'];
+function projection(record) {
+  const { name, did, uri } = record.project;
+  const kept = { $type: CONTRIBUTION, project: { name, ...(did !== undefined && { did }), uri } };
+  for (const field of TEXT_FIELDS) if (record[field] !== undefined) kept[field] = record[field];
+  return kept;
+}
 
 // The project page a contribution record names by DID, as { uri, did, key },
 // or null. As partProject in the app (itfti-website app/src/contributions.js),
@@ -33,7 +54,7 @@ function validEntries(entries) {
     if (typeof key !== 'string' || kept.has(key) || kept.size >= MAX_CONTRIBUTIONS) continue;
     try {
       const checked = validateProjectRecord(CONTRIBUTION, record);
-      if (contributionPage(checked)) kept.set(key, { key, record: checked, cid: cid ?? null });
+      if (contributionPage(checked)) kept.set(key, { key, record: projection(checked), cid: cid ?? null });
     } catch (err) {
       if (!(err instanceof InvalidProjectRecord)) throw err;
     }
@@ -81,7 +102,11 @@ export function createContributionIndex({ store, projectIndex, suppressed = supp
       remove(did);
       return false;
     }
-    accounts.set(did, { did, handle, displayName, entries: kept, indexedAt: new Date().toISOString() });
+    // A version seen before keeps the time it was first seen.
+    const indexedAt = new Date().toISOString();
+    const before = new Map((accounts.get(did)?.entries || []).map((entry) => [`${entry.key} ${entry.cid}`, entry.seenAt]));
+    for (const entry of kept) entry.seenAt = before.get(`${entry.key} ${entry.cid}`) || indexedAt;
+    accounts.set(did, { did, handle, displayName, entries: kept, indexedAt });
     dirty();
     return true;
   }
@@ -115,21 +140,31 @@ export function createContributionIndex({ store, projectIndex, suppressed = supp
       const page = projectIndex?.get(holder, key);
       if (!page) continue;
       const named = new Set(Array.isArray(page.record?.contributors) ? page.record.contributors : []);
-      const newest = new Map(); // contributor did -> view
+      const newest = new Map(); // contributor did -> { ...view, seenAt }
       for (const { account, entry } of byPage.get(pageUri) || []) {
         if (account.did === holder || suppressed.has(account.did) || named.has(account.did) || isHidden(pageUri, account.did)) continue;
-        const candidate = view(account, entry);
+        const candidate = { ...view(account, entry), seenAt: entry.seenAt || account.indexedAt };
         const current = newest.get(account.did);
         if (!current || newestFirst(candidate, current) < 0) newest.set(account.did, candidate);
       }
-      found.push(...newest.values());
+      // Each page keeps its newest, so one busy page can't crowd out the rest.
+      found.push(...[...newest.values()].sort(newestFirst).slice(0, MAX_PAGE_CONTRIBUTIONS));
     }
-    return { contributions: found.sort(newestFirst).slice(0, MAX_HOLDER_CONTRIBUTIONS) };
+    const contributions = [];
+    let bytes = 0;
+    for (const { seenAt, ...entry } of found.sort(newestFirst).slice(0, MAX_HOLDER_CONTRIBUTIONS)) {
+      bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+      if (bytes > MAX_RESPONSE_BYTES) break;
+      contributions.push(entry);
+    }
+    return { contributions };
   }
 
   const view = (account, { key, record, cid }) => ({
     did: account.did, handle: account.handle, displayName: account.displayName ?? '',
-    uri: `at://${account.did}/${CONTRIBUTION}/${key}`, cid, record,
+    // Projected again here, so records saved before the projection existed
+    // are served the same way until they are next re-read.
+    uri: `at://${account.did}/${CONTRIBUTION}/${key}`, cid, record: projection(record),
   });
 
   const dids = () => [...accounts.keys()];

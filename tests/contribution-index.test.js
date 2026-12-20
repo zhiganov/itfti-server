@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { contributionPage, createContributionIndex, MAX_HOLDER_CONTRIBUTIONS } from '../src/index/contributionIndex.js';
+import { contributionPage, createContributionIndex, MAX_HOLDER_CONTRIBUTIONS, MAX_PAGE_CONTRIBUTIONS, MAX_RESPONSE_BYTES } from '../src/index/contributionIndex.js';
 import { createProjectIndex } from '../src/index/projectIndex.js';
 import { createProfileIndex } from '../src/index/profileIndex.js';
 import { createBackfill } from '../src/index/backfill.js';
@@ -125,13 +125,58 @@ test('one record per person and page, newest first by updatedAt or createdAt, ca
   contributionIndex.upsert(account('b', [part({ role: 'b', createdAt: '2026-05-01T00:00:00.000Z' })]));
   assert.deepEqual(listed(contributionIndex).map((c) => c.record.role), ['a edited', 'b', 'a second page']);
 
+  // One page lists its newest people only, so it can't crowd out other pages.
   const { contributionIndex: many } = setup();
-  for (let i = 0; i < MAX_HOLDER_CONTRIBUTIONS + 5; i++) {
-    many.upsert({ ...account('a', [part({ createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString() })]), did: `did:plc:x${String(i).padStart(3, '0')}${'z'.repeat(20)}` });
+  const sybil = (i) => `did:plc:x${String(i).padStart(3, '0')}${'z'.repeat(20)}`;
+  for (let i = 0; i < MAX_PAGE_CONTRIBUTIONS + 5; i++) {
+    many.upsert({ ...account('a', [part({ createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString() })]), did: sybil(i) });
   }
   const capped = listed(many);
-  assert.equal(capped.length, MAX_HOLDER_CONTRIBUTIONS);
-  assert.equal(capped[0].record.createdAt, new Date(Date.UTC(2026, 0, 1, 0, MAX_HOLDER_CONTRIBUTIONS + 4)).toISOString());
+  assert.equal(capped.length, MAX_PAGE_CONTRIBUTIONS);
+  assert.equal(capped[0].record.createdAt, new Date(Date.UTC(2026, 0, 1, 0, MAX_PAGE_CONTRIBUTIONS + 4)).toISOString());
+
+  // Across pages, the holder's list is capped too.
+  const pages = Object.fromEntries(Array.from({ length: 5 }, (_, n) => [key(n), page({ name: `Page ${n}` })]));
+  const { contributionIndex: wide } = setup({ projects: pages });
+  for (let i = 0; i < MAX_PAGE_CONTRIBUTIONS; i++) {
+    wide.upsert({ ...account('a', Object.keys(pages).map((k) => part({ createdAt: '2026-01-01T00:00:00.000Z' }, { name: 'Page', uri: pageUri('h', k) }))), did: sybil(i) });
+  }
+  assert.equal(listed(wide).length, MAX_HOLDER_CONTRIBUTIONS);
+});
+
+test('unknown fields are neither kept nor served, and the answer stays small (#103)', () => {
+  const { contributionIndex } = setup();
+  contributionIndex.upsert(account('a', [{ ...part({ role: 'Honest' }), padding: 'x'.repeat(400_000) }]));
+  const [entry] = listed(contributionIndex);
+  assert.ok(!('padding' in entry.record));
+  assert.deepEqual(Object.keys(entry.record).sort(), Object.keys(part()).filter((k) => k !== 'padding').concat('$type').filter((k, i, all) => all.indexOf(k) === i).sort());
+  assert.ok(JSON.stringify(entry).length < 2000);
+
+  // Many lexicon-valid, maximum-size records still fit under the bound.
+  const pages = Object.fromEntries(Array.from({ length: 5 }, (_, n) => [key(n), page({ name: `Page ${n}` })]));
+  const { contributionIndex: big } = setup({ projects: pages });
+  const long = (n) => 'é'.repeat(n);
+  for (let i = 0; i < MAX_PAGE_CONTRIBUTIONS; i++) {
+    big.upsert({ ...account('a', Object.keys(pages).map((k) => part({ role: long(120), summary: long(300) }, { name: long(120), uri: pageUri('h', k) }))), did: `did:plc:y${String(i).padStart(3, '0')}${'z'.repeat(20)}` });
+  }
+  const answer = big.forHolder(did('h'));
+  assert.ok(answer.contributions.length > 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(answer)) <= MAX_RESPONSE_BYTES + 100);
+});
+
+test('a date in the future can\'t keep a record first (#103)', async () => {
+  const { contributionIndex } = setup();
+  const future = account('a', [part({ role: 'From the future', createdAt: '9999-01-01T00:00:00.000Z' })]);
+  contributionIndex.upsert(future);
+  await new Promise((resolve) => { setTimeout(resolve, 5); });
+  // An honest record made after the index first saw the future-dated one.
+  contributionIndex.upsert(account('b', [part({ role: 'Honest', createdAt: new Date().toISOString() })]));
+  // Re-reading the same version doesn't make it newer.
+  await new Promise((resolve) => { setTimeout(resolve, 5); });
+  contributionIndex.upsert(future);
+  const found = listed(contributionIndex);
+  assert.deepEqual(found.map((c) => c.record.role), ['Honest', 'From the future']);
+  assert.ok(found.every((c) => !('seenAt' in c)), 'the index time is not served');
 });
 
 test('a holder that is not a DID gets null', () => {
