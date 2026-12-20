@@ -4,7 +4,7 @@ import { APP_ORIGIN } from './rules/config.js';
 import { accountName, handleOf } from './rules/account-names.js';
 import { confirmPath } from './rules/contributions.js';
 import { notificationEvents } from './rules/notification-events.js';
-import { projectUrl } from './pageUrls.js';
+import { permanentProfileUrl, projectUrl } from './pageUrls.js';
 
 // What involves the signed-in account, as the app's Notifications page shows
 // it (itfti-website app/src/notifications.js), read with the vendored data
@@ -21,6 +21,7 @@ export const GROUPS = [
 ];
 export const EMPTY = 'Nothing needs you right now.';
 export const NOTE = 'This list comes from the public project index, so a change can take a few minutes to show.';
+export const CLAIMS_UNAVAILABLE = 'Couldn’t load people who say they worked on your projects.';
 export const UNAVAILABLE = 'Couldn’t load. Your projects are unchanged.';
 
 const dates = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
@@ -84,9 +85,14 @@ function eventRow(event, own = {}) {
     case 'claim': {
       const { person, project } = event;
       const page = project.did === own.did && !project.handle && own.handle ? { ...project, handle: own.handle } : project;
+      // "Name (@handle)", so a display name alone can't pass for someone
+      // else, with the person's profile as a link and their did and handle
+      // as fields of their own (#103).
+      const handle = handleOf(person).replace(/^@/, '');
       return {
-        text: `${accountName(person)} says they worked on ${project.record.name}: ${event.contribution.record.role}.`,
-        links: [pageLink(page)],
+        text: `${madeBy(person)} says they worked on ${project.record.name}: ${event.contribution.record.role}.`,
+        person: { did: person.did, ...(handle && { handle }) },
+        links: [{ text: madeBy(person), url: permanentProfileUrl(person.did) }, pageLink(page)],
         step: {
           label: 'Name them as a contributor',
           url: `${editorUrl(project.key)}?contributor=${encodeURIComponent(person.did)}#contributors`,
@@ -120,9 +126,11 @@ export function createNotifications({ api = createApi(guardFetcher()) } = {}) {
       });
     }
     return {
-      ...(rows.length === 0 && { message: EMPTY }),
+      ...(rows.length === 0 && !events.claimsUnavailable && { message: EMPTY }),
       groups: GROUPS.map(([id, title, hint]) => ({
         title, ...(hint && { hint }),
+        // A failed read isn't "nobody": say so, in the app's words (#103).
+        ...(id === 'claims' && events.claimsUnavailable && { unavailable: CLAIMS_UNAVAILABLE }),
         events: rows.filter((row) => row.group === id).map(({ group, ...row }) => row),
       })),
       note: NOTE,

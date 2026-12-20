@@ -89,9 +89,11 @@ test('notifications_list returns each group with the app’s words, links, dates
     const claims = group(result, 'People who say they worked on your projects');
     assert.equal(claims.hint, 'Each person published this from their own account. Your page doesn’t name them yet.');
     assert.equal(claims.events.length, 1);
-    assert.equal(claims.events[0].text, 'Fictional Helper says they worked on Hill Garden: Built the raised beds.');
-    assert.equal(claims.events[0].links[0].text, 'Hill Garden');
-    assert.equal(claims.events[0].links[0].url, `${APP}/project/maple-desk.example.test/${CLAIMED_KEY}`, 'your own page by your handle (#95)');
+    assert.equal(claims.events[0].text, 'Fictional Helper (@helper.example.test) says they worked on Hill Garden: Built the raised beds.');
+    assert.deepEqual(claims.events[0].person, { did: HELPER, handle: 'helper.example.test' });
+    assert.deepEqual(claims.events[0].links[0], { text: 'Fictional Helper (@helper.example.test)', url: `${APP}/profile/${encodeURIComponent(HELPER)}` });
+    assert.equal(claims.events[0].links[1].text, 'Hill Garden');
+    assert.equal(claims.events[0].links[1].url, `${APP}/project/maple-desk.example.test/${CLAIMED_KEY}`, 'your own page by your handle (#95)');
     assert.deepEqual(claims.events[0].step, {
       label: 'Name them as a contributor', url: `${APP}/projects/edit/${CLAIMED_KEY}?contributor=${encodeURIComponent(HELPER)}#contributors`,
     });
