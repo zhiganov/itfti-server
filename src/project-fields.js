@@ -1,6 +1,6 @@
 import { createApi, ProjectWriteError } from './rules/api.js';
 import { guardFetcher } from './atproto/safeFetch.js';
-import { PROJECT, THEORY, recordRef, validRkey, validateProjectRecord } from './rules/projects.js';
+import { PROJECT, THEORY, handoverAgrees, recordRef, validRkey, validateProjectRecord } from './rules/projects.js';
 import { recordsEqual, validDid } from './rules/profile.js';
 import { accountName, NO_HANDLE } from './accountNames.js';
 import { guardedSession } from './auth/guarded-session.js';
@@ -18,6 +18,8 @@ export const MAX_READINGS = 10;
 // Each list of inputs, as the tools take it. Readings are checked one by one,
 // so their own cap is the record's.
 const MAX_INPUT = 300;
+// Reconstructions to stop showing, in one call: twice what a page can list.
+const MAX_HIDE = 2 * MAX_READINGS;
 
 export const CONTRIBUTORS_NOTICE = 'Anyone can see who a page names. We don’t notify them. Each person can confirm their part from their own account.';
 export const readingsNotice = (projectName) => `These show on your page under “Reconstructed by others”, marked “Not confirmed by ${projectName}”. We don’t notify their authors.`;
@@ -184,14 +186,31 @@ export function createProjectFields({ api = createApi(guardFetcher()), now = () 
     return { uri: uriFor(actor, THEORY, ref.key), cid: found.cid, title: record.title, author: await identity(actor) };
   }
 
+  // The page this one started from, if its holder marked it moved here.
+  async function verifiedOrigin(current) {
+    const ref = recordRef(current.record.movedFrom, PROJECT);
+    if (!ref) return null;
+    try {
+      const holder = await api.resolveDid(ref.actor);
+      const uri = uriFor(holder, PROJECT, ref.key);
+      const old = await api.readProject(holder, ref.key);
+      return uri === current.record.movedFrom && handoverAgrees(uri, old?.record, current.uri, current.record) ? uri : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function prepareReadings(did, { key, expectedCid, show, hide } = {}) {
     const shows = inputList(show, 'show');
     const hides = inputList(hide, 'hide');
     if (!shows.length && !hides.length) throw new Error('Show or stop showing at least one reconstruction.');
     if (shows.length > MAX_READINGS) throw new Error(`Show up to ${MAX_READINGS} reconstructions.`);
-    if (hides.length > MAX_INPUT) throw new Error(`hide must be a list of strings, each up to ${MAX_INPUT} characters.`);
+    if (hides.length > MAX_HIDE) throw new Error(`hide takes up to ${MAX_HIDE} addresses.`);
     const current = await readOwn(did, key, expectedCid);
-    const pageUris = [current.uri, current.record.movedFrom].filter(Boolean);
+    // Reconstructions of the page this one started from count too, but only
+    // once that page agrees it moved here, as the app checks before showing
+    // them (verifiedOrigin in app/src/project-view.js).
+    const pageUris = [current.uri, await verifiedOrigin(current)].filter(Boolean);
     const before = (current.record.readings || []).map(({ uri, cid }) => ({ uri, cid }));
     const keys = await Promise.all(before.map(({ uri }) => didForm(uri)));
     let after = before.map((entry, index) => ({ ...entry, key: keys[index] }));

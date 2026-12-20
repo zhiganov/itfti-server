@@ -168,8 +168,21 @@ test('readings: a reconstruction of the page this one started from can be shown'
   const w = world({ textPublishing: true }, { movedFrom: origin });
   const theirs = reading(w, '3mwcj3b6uak3a', 'Read from the earlier page', { actor: ELM, project: origin });
   await withProjectServer(w, async (base) => {
+    // Only once the earlier page agrees it moved here, as the app checks before showing them (#103).
+    const refused = await call(base, 'project_readings', { key: KEY, expectedCid: cidOf(w, pageUri), show: [theirs.uri] });
+    assert.match(refused.body.result.content[0].text, /isn’t a reconstruction of this page/);
+    w.seed(PROJECT, '3mwcj3b6uak4a', publishedProject({ name: 'Earlier page', movedTo: pageUri }), OTHER);
     const prepared = payload(await call(base, 'project_readings', { key: KEY, expectedCid: cidOf(w, pageUri), show: [theirs.uri] }));
     assert.equal(prepared.shown[0].title, 'Read from the earlier page');
+  });
+});
+
+test('readings: hide takes a bounded list (#103)', async () => {
+  const w = world({ textPublishing: true });
+  await withProjectServer(w, async (base) => {
+    const many = Array.from({ length: 21 }, (_, i) => `at://${ELM}/org.itfti.theoryOfChange/3mwcj3b6uak${String(i).padStart(2, '2')}`);
+    const refused = await call(base, 'project_readings', { key: KEY, expectedCid: cidOf(w, pageUri), hide: many });
+    assert.match(refused.body.result.content[0].text, /hide takes up to 20 addresses/);
   });
 });
 
