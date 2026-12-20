@@ -16,7 +16,9 @@ const updated = (record) => {
   return Number.isNaN(value) ? 0 : value;
 };
 
-export const claimKey = (contributionUri) => `claim:${contributionUri}`;
+// One key per page and person, not per record: someone a holder dismissed
+// doesn't come back by publishing their part again (itfti-server#103).
+export const claimKey = (projectUri, did) => `claim:${projectUri}:${did}`;
 
 // `dismissed` holds claim keys this device hid; those events are left out.
 export async function notificationEvents(api, did, { dismissed = new Set() } = {}) {
@@ -27,8 +29,11 @@ export async function notificationEvents(api, did, { dismissed = new Set() } = {
     api.listContributions(did).catch(() => []),
     // Only an account holding a page can be told someone worked on it. The
     // list is optional: if the index can't be read, the rest still shows.
-    live.length ? api.contributionsFor(did).catch(() => []) : [],
+    live.length ? api.contributionsFor(did).catch(() => null) : [],
   ]);
+  // The list is optional, but a failed read isn't the same as nobody: the
+  // caller can say so (events.claimsUnavailable).
+  const claimsUnavailable = claims === null;
   const confirmed = partsByProject(parts);
   const titles = new Map(theories.map(({ key, record }) => [`at://${did}/${THEORY}/${key}`, record.title]));
   const events = [];
@@ -62,9 +67,9 @@ export async function notificationEvents(api, did, { dismissed = new Set() } = {
   // checked against the page as the account server has it now.
   const pages = new Map(live.map((entry) => [`at://${did}/${PROJECT}/${entry.key}`, entry]));
   const shown = new Set();
-  for (const claim of claims) {
+  for (const claim of claims ?? []) {
     const page = pages.get(claim.projectUri);
-    const key = claimKey(claim.uri);
+    const key = claimKey(claim.projectUri, claim.did);
     if (!page || recordRef(claim.projectUri, PROJECT)?.actor !== did || claim.did === did || shown.has(key) || dismissed.has(key)) continue;
     if (suppressedDids.has(claim.did) || contributorHidden(claim.projectUri, claim.did)) continue;
     if (Array.isArray(page.record.contributors) && page.record.contributors.includes(claim.did)) continue;
@@ -76,5 +81,7 @@ export async function notificationEvents(api, did, { dismissed = new Set() } = {
       contribution: { uri: claim.uri, record: claim.record },
     });
   }
-  return events.sort((a, b) => b.at - a.at);
+  const sorted = events.sort((a, b) => b.at - a.at);
+  if (claimsUnavailable) sorted.claimsUnavailable = true;
+  return sorted;
 }

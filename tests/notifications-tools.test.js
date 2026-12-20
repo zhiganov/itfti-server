@@ -138,7 +138,11 @@ test('if the contributions index fails, the rest still shows', async () => {
   w.state.index.failContributions = true;
   await withProjectServer(w, async (base) => {
     const result = payload(await call(base, 'notifications_list', {}));
-    assert.deepEqual(group(result, 'People who say they worked on your projects').events, []);
+    const claims = group(result, 'People who say they worked on your projects');
+    assert.deepEqual(claims.events, []);
+    // A failed read isn't "nobody": the group says so, in the app's words (#103).
+    assert.equal(claims.unavailable, 'Couldn’t load people who say they worked on your projects.');
+    assert.equal(result.message, undefined);
     assert.equal(group(result, 'Waiting for you').events.length, 2);
     assert.equal(group(result, 'Projects that name you').events.length, 1);
   });

@@ -1,6 +1,6 @@
 {
   "repo": "zhiganov/itfti-website",
-  "commit": "2bc54c0185e61877be75069006e913454d22b3a5",
+  "commit": "692551104e241abd26b22c91d850d807ce823cc8",
   "files": [
     {
       "upstream": "app/src/profile.js",
@@ -135,7 +135,7 @@
     {
       "upstream": "app/src/notification-events.js",
       "local": "src/rules/notification-events.js",
-      "sha256": "ab93523223ebdc6eb16a35693cbb2ebbeef9f537b26873416faa7ca516e5ffe1"
+      "sha256": "788640f184461e2466e63269ce8966df8696d9a20965735e48de75491e8272ce"
     }
   ]
 }
