@@ -249,7 +249,10 @@ export function createProjects({ api = createApi(guardFetcher()), now = () => ne
       // Resolve an uncertain earlier create before sending it again.
       const existing = await read(did, THEORY, candidate.theoryKey);
       if (existing) {
-        if (existing.record.project.uri !== candidate.guildUri || existing.record.title !== theory.title) throw changed();
+        // Only the record this approval prepared counts as already written.
+        const { createdAt: _made, ...sent } = theory;
+        const { createdAt: _saved, ...saved } = existing.record;
+        if (!recordsEqual(saved, sent)) throw changed();
       } else {
         if (!canWrite()) throw new Error('This confirmation ended before the write.');
         const written = await api.createGuildTheory(writer, theory, candidate.theoryKey);
