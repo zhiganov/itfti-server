@@ -5,6 +5,7 @@ import express, { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { bearerFrom } from '../auth/index.js';
 import { BASE_SCOPE, SERVER_SCOPE } from '../auth/scope.js';
+import { createTelemetry } from '../telemetry.js';
 import { ScopeRequiredError, ToolError, buildReadTools, validateArgs } from './tools.js';
 
 const PROTOCOL_VERSION = '2025-11-25';
@@ -33,7 +34,7 @@ const publicTool = ({ name, description, inputSchema, annotations, scopes = [BAS
 // An auth-param quoted-string (RFC 9110): backslash-escape quotes and backslashes.
 const quoted = (value) => `"${String(value).replace(/["\\]/g, '\\$&')}"`;
 
-export function createMcpRouter({ auth, identity, profileIndex, projectIndex, fundingIndex, projects, publicBaseUrl, logger = console, tools, suppressed, rateLimits = {} } = {}) {
+export function createMcpRouter({ auth, identity, profileIndex, projectIndex, fundingIndex, projects, publicBaseUrl, logger = console, tools, suppressed, rateLimits = {}, telemetry = createTelemetry() } = {}) {
   const registry = tools || buildReadTools({ identity, profileIndex, projectIndex, fundingIndex, projects, suppressed });
   const byName = new Map(registry.map((t) => [t.name, t]));
   const router = Router();
@@ -146,13 +147,17 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, fu
       if (!ctx.invalidToken) logger.info(`MCP ${forLog(method)} refused: no access token`);
       return requireAuthentication(res, id ?? null, { invalidToken: ctx.invalidToken === true });
     }
-    if (!validProtocol(req, res, { id: id ?? null, initialize: method === 'initialize' })) return;
+    // Like the log below, telemetry skips notifications: nothing runs for them.
+    const notification = method.startsWith('notifications/') || id === undefined;
+    const call = notification ? null : telemetry.start({ method, did: ctx.did, userAgent: req.get('user-agent') });
+    if (call) res.once('close', () => call.end(res.writableFinished));
+    if (!validProtocol(req, res, { id: id ?? null, initialize: method === 'initialize' })) return call?.refuse('unsupported_protocol');
     if (method.startsWith('notifications/') && id !== undefined) {
       return res.status(400).json(fail(id, -32600, 'Notifications must not include an ID'));
     }
     // A notification expects no answer: any notifications/* method, or a message with no id.
     // Nothing runs and nothing is logged for it.
-    if (method.startsWith('notifications/') || id === undefined) return res.status(202).end();
+    if (notification) return res.status(202).end();
     const toolName = method === 'tools/call' && typeof params?.name === 'string' ? params.name : null;
     logger.info(`MCP ${forLog(method)}${toolName ? ` ${forLog(toolName)}` : ''} (authenticated as ${ctx.did})`);
 
@@ -174,10 +179,17 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, fu
         return res.json(ok(id, { tools: registry.map(publicTool) }));
       case 'tools/call': {
         const tool = byName.get(toolName);
-        if (!tool) return res.json(fail(id, -32602, `Unknown tool: ${String(params?.name).slice(0, 100)}`));
+        if (!tool) {
+          call.refuse('unknown_tool');
+          return res.json(fail(id, -32602, `Unknown tool: ${String(params?.name).slice(0, 100)}`));
+        }
+        call.tool(tool.name);
         const args = params?.arguments ?? {};
         const invalid = validateArgs(tool.inputSchema, args);
-        if (invalid) return res.json(ok(id, { isError: true, content: text(invalid) }));
+        if (invalid) {
+          call.refuse('invalid_arguments');
+          return res.json(ok(id, { isError: true, content: text(invalid) }));
+        }
         try {
           const result = await tool.handler(args, { ...ctx, signal: req[REQUEST_SIGNAL] });
           return res.json(ok(id, { content: text(typeof result === 'string' ? result : JSON.stringify(result)) }));
@@ -185,14 +197,17 @@ export function createMcpRouter({ auth, identity, profileIndex, projectIndex, fu
           // A missing permission: the message as before, plus the challenge ChatGPT reads to
           // offer sign-in again. A tool result, not HTTP 403, so every client still shows the message.
           if (err instanceof ScopeRequiredError) {
+            call.refuse('insufficient_scope');
             return res.json(ok(id, { isError: true, content: text(err.message), _meta: { 'mcp/www_authenticate': [insufficientScope(err.message)] } }));
           }
+          call.fail(err instanceof ToolError ? 'tool_error' : 'internal_error');
           if (!(err instanceof ToolError)) logger.error(`MCP tool ${tool.name} failed: ${err?.name || 'Error'}`);
           const message = err instanceof ToolError ? err.message : 'Something went wrong. Please try again.';
           return res.json(ok(id, { isError: true, content: text(message) }));
         }
       }
       default:
+        call.refuse('method_not_found');
         return res.json(fail(id, -32601, `Method not found: ${method.slice(0, 100)}`));
     }
   }, (err, req, res, next) => {

@@ -1,7 +1,8 @@
 import express from 'express';
 import { pathToFileURL } from 'node:url';
-import { PORT, DATA_DIR, JETSTREAM_URL, RELAY_URL, PUBLIC_BASE_URL } from './config.js';
+import { AXIOM_DATASET, AXIOM_TOKEN, AXIOM_URL, PORT, DATA_DIR, JETSTREAM_URL, RELAY_URL, PUBLIC_BASE_URL } from './config.js';
 import { createStore } from './store.js';
+import { createTelemetry } from './telemetry.js';
 import { createIdentity } from './atproto/identity.js';
 import { createProfileIndex } from './index/profileIndex.js';
 import { createProjectIndex } from './index/projectIndex.js';
@@ -66,7 +67,7 @@ export function createApp(deps = {}) {
         ...buildProjectTools({ auth: deps.auth, projects, funding, handover, projectFields, contributions, guilds, notifications, pending, publicBaseUrl, waitTimeoutMs: deps.projectWaitTimeoutMs }),
       ];
     }
-    app.use(createMcpRouter({ ...readTools, auth: deps.auth, publicBaseUrl, logger, tools, rateLimits: deps.rateLimits }));
+    app.use(createMcpRouter({ ...readTools, auth: deps.auth, publicBaseUrl, logger, tools, rateLimits: deps.rateLimits, telemetry: deps.telemetry }));
   }
   // The end of the chain: a short plain message, never a stack trace, whatever NODE_ENV is.
   app.use((err, req, res, next) => {
@@ -152,7 +153,8 @@ async function main() {
   supportsBackfill.start();
   contributionBackfill.start();
 
-  createApp({ profileIndex, projectIndex, fundingIndex, supportsIndex, contributionIndex, auth, identity, pending, store }).listen(PORT, () => {
+  const telemetry = createTelemetry({ token: AXIOM_TOKEN, dataset: AXIOM_DATASET, url: AXIOM_URL });
+  createApp({ profileIndex, projectIndex, fundingIndex, supportsIndex, contributionIndex, auth, identity, pending, store, telemetry }).listen(PORT, () => {
     console.log(`itfti-server listening on ${PORT}`);
   });
 }
