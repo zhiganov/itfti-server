@@ -391,6 +391,9 @@ one-sided: the page hasn't confirmed them.
 | `EXTERNAL_MCP_SIGNING_KEY` | none | Same as a missing `EXTERNAL_MCP_RESOURCE_URL`. An ES256 key as a JWK in base64, with a `kid`. It must not be the same key as `ATPROTO_PRIVATE_KEY`. |
 | `JETSTREAM_URL` | `wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=org.itfti.profile` | The default is used. |
 | `RELAY_URL` | `https://relay1.us-east.bsky.network` | The default is used. |
+| `AXIOM_TOKEN` | none | No telemetry is collected. It must be a token that can only ingest into `AXIOM_DATASET`. |
+| `AXIOM_DATASET` | none | Same as a missing `AXIOM_TOKEN`. |
+| `AXIOM_URL` | `https://eu-central-1.aws.edge.axiom.co/v1/traces` | The default is used: Axiom's EU region. |
 | `NODE_ENV` | none | Set it to `production`. The code does not read it. It only turns on Express's production mode. Error replies never include a stack trace either way. |
 
 ### Generate the secrets
@@ -489,6 +492,8 @@ Everything is in `DATA_DIR`. Changes are written about every 30 seconds and when
 When the `EXTERNAL_MCP_` variables are set, itfti-server also learns who signs in to that other server. `mcp-clients.enc` keeps the refresh-token hash for each client, with the DID and the server it was issued for. Signing in to it shares only the person's DID. It gives no permission to publish or change their profile, and no Bluesky session is kept for it.
 
 Logs hold the MCP method, the tool name, the account's DID, MCP client ids, and status and error messages. These include why a token was rejected, each MCP method refused for having no token, the result of each confirmation, and errors from sign-in, storage and the index. A rejected token is not logged once its sender is over the rate limit. Logs never hold tokens, tool arguments, authorization links, callback parameters or confirmation ids.
+
+With `AXIOM_TOKEN` and `AXIOM_DATASET` set, `src/telemetry.js` also sends one trace to Axiom for each signed-in MCP request. It holds the method, the tool name, the outcome, the timing, the kind of app (such as `claude-code`) and a code for the person that changes every day and at every restart. It never holds DIDs, client ids, IP addresses, tool arguments, results or error messages. Traces wait in memory for up to ten seconds, so a restart loses the last few. If Axiom can't be reached they are dropped, and one warning is logged. To send anything else, first get the privacy page wording in itfti-website approved.
 
 ## Rotating secrets
 
